@@ -18,7 +18,11 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Exhaust memory before saying who they are.** Frames have a size cap (1 MB by default, `max_frame:`). Compressed terms are refused before decoding, because `binary_to_term` inflates them regardless of `[:safe]`: a 194 KB frame became 200 MB in testing. Lists are walked with a bound, and improper lists and deeply nested hellos are refused rather than raising. A hello that the contract describes is checked before your `authenticate:` sees it.
 
-**Hang a slot forever.** The handshake has a five-second limit at each step.
+**Hang a slot forever.** The handshake has a five-second limit at each step, the TLS handshake included.
+
+**Stop the listener accepting.** Accepting a connection never waits on it: over TLS the TLS handshake runs in that connection's own process, so a connection that says nothing, or a port scan that connects and leaves, holds up no one else. The kernel queues up to `backlog` (1,024) connections waiting to be accepted.
+
+**Wedge a peer by not reading.** A write that can't finish within `send_timeout` (`dead_after`, 45 s) closes the connection, so a peer that stops reading is declared gone, and its callers told, instead of holding the process in a write.
 
 ## What a client with the secret can't do
 

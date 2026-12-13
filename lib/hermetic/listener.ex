@@ -62,8 +62,11 @@ defmodule Hermetic.Listener do
                restart: :temporary
              }) do
           {:ok, pid} ->
-            :ok = Transport.give(t, pid)
-            send(pid, {:hermetic_go, t})
+            # The peer can be gone already (it waits only so long).
+            case Transport.give(t, pid) do
+              :ok -> send(pid, {:hermetic_go, t})
+              {:error, _} -> Transport.close(t)
+            end
 
           {:error, reason} ->
             Logger.warning("hermetic: turned a connection away: #{inspect(reason)}")
@@ -72,11 +75,17 @@ defmodule Hermetic.Listener do
 
         accept(listen, sup, listener, opts)
 
-      {:error, :closed} ->
-        :ok
+      {:error, reason} ->
+        # Only the listening socket closing ends this. Anything else (out
+        # of file descriptors, a connection reset before it was taken) is
+        # about one connection or a moment: wait a little and go on.
+        if Transport.open?(listen) do
+          if reason not in [:closed, :econnaborted],
+            do: Logger.warning("hermetic: could not accept a connection: #{inspect(reason)}")
 
-      {:error, _reason} ->
-        accept(listen, sup, listener, opts)
+          Process.sleep(10)
+          accept(listen, sup, listener, opts)
+        end
     end
   end
 

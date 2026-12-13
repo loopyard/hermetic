@@ -11,8 +11,9 @@ only a longer integration test.
 | 1. types | every public function's inputs and outputs | `@spec`, Elixir's type checker, `mix compile --warnings-as-errors` | at compile |
 | 2. contract | a contract compiles to what it says; bad contracts and routers do not compile | unit tests, `Code.compile_string` | milliseconds |
 | 3. the seal (codec) | anything valid passes; anything else is refused; nothing crashes it | property tests generated from the contract, and hostile terms | milliseconds |
-| 4. transport | frames whole or not at all, size caps, TCP and TLS alike | sockets on loopback | milliseconds |
-| 5. peer | call, cast, monitor, versions, identity, reconnects, heartbeats | two peers on loopback, and a raw client saying what a real one never would | under two seconds |
+| 4. transport | frames whole or not at all, size caps, TCP and TLS alike; a listener keeps accepting whatever strangers do (`listener_test.exs`) | sockets on loopback, a test certificate authority | seconds |
+| 5. peer | call, cast, monitor, versions, identity, reconnects, heartbeats; across reconnects, stops and crashes, every answer reaches its own call (`lifecycle_test.exs`) | two peers on loopback, and a raw client saying what a real one never would | under two seconds |
+| 5b. the hostile wire | generated frames, hostile envelopes and corrupted bytes at each step of the handshake and after it: the listener lives, no atom is made, nothing is left behind, an honest client is still served (`fuzz_test.exs`) | real sockets to a real listener; `FUZZ_RUNS=1000` for a long soak | under a minute |
 | 6. faults | the network cutting, stalling and dropping at chosen moments | a proxy between peers that does so on command | seconds |
 | 7. concurrency | every order the processes involved can run in | Concuerror on the small pieces that race | minutes, not on every run |
 | 8. the delivery protocol | nothing lost, nothing done twice, across any drops and restarts | a TLA+ model, once acknowledged streams exist | separate, by hand |

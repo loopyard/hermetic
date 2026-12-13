@@ -373,10 +373,18 @@ defmodule HermeticTest do
         Process.sleep(:infinity)
       end)
 
-      peer = connect(port, heartbeat: 50, dead_after: 300)
+      # Watched from before it connects, so a busy machine can't hide the
+      # short time it is up between two looks.
+      opts =
+        [contracts: [V1], router: ClientRouter, host: "127.0.0.1", port: port] ++
+          Keyword.merge(@fast, heartbeat: 50, dead_after: 300)
 
-      # Already down by the time it is watched, on a slow machine, or told soon after.
+      peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
       Hermetic.monitor(peer)
+
+      # First how it is now: down while it dials, or up if that was quick.
+      assert_receive {:hermetic, ^peer, now}
+      if now == :down, do: assert_receive({:hermetic, ^peer, :up}, 2_000)
       assert_receive {:hermetic, ^peer, :down}, 1_000
 
       # And while it dials a server that never says welcome, it still answers at once.

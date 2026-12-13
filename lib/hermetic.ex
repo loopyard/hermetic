@@ -71,8 +71,11 @@ defmodule Hermetic do
       hold; with it, a server that cannot prove it is never talked to
     * `assigns:` anything, kept on this side and given to handlers routed
       with `peer: true` (`peer.assigns`)
-    * `heartbeat:`, `dead_after:`, `backoff: {min_ms, max_ms}`,
-      `max_calls:`, `max_casts:`, `max_frame:`
+    * `heartbeat:` (15 s), `dead_after:` (45 s, and longer than
+      `heartbeat:`), `backoff: {min_ms, max_ms}`
+    * `send_timeout:` how long a write may wait on a peer that is not
+      reading before the connection is closed (`dead_after:`)
+    * `max_calls:`, `max_casts:`, `max_frame:`
   """
   @spec connect(keyword()) :: GenServer.on_start()
   def connect(opts), do: Peer.start_link(opts)
@@ -81,12 +84,13 @@ defmodule Hermetic do
   Listen for clients.
 
   Options: `contracts:`, `router:`, `port:` (0 for any), `ip:`, `hello:`,
-  `secret:` (see `connect/1`), `authenticate:`, `max_peers:`, and the
-  timing and limit options of `connect/1`.
+  `secret:` (see `connect/1`), `authenticate:`, `max_peers:`, `backlog:`
+  (connections the kernel queues before they are accepted, 1,024), and
+  the timing and limit options of `connect/1`.
 
   `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
   {:error, reason} end`, called once the hello passed the contract and
-  the client proved the secret. The id names the peer, and a newer
+  the client proved the secret. If it raises, the client is refused. The id names the peer, and a newer
   connection under the same id replaces the older. The assigns are given
   to handlers routed with `peer: true`.
   """
@@ -98,8 +102,15 @@ defmodule Hermetic do
   is not running answers `{:error, :disconnected}`.
   """
   @spec call(peer(), message(), timeout()) :: {:ok, message()} | {:error, reason()}
-  def call(peer, message, timeout \\ 5_000),
+  def call(peer, message, timeout \\ 5_000)
+
+  def call(peer, message, :infinity),
+    do: safely(fn -> GenServer.call(peer, {:call, message, :infinity}, :infinity) end)
+
+  def call(peer, message, timeout) when is_integer(timeout) and timeout >= 0,
     do: safely(fn -> GenServer.call(peer, {:call, message, timeout}, timeout + 1_000) end)
+
+  def call(_peer, _message, _timeout), do: {:error, {:invalid, :timeout}}
 
   @doc """
   Tell, without an answer. `:ok` once it is on its way; checked against
@@ -128,17 +139,34 @@ defmodule Hermetic do
   """
   @spec monitor(peer()) :: :ok
   def monitor(peer) do
-    with {:error, :disconnected} <- safely(fn -> GenServer.call(peer, {:monitor, self()}) end) do
-      send(self(), {:hermetic, peer, :down})
-      :ok
+    case safely(fn -> GenServer.call(peer, {:monitor, self()}) end) do
+      :ok ->
+        :ok
+
+      # Not running: it is down, and stays so.
+      {:error, :disconnected} ->
+        send(self(), {:hermetic, peer, :down})
+        :ok
+
+      # Busy: the request is still in its mailbox, and when it gets to it
+      # it sends how it is then.
+      {:error, :timeout} ->
+        :ok
     end
   end
 
-  @doc "What a peer knows of itself: status, id, version, their hello, calls waiting."
+  @doc """
+  What a peer knows of itself: status, id, version, their hello, calls
+  waiting. A peer that is not running is `%{status: :down}`; one too busy
+  to answer within 5 seconds is `%{status: :unresponsive}`.
+  """
   @spec info(peer()) :: map()
   def info(peer) do
-    with {:error, :disconnected} <- safely(fn -> GenServer.call(peer, :info) end),
-         do: %{status: :down}
+    case safely(fn -> GenServer.call(peer, :info) end) do
+      {:error, :disconnected} -> %{status: :down}
+      {:error, :timeout} -> %{status: :unresponsive}
+      info -> info
+    end
   end
 
   @doc "A listener's connected peers: `[{id, pid}]`."

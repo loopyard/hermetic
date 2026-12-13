@@ -98,6 +98,11 @@ defmodule Hermetic.CodecTest do
   end
 
   property "any bytes at all decode to a term or are refused, never a crash, never a new atom" do
+    # The first refusal loads code that makes atoms of its own; make
+    # them before counting.
+    Codec.decode(<<>>)
+    Codec.decode(<<131, 0>>)
+
     check all(bytes <- StreamData.binary(), max_runs: 1_000) do
       atoms = :erlang.system_info(:atom_count)
       assert match?({:ok, _}, Codec.decode(bytes)) or Codec.decode(bytes) == {:error, :not_a_term}
