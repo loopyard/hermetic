@@ -7,6 +7,11 @@ defmodule Hermetic.Codec do
   `[:safe]`, so no atom is made that does not already exist, and then
   checked: an envelope Hermetic does not know, a message the contract does
   not describe, or a field of the wrong type or size is refused.
+
+  A compressed frame is refused before it is decoded. `binary_to_term`
+  inflates compressed terms whatever `[:safe]` says, so a frame of a few
+  hundred kilobytes could become gigabytes in memory before any check,
+  from a peer that has not yet said who it is.
   """
 
   @default_bytes 65_536
@@ -25,7 +30,9 @@ defmodule Hermetic.Codec do
   def encode(envelope), do: :erlang.term_to_binary(envelope)
 
   @doc "Decode a frame into an envelope term: `{:ok, term}` or `{:error, :not_a_term}`."
-  @spec decode(binary()) :: {:ok, term()} | {:error, :not_a_term}
+  @spec decode(binary()) :: {:ok, term()} | {:error, :not_a_term | :compressed}
+  def decode(<<131, 80, _::binary>>), do: {:error, :compressed}
+
   def decode(binary) when is_binary(binary) do
     {:ok, :erlang.binary_to_term(binary, [:safe])}
   rescue
@@ -104,9 +111,10 @@ defmodule Hermetic.Codec do
   def valid?({:optional, _type}, nil), do: true
   def valid?({:optional, type}, v), do: valid?(type, v)
 
-  def valid?({:list, type, opts}, v) when is_list(v) do
-    length(v) <= Keyword.get(opts, :max, @default_items) and Enum.all?(v, &valid?(type, &1))
-  end
+  # Walked once, stopping at the first item past `max` or the first bad
+  # one; an improper list is refused rather than raising.
+  def valid?({:list, type, opts}, v) when is_list(v),
+    do: items?(v, type, Keyword.get(opts, :max, @default_items))
 
   def valid?({:map, fields}, v) when is_map(v) and not is_struct(v) do
     map_size(v) == length(fields) and
@@ -116,4 +124,65 @@ defmodule Hermetic.Codec do
   end
 
   def valid?(_type, _v), do: false
+
+  defp items?([], _type, _left), do: true
+
+  defp items?([v | rest], type, left) when left > 0,
+    do: valid?(type, v) and items?(rest, type, left - 1)
+
+  defp items?(_, _type, _left), do: false
+
+  @doc """
+  Whether `v` is plain data (binaries, numbers, atoms, and proper lists,
+  tuples and maps of them), at most `depth` deep. What a hello may hold
+  when the contract does not describe it.
+  """
+  @spec plain?(term(), non_neg_integer()) :: boolean()
+  def plain?(v, depth \\ 16)
+  def plain?(v, _depth) when is_binary(v) or is_number(v) or is_atom(v), do: true
+  def plain?(_v, 0), do: false
+  def plain?(v, depth) when is_list(v), do: plain_items?(v, depth - 1)
+
+  def plain?(v, depth) when is_map(v) and not is_struct(v),
+    do: Enum.all?(v, fn {k, x} -> plain?(k, depth - 1) and plain?(x, depth - 1) end)
+
+  def plain?(v, depth) when is_tuple(v), do: plain_items?(Tuple.to_list(v), depth - 1)
+  def plain?(_v, _depth), do: false
+
+  defp plain_items?([], _depth), do: true
+  defp plain_items?([v | rest], depth), do: plain?(v, depth) and plain_items?(rest, depth)
+  defp plain_items?(_improper, _depth), do: false
+
+  @doc """
+  Check a hello against what the contract says of it (`fields`, or nil
+  when it says nothing). A described hello is a map with only those keys;
+  a field that is `{:optional, _}` may be left out.
+  """
+  @spec hello(list() | nil, term()) :: :ok | {:error, term()}
+  def hello(nil, hello), do: if(plain?(hello), do: :ok, else: {:error, :bad_hello})
+
+  def hello(fields, hello) when is_map(hello) and not is_struct(hello) do
+    known = Map.new(fields)
+
+    cond do
+      map_size(hello) > length(fields) ->
+        {:error, :bad_hello}
+
+      not Enum.all?(Map.keys(hello), &is_map_key(known, &1)) ->
+        {:error, :bad_hello}
+
+      true ->
+        Enum.find_value(fields, :ok, fn {field, type} ->
+          case Map.fetch(hello, field) do
+            {:ok, v} ->
+              if valid?(type, v), do: nil, else: {:error, {:bad_hello, field}}
+
+            :error ->
+              if match?({:optional, _}, type), do: nil, else: {:error, {:bad_hello, field}}
+          end
+        end)
+    end
+  end
+
+  def hello(_fields, _hello), do: {:error, :bad_hello}
 end

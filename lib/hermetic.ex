@@ -60,11 +60,19 @@ defmodule Hermetic do
   @doc """
   Dial a server and stay connected. Gives the peer to talk to.
 
-  Options: `contracts:` (the versions this side speaks), `host:`, `port:`,
-  `router:` (for messages the server sends), `hello:` (plain data the
-  server sees, such as a token), `transport:` (`:tcp` or `:ssl`),
-  `socket:` (options for it, such as TLS verification), `heartbeat:`,
-  `dead_after:`, `backoff: {min_ms, max_ms}`, `max_calls:`, `max_frame:`.
+  Options:
+
+    * `contracts:` the versions this side speaks
+    * `host:`, `port:`, `transport:` (`:tcp` or `:ssl`), `socket:` (options
+      for it, such as TLS verification), `ip:` to bind
+    * `router:` for the messages the server sends
+    * `hello:` plain data the server sees (describe it in the contract)
+    * `secret:` a shared secret (16 bytes or more) both sides prove they
+      hold; with it, a server that cannot prove it is never talked to
+    * `assigns:` anything, kept on this side and given to handlers routed
+      with `peer: true` (`peer.assigns`)
+    * `heartbeat:`, `dead_after:`, `backoff: {min_ms, max_ms}`,
+      `max_calls:`, `max_casts:`, `max_frame:`
   """
   @spec connect(keyword()) :: GenServer.on_start()
   def connect(opts), do: Peer.start_link(opts)
@@ -72,36 +80,66 @@ defmodule Hermetic do
   @doc """
   Listen for clients.
 
-  Options: `contracts:`, `router:`, `port:` (0 for any), `authenticate:`
-  (`fn hello -> {:ok, id} | {:error, reason} end`; the id names the peer,
-  and a newer connection under the same id replaces the older),
-  `hello:`, `transport:`, `socket:`, `max_peers:`, and the timing options
-  of `connect/1`.
+  Options: `contracts:`, `router:`, `port:` (0 for any), `ip:`, `hello:`,
+  `secret:` (see `connect/1`), `authenticate:`, `max_peers:`, and the
+  timing and limit options of `connect/1`.
+
+  `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
+  {:error, reason} end`, called once the hello passed the contract and
+  the client proved the secret. The id names the peer, and a newer
+  connection under the same id replaces the older. The assigns are given
+  to handlers routed with `peer: true`.
   """
   @spec listen(keyword()) :: GenServer.on_start()
   def listen(opts), do: Listener.start_link(opts)
 
-  @doc "Ask, and wait up to `timeout` for the answer."
+  @doc """
+  Ask, and wait up to `timeout` for the answer. Never exits: a peer that
+  is not running answers `{:error, :disconnected}`.
+  """
   @spec call(peer(), message(), timeout()) :: {:ok, message()} | {:error, reason()}
   def call(peer, message, timeout \\ 5_000),
-    do: GenServer.call(peer, {:call, message, timeout}, timeout + 1_000)
-
-  @doc "Tell, without an answer. `:ok` once it is on its way; checked against the contract first."
-  @spec cast(peer(), message()) :: :ok | {:error, reason()}
-  def cast(peer, message), do: GenServer.call(peer, {:cast, message})
+    do: safely(fn -> GenServer.call(peer, {:call, message, timeout}, timeout + 1_000) end)
 
   @doc """
-  Be told when `peer` connects or disconnects: `{:hermetic, peer, :up}`
-  and `{:hermetic, peer, :down}`, or `{:hermetic, peer, :replaced}` when
-  another connection took its identity (it then stops reconnecting).
-  Gives its status now.
+  Tell, without an answer. `:ok` once it is on its way; checked against
+  the contract first. A cast to a peer that is down is not kept for later:
+  it answers `{:error, :disconnected}`, and what it said must reach the
+  other side some other way (the next time it asks, say).
   """
-  @spec monitor(peer()) :: :up | :down | :replaced
-  def monitor(peer), do: GenServer.call(peer, {:monitor, self()})
+  @spec cast(peer(), message()) :: :ok | {:error, reason()}
+  def cast(peer, message), do: safely(fn -> GenServer.call(peer, {:cast, message}) end)
+
+  @doc """
+  Cast `message` to every peer connected to `listener`. Gives how many it
+  went to.
+  """
+  @spec broadcast(listener(), message()) :: {:ok, non_neg_integer()}
+  def broadcast(listener, message) do
+    {:ok, Enum.count(peers(listener), fn {_id, peer} -> cast(peer, message) == :ok end)}
+  end
+
+  @doc """
+  Be told whether `peer` is connected, now and whenever that changes:
+  `{:hermetic, pid, :up | :down | :replaced}`. The first message comes at
+  once, with how it is now, so there is one place to handle it. `:replaced`
+  means another connection took its identity; it then stops reconnecting.
+  A peer that is not running sends `:down` once.
+  """
+  @spec monitor(peer()) :: :ok
+  def monitor(peer) do
+    with {:error, :disconnected} <- safely(fn -> GenServer.call(peer, {:monitor, self()}) end) do
+      send(self(), {:hermetic, peer, :down})
+      :ok
+    end
+  end
 
   @doc "What a peer knows of itself: status, id, version, their hello, calls waiting."
   @spec info(peer()) :: map()
-  def info(peer), do: GenServer.call(peer, :info)
+  def info(peer) do
+    with {:error, :disconnected} <- safely(fn -> GenServer.call(peer, :info) end),
+         do: %{status: :down}
+  end
 
   @doc "A listener's connected peers: `[{id, pid}]`."
   defdelegate peers(listener), to: Listener
@@ -111,4 +149,11 @@ defmodule Hermetic do
 
   @doc "The port a listener is on."
   defdelegate port(listener), to: Listener
+
+  defp safely(fun) do
+    fun.()
+  catch
+    :exit, {:timeout, {GenServer, :call, _}} -> {:error, :timeout}
+    :exit, {_reason, {GenServer, :call, _}} -> {:error, :disconnected}
+  end
 end

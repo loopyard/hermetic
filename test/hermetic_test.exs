@@ -5,14 +5,23 @@ defmodule HermeticTest do
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
 
-  setup do
-    :persistent_term.put({Hermetic.Test.Server, :test}, self())
-    :persistent_term.put({Hermetic.Test.Client, :test}, self())
-    :ok
-  end
-
+  # Each side's handlers find this test through assigns: the server's from
+  # what authenticate gives, the client's from what it connected with.
   defp listen(opts \\ []) do
-    opts = Keyword.merge([contracts: [V1], router: ServerRouter, port: 0] ++ @fast, opts)
+    test = self()
+    check = Keyword.get(opts, :authenticate, fn _hello -> {:ok, make_ref()} end)
+
+    authenticate = fn hello ->
+      case check.(hello) do
+        {:ok, id} -> {:ok, id, %{test: test}}
+        other -> other
+      end
+    end
+
+    opts =
+      Keyword.merge([contracts: [V1], router: ServerRouter, port: 0] ++ @fast, opts)
+      |> Keyword.put(:authenticate, authenticate)
+
     id = make_ref()
     listener = start_supervised!({Hermetic.Listener, opts}, id: id)
     {listener, Hermetic.port(listener), id}
@@ -21,7 +30,14 @@ defmodule HermeticTest do
   defp connect(port, opts \\ []) do
     opts =
       Keyword.merge(
-        [contracts: [V1], router: ClientRouter, host: "127.0.0.1", port: port] ++ @fast,
+        [
+          contracts: [V1],
+          router: ClientRouter,
+          host: "127.0.0.1",
+          port: port,
+          assigns: %{test: self()}
+        ] ++
+          @fast,
         opts
       )
 
@@ -39,11 +55,33 @@ defmodule HermeticTest do
   end
 
   # A client that speaks frames by hand, for saying what a real peer never would.
-  defp raw(port, hello \\ {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{}}) do
+  # A client by hand: says `hello` (a nonce is added when it has none),
+  # proves nothing (no secret), and gives what the server said last:
+  # `:ready`, or `{:refused, reason}` at either step.
+  defp raw(
+         port,
+         hello \\ {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{}},
+         proof \\ nil
+       ) do
     {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+
+    hello =
+      if tuple_size(hello) == 4,
+        do: Tuple.append(hello, :crypto.strong_rand_bytes(32)),
+        else: hello
+
     :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
     {:ok, answer} = :gen_tcp.recv(s, 0, 1_000)
-    {s, :erlang.binary_to_term(answer)}
+
+    case :erlang.binary_to_term(answer) do
+      {:welcome, _version, _hello, _nonce, _mac} ->
+        :ok = :gen_tcp.send(s, :erlang.term_to_binary({:proof, proof}))
+        {:ok, answer} = :gen_tcp.recv(s, 0, 1_000)
+        {s, :erlang.binary_to_term(answer)}
+
+      other ->
+        {s, other}
+    end
   end
 
   defp ask(s, term) do
@@ -151,7 +189,7 @@ defmodule HermeticTest do
   describe "the seal" do
     test "a call the contract does not allow is refused, and the connection stays" do
       {_, port, _} = listen()
-      {s, {:welcome, 1, _}} = raw(port)
+      {s, :ready} = raw(port)
 
       ExUnit.CaptureLog.capture_log(fn ->
         assert {:fail, 0, :refused} = ask(s, {:call, 0, {:launch, :missiles}})
@@ -167,7 +205,7 @@ defmodule HermeticTest do
 
     test "a function, a process id or a reference never gets through as a field" do
       {_, port, _} = listen()
-      {s, {:welcome, 1, _}} = raw(port)
+      {s, :ready} = raw(port)
 
       ExUnit.CaptureLog.capture_log(fn ->
         for evil <- [fn -> :ok end, self(), make_ref(), %{__struct__: URI}] do
@@ -228,7 +266,7 @@ defmodule HermeticTest do
       assert {_, {:refused, :not_allowed}} =
                raw(port, {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{token: "wrong"}})
 
-      assert {_, {:welcome, 1, _}} =
+      assert {_, :ready} =
                raw(
                  port,
                  {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{token: "secret"}}
@@ -308,7 +346,8 @@ defmodule HermeticTest do
     test "a client reconnects by itself, and its watchers are told" do
       {_listener, port, id} = listen()
       peer = connect(port)
-      assert :up = Hermetic.monitor(peer)
+      :ok = Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, :up}, 1_000
 
       stop_supervised!(id)
       assert_receive {:hermetic, ^peer, :down}, 1_000
@@ -326,7 +365,10 @@ defmodule HermeticTest do
       spawn_link(fn ->
         {:ok, s} = :gen_tcp.accept(l)
         {:ok, _hello} = :gen_tcp.recv(s, 0)
-        :ok = :gen_tcp.send(s, :erlang.term_to_binary({:welcome, 1, %{}}))
+        welcome = {:welcome, 1, %{}, :crypto.strong_rand_bytes(32), nil}
+        :ok = :gen_tcp.send(s, :erlang.term_to_binary(welcome))
+        {:ok, _proof} = :gen_tcp.recv(s, 0)
+        :ok = :gen_tcp.send(s, :erlang.term_to_binary(:ready))
         # Then say nothing, ever, and keep the socket open.
         Process.sleep(:infinity)
       end)
@@ -334,7 +376,8 @@ defmodule HermeticTest do
       peer = connect(port, heartbeat: 50, dead_after: 300)
 
       # Already down by the time it is watched, on a slow machine, or told soon after.
-      if Hermetic.monitor(peer) == :up, do: assert_receive({:hermetic, ^peer, :down}, 1_000)
+      Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, :down}, 1_000
 
       # And while it dials a server that never says welcome, it still answers at once.
       assert eventually(fn -> Hermetic.info(peer).status == :down end)

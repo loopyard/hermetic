@@ -1,0 +1,223 @@
+defmodule Hermetic.HardeningTest do
+  @moduledoc """
+  What a peer that is broken, hostile, or holds the wrong secret cannot
+  do. Each was found by looking at Hermetic as an attacker on the same
+  network would, and is pinned at the lowest layer that can show it.
+  """
+  use ExUnit.Case, async: false
+
+  alias Hermetic.Codec
+  alias Hermetic.Test.{Greeting, GreetingRouter, V1, ServerRouter}
+
+  @secret :crypto.strong_rand_bytes(32)
+  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+
+  defp eventually(fun, tries \\ 100) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
+  defp listen(opts) do
+    test = self()
+
+    defaults = [
+      contracts: [Greeting],
+      router: GreetingRouter,
+      port: 0,
+      hello: %{site: "here"},
+      authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test}} end
+    ]
+
+    listener = start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)})
+    {listener, Hermetic.port(listener)}
+  end
+
+  defp dial(port, opts) do
+    defaults = [contracts: [Greeting], host: "127.0.0.1", port: port, hello: %{id: "node-1"}]
+    start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
+  end
+
+  describe "frames" do
+    test "a compressed frame is refused before it is inflated" do
+      bomb = :erlang.term_to_binary(:binary.copy(<<0>>, 50_000_000), compressed: 9)
+      assert byte_size(bomb) < 100_000
+      assert {:error, :compressed} = Codec.decode(bomb)
+    end
+
+    test "a compressed hello is refused and the connection closed, uninflated" do
+      {_listener, port} = listen([])
+      {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+      hello = {:hello, :greeting, [], :binary.copy(<<0>>, 10_000_000), <<0::256>>}
+      :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello, compressed: 9))
+      assert {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
+      assert {:refused, :compressed} = :erlang.binary_to_term(frame)
+      assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
+    end
+
+    test "an improper list is refused, not raised on" do
+      refute Codec.valid?({:list, {:integer, []}, []}, [1 | 2])
+      refute Codec.valid?({:list, {:integer, []}, [max: 2]}, [1, 2, 3])
+      refute Codec.plain?([1 | 2])
+      refute Codec.plain?(Enum.reduce(1..100, :x, &[&2, &1]))
+    end
+  end
+
+  describe "the hello the contract describes" do
+    test "is checked before authenticate sees it" do
+      assert :ok = Codec.hello(Greeting.__hermetic__(:hello).client, %{id: "a"})
+      assert :ok = Codec.hello(Greeting.__hermetic__(:hello).client, %{id: "a", region: "sjc"})
+      assert {:error, {:bad_hello, :id}} = Codec.hello(Greeting.__hermetic__(:hello).client, %{})
+
+      assert {:error, :bad_hello} =
+               Codec.hello(Greeting.__hermetic__(:hello).client, %{id: "a", x: 1})
+
+      assert {:error, {:bad_hello, :id}} =
+               Codec.hello(Greeting.__hermetic__(:hello).client, %{id: 7})
+
+      assert {:error, :bad_hello} = Codec.hello(Greeting.__hermetic__(:hello).client, id: "a")
+    end
+
+    test "a client whose hello does not fit is refused" do
+      {_listener, port} = listen(authenticate: fn _ -> flunk("authenticate saw a bad hello") end)
+      peer = dial(port, hello: %{id: "far too long for sixteen bytes"})
+      refute eventually(fn -> Hermetic.info(peer).status == :up end, 15)
+    end
+
+    test "is part of the fingerprint" do
+      refute Greeting.__hermetic__(:fingerprint) == V1.__hermetic__(:fingerprint)
+
+      messages = Map.values(Greeting.__hermetic__(:messages))
+      hellos = Greeting.__hermetic__(:hello)
+
+      refute Hermetic.Contract.fingerprint(:greeting, 1, messages, hellos) ==
+               Hermetic.Contract.fingerprint(:greeting, 1, messages, %{hellos | server: nil})
+    end
+  end
+
+  describe "a shared secret" do
+    test "both sides that hold it connect, and handlers get the assigns authenticate gave" do
+      {_listener, port} = listen(secret: @secret)
+      peer = dial(port, secret: @secret)
+      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      assert {:ok, {:you, "node-1", :paid}} = Hermetic.call(peer, :me)
+    end
+
+    test "a client with the wrong secret, or none, is refused" do
+      {_listener, port} = listen(secret: @secret)
+      wrong = dial(port, secret: :crypto.strong_rand_bytes(32))
+      none = dial(port, [])
+      refute eventually(fn -> Hermetic.info(wrong).status == :up end, 15)
+      refute Hermetic.info(none).status == :up
+    end
+
+    test "a client never talks to a server that cannot prove it" do
+      {_listener, port} =
+        listen(authenticate: fn _ -> flunk("the client finished a handshake") end)
+
+      peer = dial(port, secret: @secret)
+      refute eventually(fn -> Hermetic.info(peer).status == :up end, 15)
+    end
+
+    test "never crosses the wire, and a proof from one handshake is no use in another" do
+      {_listener, port} = listen(secret: @secret)
+      fingerprint = Greeting.__hermetic__(:fingerprint)
+
+      handshake = fn proof_for ->
+        {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+        nonce = :crypto.strong_rand_bytes(32)
+        hello = %{id: "node-1"}
+
+        :ok =
+          :gen_tcp.send(
+            s,
+            :erlang.term_to_binary({:hello, :greeting, [{1, fingerprint}], hello, nonce})
+          )
+
+        {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
+        refute :binary.match(frame, @secret) != :nomatch
+        {:welcome, 1, theirs, server_nonce, _mac} = :erlang.binary_to_term(frame)
+
+        transcript =
+          :erlang.term_to_binary(
+            {:greeting, 1, fingerprint, nonce, server_nonce, hello, theirs},
+            [:deterministic]
+          )
+
+        proof = proof_for.(transcript)
+        :ok = :gen_tcp.send(s, :erlang.term_to_binary({:proof, proof}))
+        {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
+        {:erlang.binary_to_term(frame), proof}
+      end
+
+      honest = &:crypto.mac(:hmac, :sha256, @secret, ["hermetic client", 0, &1])
+      assert {:ready, recorded} = handshake.(honest)
+      assert {{:refused, :not_allowed}, _} = handshake.(fn _ -> recorded end)
+    end
+  end
+
+  describe "the API" do
+    test "monitor tells how it is now, as a message, then each change" do
+      {_listener, port} = listen([])
+      peer = dial(port, [])
+      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      :ok = Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, :up}
+    end
+
+    test "a peer that is not running is :disconnected, never an exit" do
+      {_listener, port} = listen([])
+      peer = dial(port, [])
+      ref = Process.monitor(peer)
+      GenServer.stop(peer)
+      assert_receive {:DOWN, ^ref, _, _, _}
+
+      assert {:error, :disconnected} = Hermetic.call(peer, :me)
+      assert {:error, :disconnected} = Hermetic.cast(peer, {:shout, "hi"})
+      assert %{status: :down} = Hermetic.info(peer)
+      assert :ok = Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, :down}
+    end
+
+    test "broadcast reaches every connected peer" do
+      {listener, port} = listen(contracts: [V1], router: ServerRouter, hello: %{})
+      test = self()
+
+      for id <- ["a", "b"] do
+        defmodule_router = Hermetic.Test.ClientRouter
+
+        dial(port,
+          contracts: [V1],
+          router: defmodule_router,
+          hello: %{id: id},
+          assigns: %{test: test}
+        )
+      end
+
+      assert eventually(fn -> length(Hermetic.peers(listener)) == 2 end)
+      assert {:ok, 2} = Hermetic.broadcast(listener, {:revoke, "x.example"})
+      assert_receive {:revoked, "x.example"}
+      assert_receive {:revoked, "x.example"}
+    end
+
+    test "casts arriving faster than they are handled close the connection, not fill memory" do
+      test = self()
+
+      {_listener, port} =
+        listen(
+          max_casts: 5,
+          authenticate: fn hello -> {:ok, hello.id, %{tier: :free, shout_ms: 200, test: test}} end
+        )
+
+      peer = dial(port, [])
+      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, :up}
+
+      for i <- 1..50, do: Hermetic.cast(peer, {:shout, "#{i}"})
+      assert_receive {:hermetic, ^peer, :down}, 2_000
+    end
+  end
+end

@@ -7,13 +7,17 @@ defmodule Hermetic.FaultsTest do
   @timing [heartbeat: 100, dead_after: 600, backoff: {20, 100}]
 
   setup do
-    :persistent_term.put({Hermetic.Test.Server, :test}, self())
-    :persistent_term.put({Hermetic.Test.Client, :test}, self())
+    test = self()
 
     listener =
       start_supervised!(
         {Hermetic.Listener,
-         [contracts: [V1], router: ServerRouter, port: 0, authenticate: fn h -> {:ok, h[:id]} end] ++
+         [
+           contracts: [V1],
+           router: ServerRouter,
+           port: 0,
+           authenticate: fn h -> {:ok, h[:id], %{test: test}} end
+         ] ++
            @timing}
       )
 
@@ -27,12 +31,14 @@ defmodule Hermetic.FaultsTest do
            router: ClientRouter,
            host: "127.0.0.1",
            port: Proxy.port(proxy),
-           hello: %{id: "node"}
+           hello: %{id: "node"},
+           assigns: %{test: test}
          ] ++ @timing}
       )
 
     assert eventually(fn -> Hermetic.info(peer).status == :up end)
     Hermetic.monitor(peer)
+    assert_receive {:hermetic, ^peer, :up}
     %{listener: listener, proxy: proxy, peer: peer}
   end
 
