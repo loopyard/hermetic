@@ -53,7 +53,7 @@ defmodule Hermetic.Codec do
     with {:ok, name, values} <- split(message),
          {:ok, entry} <- entry(contract, name),
          true <- entry.kind == kind || {:error, {:not_a, kind, name}},
-         true <- entry.from == from || {:error, {:not_from, from, name}},
+         true <- entry.from in [from, :either] || {:error, {:not_from, from, name}},
          :ok <- fields(entry.fields, values) do
       {:ok, entry}
     end

@@ -5,7 +5,8 @@ defmodule Hermetic.Contract do
   A contract is shared, unchanged, by both sides. It names the messages,
   the fields of each in order, which side may send it, and for a call the
   replies it may get. Anything not described here is refused before your
-  code sees it.
+  code sees it. A cast both sides send, such as data along a tunnel, is
+  `from: :either`; a call always has one asker.
 
       defmodule Relay.Protocol do
         use Hermetic.Contract, name: :relay, version: 1
@@ -174,10 +175,12 @@ defmodule Hermetic.Contract do
   def message!(module, {kind, name, fields, opts}) when kind in @kinds and is_atom(name) do
     from = Keyword.get(opts, :from)
 
-    unless from in @roles,
+    unless from in @roles or (from == :either and kind == :cast),
       do:
         raise(CompileError,
-          description: "#{inspect(module)}: #{name} needs from: :client or from: :server"
+          description:
+            "#{inspect(module)}: #{name} needs from: :client or from: :server " <>
+              "(or, for a cast, :either)"
         )
 
     replies =

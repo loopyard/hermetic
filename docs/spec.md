@@ -28,7 +28,7 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **S6. Every shape has a bound.** Maps keyed by data (`map_of`), tuples and plain data (`:plain`, as JSON has it) are each limited in items and depth, and plain data holds no atoms, tuples, pids or invalid text. *(types_test)*
 
-**S7. One connection carries channels, each with its own contract.** **Red.** Today a connection speaks one contract. Channel 0 speaks a base contract chosen in the handshake; on it, either side asks to open a channel with a named contract (`ports`, `files`), the other side picks the highest version both have or refuses, and that channel's contract is fixed until it closes. Channels open and close while the connection lives; no contract changes under a message already sent. Each channel has its own flow control (L5), so a large transfer on one can't starve another. Over TCP, TLS, a Unix socket or `:memory`, it's all one link. Both sides must have a contract compiled in to check it: a channel picks among contracts, it never loads one.
+**S7. A connection is built up a layer at a time, and upgraded by building it again.** **Red.** Today a connection speaks one contract. The handshake settles a base contract; on it, either side asks to open a channel with a named contract (`ports`, `files`), and the other side picks the highest version both have or refuses. A channel's contract is fixed until it closes, so no contract changes under a message already sent. To upgrade, close and open again, or reconnect. Channels are for negotiating what a connection speaks, not for flow control. Both sides must have a contract compiled in to check it: a channel picks among contracts, it never loads one.
 
 ## Failure is noticed, and told
 
