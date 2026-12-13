@@ -35,7 +35,8 @@ defmodule Hermetic.Transport do
 
   @doc "Accept the next connection, and for TLS finish its handshake."
   def accept(%__MODULE__{kind: :tcp, socket: listen}, timeout) do
-    with {:ok, socket} <- :gen_tcp.accept(listen, timeout), do: {:ok, %__MODULE__{kind: :tcp, socket: socket}}
+    with {:ok, socket} <- :gen_tcp.accept(listen, timeout),
+         do: {:ok, %__MODULE__{kind: :tcp, socket: socket}}
   end
 
   def accept(%__MODULE__{kind: :ssl, socket: listen}, timeout) do
@@ -48,7 +49,9 @@ defmodule Hermetic.Transport do
   end
 
   def port(%__MODULE__{kind: :tcp, socket: s}), do: :inet.port(s)
-  def port(%__MODULE__{kind: :ssl, socket: s}), do: with({:ok, {_, port}} <- :ssl.sockname(s), do: {:ok, port})
+
+  def port(%__MODULE__{kind: :ssl, socket: s}),
+    do: with({:ok, {_, port}} <- :ssl.sockname(s), do: {:ok, port})
 
   def send(%__MODULE__{kind: kind, socket: s}, data), do: mod(kind).send(s, data)
   def recv(%__MODULE__{kind: kind, socket: s}, timeout), do: mod(kind).recv(s, 0, timeout)
@@ -59,8 +62,13 @@ defmodule Hermetic.Transport do
 
   @doc "What a frame, a close or an error on `transport` looks like as a message."
   def classify(%__MODULE__{socket: s}, {tag, s, data}) when tag in [:tcp, :ssl], do: {:data, data}
-  def classify(%__MODULE__{socket: s}, {tag, s}) when tag in [:tcp_closed, :ssl_closed], do: :closed
-  def classify(%__MODULE__{socket: s}, {tag, s, reason}) when tag in [:tcp_error, :ssl_error], do: {:error, reason}
+
+  def classify(%__MODULE__{socket: s}, {tag, s}) when tag in [:tcp_closed, :ssl_closed],
+    do: :closed
+
+  def classify(%__MODULE__{socket: s}, {tag, s, reason}) when tag in [:tcp_error, :ssl_error],
+    do: {:error, reason}
+
   def classify(_, _), do: :other
 
   defp mod(:tcp), do: :gen_tcp

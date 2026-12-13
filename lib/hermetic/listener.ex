@@ -14,7 +14,11 @@ defmodule Hermetic.Listener do
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   def child_spec(opts),
-    do: %{id: Keyword.get(opts, :id, __MODULE__), start: {__MODULE__, :start_link, [opts]}, type: :supervisor}
+    do: %{
+      id: Keyword.get(opts, :id, __MODULE__),
+      start: {__MODULE__, :start_link, [opts]},
+      type: :supervisor
+    }
 
   @doc "The port it listens on."
   def port(listener), do: GenServer.call(listener, :port)
@@ -32,7 +36,12 @@ defmodule Hermetic.Listener do
 
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
-        {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one, max_children: Keyword.get(opts, :max_peers, 1_000))
+        {:ok, sup} =
+          DynamicSupervisor.start_link(
+            strategy: :one_for_one,
+            max_children: Keyword.get(opts, :max_peers, 1_000)
+          )
+
         me = self()
         acceptor = spawn_link(fn -> accept(listen, sup, me, opts) end)
         {:ok, %{listen: listen, sup: sup, acceptor: acceptor, ids: %{}, pids: %{}}}
@@ -72,7 +81,9 @@ defmodule Hermetic.Listener do
   end
 
   @impl true
-  def handle_call(:port, _from, state), do: {:reply, Transport.port(state.listen) |> elem(1), state}
+  def handle_call(:port, _from, state),
+    do: {:reply, Transport.port(state.listen) |> elem(1), state}
+
   def handle_call(:peers, _from, state), do: {:reply, Map.to_list(state.ids), state}
   def handle_call({:whereis, id}, _from, state), do: {:reply, Map.get(state.ids, id), state}
 
@@ -100,7 +111,9 @@ defmodule Hermetic.Listener do
     {:noreply, %{state | ids: ids, pids: pids}}
   end
 
-  def handle_info({:EXIT, _pid, reason}, state) when reason not in [:normal, :shutdown], do: {:stop, reason, state}
+  def handle_info({:EXIT, _pid, reason}, state) when reason not in [:normal, :shutdown],
+    do: {:stop, reason, state}
+
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true

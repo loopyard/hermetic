@@ -1,31 +1,33 @@
 defmodule Hermetic.Test.V1 do
   use Hermetic.Contract, name: :demo, version: 1
 
-  call :grant, [host: {:string, max: 64}],
+  call(:grant, [host: {:string, max: 64}],
     from: :client,
     reply: [granted: [until: :integer], refused: []]
+  )
 
-  call :slow, [ms: {:integer, min: 0, max: 5_000}], from: :client, reply: [done: []]
-  call :boom, [], from: :client, reply: [done: []]
-  call :lie, [], from: :client, reply: [done: []]
-  call :whoami, [], from: :client, reply: [you: [region: {:optional, :string}]]
-  cast :note, [text: :string], from: :client
-  cast :revoke, [host: {:string, max: 64}], from: :server
+  call(:slow, [ms: {:integer, min: 0, max: 5_000}], from: :client, reply: [done: []])
+  call(:boom, [], from: :client, reply: [done: []])
+  call(:lie, [], from: :client, reply: [done: []])
+  call(:whoami, [], from: :client, reply: [you: [region: {:optional, :string}]])
+  cast(:note, [text: :string], from: :client)
+  cast(:revoke, [host: {:string, max: 64}], from: :server)
 end
 
 defmodule Hermetic.Test.V2 do
   use Hermetic.Contract, name: :demo, version: 2
 
-  call :grant, [host: {:string, max: 64}, region: :string],
+  call(:grant, [host: {:string, max: 64}, region: :string],
     from: :client,
     reply: [granted: [until: :integer], refused: []]
+  )
 
-  call :slow, [ms: {:integer, min: 0, max: 5_000}], from: :client, reply: [done: []]
-  call :boom, [], from: :client, reply: [done: []]
-  call :lie, [], from: :client, reply: [done: []]
-  call :whoami, [], from: :client, reply: [you: [region: {:optional, :string}]]
-  cast :note, [text: :string], from: :client
-  cast :revoke, [host: {:string, max: 64}], from: :server
+  call(:slow, [ms: {:integer, min: 0, max: 5_000}], from: :client, reply: [done: []])
+  call(:boom, [], from: :client, reply: [done: []])
+  call(:lie, [], from: :client, reply: [done: []])
+  call(:whoami, [], from: :client, reply: [you: [region: {:optional, :string}]])
+  cast(:note, [text: :string], from: :client)
+  cast(:revoke, [host: {:string, max: 64}], from: :server)
 end
 
 defmodule Hermetic.Test.Server do
@@ -53,16 +55,16 @@ end
 defmodule Hermetic.Test.ServerRouter do
   use Hermetic.Router, contract: Hermetic.Test.V1, role: :server
 
-  call :grant, Hermetic.Test.Server, :grant
-  call :slow, Hermetic.Test.Server, :slow
-  call :boom, Hermetic.Test.Server, :boom
-  call :lie, Hermetic.Test.Server, :lie
-  call :whoami, Hermetic.Test.Server, :whoami, peer: true
-  cast :note, Hermetic.Test.Server, :note
+  call(:grant, Hermetic.Test.Server, :grant)
+  call(:slow, Hermetic.Test.Server, :slow)
+  call(:boom, Hermetic.Test.Server, :boom)
+  call(:lie, Hermetic.Test.Server, :lie)
+  call(:whoami, Hermetic.Test.Server, :whoami, peer: true)
+  cast(:note, Hermetic.Test.Server, :note)
 end
 
 defmodule Hermetic.Test.ClientRouter do
   use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
 
-  cast :revoke, Hermetic.Test.Client, :revoke
+  cast(:revoke, Hermetic.Test.Client, :revoke)
 end

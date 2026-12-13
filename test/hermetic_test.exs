@@ -19,7 +19,12 @@ defmodule HermeticTest do
   end
 
   defp connect(port, opts \\ []) do
-    opts = Keyword.merge([contracts: [V1], router: ClientRouter, host: "127.0.0.1", port: port] ++ @fast, opts)
+    opts =
+      Keyword.merge(
+        [contracts: [V1], router: ClientRouter, host: "127.0.0.1", port: port] ++ @fast,
+        opts
+      )
+
     peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
     assert eventually(fn -> Hermetic.info(peer).status == :up end)
     peer
@@ -84,7 +89,7 @@ defmodule HermeticTest do
       {_, port, _} = listen()
       peer = connect(port)
       for n <- 1..50, do: Hermetic.cast(peer, {:note, "#{n}"})
-      got = for _ <- 1..50, do: (receive do: ({:note, text} -> text), after: (1_000 -> :missing))
+      got = for _ <- 1..50, do: receive(do: ({:note, text} -> text), after: (1_000 -> :missing))
       assert got == Enum.map(1..50, &to_string/1)
     end
 
@@ -100,9 +105,14 @@ defmodule HermeticTest do
 
       assert {:error, {:invalid, {:no_such_message, :launch}}} = Hermetic.call(peer, {:launch, 1})
       assert {:error, {:invalid, {:bad_field, :host}}} = Hermetic.call(peer, {:grant, 42})
-      assert {:error, {:invalid, {:bad_field, :host}}} = Hermetic.call(peer, {:grant, String.duplicate("x", 65)})
+
+      assert {:error, {:invalid, {:bad_field, :host}}} =
+               Hermetic.call(peer, {:grant, String.duplicate("x", 65)})
+
       # Only the server may revoke.
-      assert {:error, {:invalid, {:not_from, :client, :revoke}}} = Hermetic.cast(peer, {:revoke, "a.example"})
+      assert {:error, {:invalid, {:not_from, :client, :revoke}}} =
+               Hermetic.cast(peer, {:revoke, "a.example"})
+
       assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
     end
 
@@ -193,7 +203,10 @@ defmodule HermeticTest do
     test "a frame over the size limit ends the connection" do
       {_, port, _} = listen(max_frame: 1_000)
       {s, _} = raw(port)
-      :ok = :gen_tcp.send(s, :erlang.term_to_binary({:cast, {:note, String.duplicate("x", 5_000)}}))
+
+      :ok =
+        :gen_tcp.send(s, :erlang.term_to_binary({:cast, {:note, String.duplicate("x", 5_000)}}))
+
       assert {:error, :closed} = answer(s)
     end
 
@@ -204,7 +217,12 @@ defmodule HermeticTest do
     end
 
     test "authenticate decides who may connect" do
-      {_, port, _} = listen(authenticate: fn hello -> if hello[:token] == "secret", do: {:ok, :a}, else: {:error, :no} end)
+      {_, port, _} =
+        listen(
+          authenticate: fn hello ->
+            if hello[:token] == "secret", do: {:ok, :a}, else: {:error, :no}
+          end
+        )
 
       assert {_, {:refused, :not_allowed}} = raw(port, {:hello, :demo, [1], %{token: "wrong"}})
       assert {_, {:welcome, 1, _}} = raw(port, {:hello, :demo, [1], %{token: "secret"}})
@@ -228,7 +246,7 @@ defmodule HermeticTest do
 
   describe "the network" do
     test "a client reconnects by itself, and its watchers are told" do
-      {listener, port, id} = listen()
+      {_listener, port, id} = listen()
       peer = connect(port)
       assert :up = Hermetic.monitor(peer)
 
@@ -259,7 +277,7 @@ defmodule HermeticTest do
     end
 
     test "calls waiting when the connection drops are told at once" do
-      {listener, port, id} = listen()
+      {_listener, port, id} = listen()
       peer = connect(port)
 
       task = Task.async(fn -> Hermetic.call(peer, {:slow, 2_000}, 5_000) end)

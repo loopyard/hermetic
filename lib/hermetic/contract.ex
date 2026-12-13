@@ -73,7 +73,10 @@ defmodule Hermetic.Contract do
     version = Module.get_attribute(env.module, :hermetic_version)
 
     unless is_atom(name) and is_integer(version) and version >= 0,
-      do: raise(CompileError, description: "#{inspect(env.module)}: name must be an atom and version an integer")
+      do:
+        raise(CompileError,
+          description: "#{inspect(env.module)}: name must be an atom and version an integer"
+        )
 
     messages =
       env.module
@@ -82,7 +85,12 @@ defmodule Hermetic.Contract do
       |> Enum.map(&message!(env.module, &1))
 
     duplicate = messages |> Enum.frequencies_by(& &1.name) |> Enum.find(fn {_, n} -> n > 1 end)
-    if duplicate, do: raise(CompileError, description: "#{inspect(env.module)}: #{elem(duplicate, 0)} is declared twice")
+
+    if duplicate,
+      do:
+        raise(CompileError,
+          description: "#{inspect(env.module)}: #{elem(duplicate, 0)} is declared twice"
+        )
 
     by_name = Map.new(messages, &{&1.name, &1})
 
@@ -99,14 +107,19 @@ defmodule Hermetic.Contract do
     from = Keyword.get(opts, :from)
 
     unless from in @roles,
-      do: raise(CompileError, description: "#{inspect(module)}: #{name} needs from: :client or from: :server")
+      do:
+        raise(CompileError,
+          description: "#{inspect(module)}: #{name} needs from: :client or from: :server"
+        )
 
     replies =
       case kind do
         :call ->
           opts
           |> Keyword.get(:reply, [])
-          |> Enum.map(fn {reply, reply_fields} -> {reply, fields!(module, reply, reply_fields)} end)
+          |> Enum.map(fn {reply, reply_fields} ->
+            {reply, fields!(module, reply, reply_fields)}
+          end)
           |> Map.new()
 
         :cast ->
@@ -121,8 +134,12 @@ defmodule Hermetic.Contract do
 
   defp fields!(module, name, fields) when is_list(fields) do
     Enum.map(fields, fn
-      {field, type} when is_atom(field) -> {field, type!(module, name, type)}
-      other -> raise CompileError, description: "#{inspect(module)}: #{name}: #{inspect(other)} is not field: type"
+      {field, type} when is_atom(field) ->
+        {field, type!(module, name, type)}
+
+      other ->
+        raise CompileError,
+          description: "#{inspect(module)}: #{name}: #{inspect(other)} is not field: type"
     end)
   end
 
@@ -130,13 +147,24 @@ defmodule Hermetic.Contract do
 
   @doc false
   def type!(_module, _name, type) when type in @scalars, do: {type, []}
-  def type!(_module, _name, {type, opts}) when type in @scalars and is_list(opts), do: {type, opts}
-  def type!(_module, _name, {:one_of, values} = type) when is_list(values) and values != [], do: type
+
+  def type!(_module, _name, {type, opts}) when type in @scalars and is_list(opts),
+    do: {type, opts}
+
+  def type!(_module, _name, {:one_of, values} = type) when is_list(values) and values != [],
+    do: type
+
   def type!(module, name, {:list, type}), do: {:list, type!(module, name, type), []}
-  def type!(module, name, {:list, type, opts}) when is_list(opts), do: {:list, type!(module, name, type), opts}
+
+  def type!(module, name, {:list, type, opts}) when is_list(opts),
+    do: {:list, type!(module, name, type), opts}
+
   def type!(module, name, {:map, fields}), do: {:map, fields!(module, name, fields)}
   def type!(module, name, {:optional, type}), do: {:optional, type!(module, name, type)}
 
   def type!(module, name, type),
-    do: raise(CompileError, description: "#{inspect(module)}: #{name}: #{inspect(type)} is not a type Hermetic knows")
+    do:
+      raise(CompileError,
+        description: "#{inspect(module)}: #{name}: #{inspect(type)} is not a type Hermetic knows"
+      )
 end
