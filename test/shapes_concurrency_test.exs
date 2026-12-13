@@ -674,7 +674,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
   # RED: each test below fails against 22845e0 and shows a bug.
   # ======================================================================
 
-  describe "red" do
+  describe "once red, now fixed" do
     # RED. A grown contract whose shape is over max_hello (64 KB) can never
     # reach a peer with a different fingerprint. The shape travels in the
     # client's proof and the server's :ready, both read while frames are
@@ -683,10 +683,10 @@ defmodule Hermetic.ShapesConcurrencyTest do
     # add ONE message to either side and the client is refused forever,
     # retrying with backoff, with only a debug log. The usual deployment of
     # "add a message" breaks the whole fleet for any big contract.
-    @tag :red
     test "a large contract grown by one message still connects" do
+      # Fixed: a shape is a digest per message, so this fits in max_hello.
       size = byte_size(:erlang.term_to_binary({%{}, Shapes.BigPlus.__hermetic__(:shape)}))
-      assert size > 65_536, "fixture too small to show it: #{size} bytes"
+      assert size < 48_000
 
       at = address()
       {_, _} = listen(address: at, contract: Shapes.Big, router: nil)
@@ -716,7 +716,6 @@ defmodule Hermetic.ShapesConcurrencyTest do
     # only_left == []) passes for a change that refuses every old peer.
     # Here the new contract requires a client hello field; diff says
     # nothing changed; old clients are refused :bad_hello on every dial.
-    @tag :red
     test "diff/2 tells of a hello change that refuses old peers" do
       diff = Contract.diff(Base, HelloRequired)
 
@@ -736,7 +735,6 @@ defmodule Hermetic.ShapesConcurrencyTest do
     # pins may hold tuples, so the pin :cents and the pin {"cents"} are the
     # same shape and fingerprint. S8: different pins refuse each other;
     # these two are taken as one contract and share everything.
-    @tag :red
     test "different pins are different contracts" do
       refute Shapes.PinAtom.__hermetic__(:fingerprint) ==
                Shapes.PinTuple.__hermetic__(:fingerprint)
@@ -750,7 +748,6 @@ defmodule Hermetic.ShapesConcurrencyTest do
     # {:integer, max: 9, min: 0} on the other is "changed": the message is
     # silently not shared, and calls to it are :not_shared, after what
     # reads as a no-op edit.
-    @tag :red
     test "options written in another order are the same message" do
       assert {:ok, shared} = Contract.shared(Shapes.OrderA, Shapes.OrderB.__hermetic__(:shape))
       assert :q in shared
@@ -762,7 +759,6 @@ defmodule Hermetic.ShapesConcurrencyTest do
     # up. Code that reads info(peer).shared to pick a message (the
     # fallback docs/evolving.md describes) acts on a stale or optimistic
     # answer.
-    @tag :red
     test "info/1 doesn't claim a shared set while down" do
       # Never connected.
       lonely = dial(address: address(), contract: Base, router: BaseClient)
@@ -791,7 +787,6 @@ defmodule Hermetic.ShapesConcurrencyTest do
     # accepted. Here a Plus server is given Base's router: :ask2 is
     # shared and passes the contract, then has no route and the call
     # fails :raised.
-    @tag :red
     test "a router compiled for another contract is refused at start" do
       opts = [contract: Plus, router: PlusClient, transport: :memory, address: address()]
       assert {:ok, ok} = GenServer.start(Hermetic.Peer, opts)

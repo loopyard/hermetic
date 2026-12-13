@@ -130,7 +130,7 @@ defmodule Hermetic.Peer do
       role: role,
       name: contract.__hermetic__(:name),
       contract: contract,
-      shared: :all,
+      shared: nil,
       router: Keyword.get(opts, :router),
       hello: hello,
       their_hello: nil,
@@ -155,6 +155,14 @@ defmodule Hermetic.Peer do
           raise(
             ArgumentError,
             "#{inspect(state.router)} is for the #{state.router.__hermetic_role__()}"
+          )
+
+      unless state.router.__hermetic_contract__() == contract,
+        do:
+          raise(
+            ArgumentError,
+            "#{inspect(state.router)} routes #{inspect(state.router.__hermetic_contract__())}, " <>
+              "not #{inspect(contract)}"
           )
     end
 
@@ -522,7 +530,15 @@ defmodule Hermetic.Peer do
     # answers have nowhere to go. Forgetting them means an answer that
     # comes later is dropped, not sent on the next connection, where its
     # ref could match a different call.
-    state = %{state | status: status, transport: nil, pending: %{}, running: %{}, inbox: nil}
+    state = %{
+      state
+      | status: status,
+        transport: nil,
+        pending: %{},
+        running: %{},
+        inbox: nil,
+        shared: nil
+    }
 
     case {state.role, status} do
       {:client, :replaced} -> state
@@ -619,6 +635,7 @@ defmodule Hermetic.Peer do
   defp shared?(%{shared: :all}, _name), do: true
   defp shared?(%{shared: shared}, name), do: MapSet.member?(shared, name)
 
+  defp shared_names(nil), do: nil
   defp shared_names(:all), do: :all
   defp shared_names(shared), do: shared |> MapSet.to_list() |> Enum.sort()
 

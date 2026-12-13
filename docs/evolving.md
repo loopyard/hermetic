@@ -63,6 +63,8 @@ test "still shares everything production speaks" do
   published = "test/contracts/payments.etf" |> File.read!() |> :erlang.binary_to_term()
   diff = Hermetic.Contract.diff(published, Payments.Contract)
 
+  # same? covers the name, pins and hellos: a hello that now needs a
+  # field refuses every peer built before it.
   assert diff.same?
   assert diff.changed == []
   assert diff.only_left == []

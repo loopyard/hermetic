@@ -181,7 +181,7 @@ defmodule Hermetic.HardeningTest do
 
     test "a contract's fingerprint does not move" do
       # Pinned: a change here means peers built before and after it refuse each other.
-      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "nN1hkovRYBvjkcE2"
+      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "mNq45kA0IcVLWY-Y"
     end
   end
 

@@ -242,8 +242,9 @@ defmodule Hermetic.Contract do
   How two contracts (modules, or shapes as `__hermetic__(:shape)` gives
   them) compare, by message name: `:shared` alike in both, `:changed` in
   both but described differently, and `:only_left` and `:only_right`.
-  `:same?` is whether the names and pins match, without which they share
-  nothing. For a test that a change still shares what peers already in
+  `:same?` is whether the names, pins and hellos match: without the first
+  two they share nothing, and a changed hello can refuse peers built
+  before it. For a test that a change still shares what peers already in
   production use (see docs/evolving.md).
   """
   @spec diff(module() | map(), module() | map()) :: map()
@@ -254,8 +255,9 @@ defmodule Hermetic.Contract do
     names = fn m -> m |> Map.keys() |> Enum.sort() end
 
     %{
-      same?: left["name"] === right["name"] and left["pins"] === right["pins"],
-      same_hello?: left["hello"] === right["hello"],
+      same?:
+        left["name"] === right["name"] and left["pins"] === right["pins"] and
+          left["hello"] === right["hello"],
       shared: for(n <- names.(l), Map.get(r, n) === l[n], do: n),
       changed: for(n <- names.(l), Map.has_key?(r, n), r[n] !== l[n], do: n),
       only_left: for(n <- names.(l), not Map.has_key?(r, n), do: n),
@@ -408,6 +410,8 @@ defmodule Hermetic.Contract do
           )
     end
 
-    opts
+    # Sorted, so the same options written in another order are the same
+    # type, in the shape and on the wire.
+    Enum.sort(opts)
   end
 end

@@ -168,7 +168,7 @@ defmodule Hermetic do
 
   @doc """
   What a peer knows of itself: status, id, its contract and `shared:`
-  (`:all`, or the messages both sides share), their hello, calls waiting, and `link:`, what carries it (`:memory`, `:local`, `:tcp`,
+  (`:all`, or the messages both sides share; nil while not connected), their hello, calls waiting, and `link:`, what carries it (`:memory`, `:local`, `:tcp`,
   `:ssl`), so an application can show which peers share its BEAM, its
   machine, or neither. A peer that is not running is `%{status: :down}`; one too busy
   to answer within 5 seconds is `%{status: :unresponsive}`.

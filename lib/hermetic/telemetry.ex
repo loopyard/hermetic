@@ -58,10 +58,10 @@ defmodule Hermetic.Telemetry do
         role: state.role,
         id: state.id,
         shared:
-          if(state.shared == :all,
-            do: :all,
-            else: state.shared |> MapSet.to_list() |> Enum.sort()
-          )
+          case state.shared do
+            %MapSet{} = shared -> shared |> MapSet.to_list() |> Enum.sort()
+            other -> other
+          end
       },
       extra
     )
