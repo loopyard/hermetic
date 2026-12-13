@@ -55,7 +55,7 @@ defmodule Hermetic.Transport do
   def connect(:memory, _host, _port, opts, timeout) do
     with {:ok, socket} <-
            Memory.connect(
-             Keyword.fetch!(opts, :address),
+             option!(opts, :address),
              [packet_size: max_frame(opts)] ++ Keyword.take(writes(opts), [:send_timeout]),
              timeout
            ),
@@ -63,7 +63,7 @@ defmodule Hermetic.Transport do
   end
 
   def connect(:local, _host, _port, opts, timeout) do
-    path = Keyword.fetch!(opts, :path)
+    path = option!(opts, :path)
     base = [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++ writes(opts)
 
     case :gen_tcp.connect({:local, path}, 0, base ++ socket_opts(opts), timeout) do
@@ -150,7 +150,7 @@ defmodule Hermetic.Transport do
   that something still answers on is not); else on `port` (0 for any).
   """
   def listen(:memory, _port, opts) do
-    with {:ok, listen} <- Memory.listen(Keyword.fetch!(opts, :address), opts),
+    with {:ok, listen} <- Memory.listen(option!(opts, :address), opts),
          do: {:ok, %__MODULE__{kind: :memory, socket: {listen, max_frame(opts)}}}
   end
 
@@ -161,7 +161,7 @@ defmodule Hermetic.Transport do
   # busy that listener is; a connect alone can't tell a listener whose
   # queue is full from a socket file nothing listens on.
   def listen(:local, _port, opts) do
-    path = Keyword.fetch!(opts, :path)
+    path = option!(opts, :path)
     key = Path.expand(path)
     :global.trans({{__MODULE__, key}, self()}, fn -> claim(path, key, opts) end, [node()])
   end
@@ -409,11 +409,14 @@ defmodule Hermetic.Transport do
            "say where to listen with ip:, not in socket: (#{inspect(Keyword.take(socket, [:ip, :ifaddr]))})"
          )
 
-    if kind == :ssl and Keyword.get(socket, :versions, [:"tlsv1.3"]) != [:"tlsv1.3"],
+    # Every versions: given, since :ssl takes the last and Keyword.get the first.
+    asked = Keyword.get_values(socket, :versions)
+
+    if kind == :ssl and Enum.any?(asked, &(&1 != [:"tlsv1.3"])),
       do:
         raise(
           ArgumentError,
-          "Hermetic speaks TLS 1.3 only; socket: asks for #{inspect(socket[:versions])}"
+          "Hermetic speaks TLS 1.3 only; socket: asks for #{inspect(asked)}"
         )
 
     :ok
@@ -471,6 +474,16 @@ defmodule Hermetic.Transport do
 
       {:error, reason} ->
         {:error, {reason, path}}
+    end
+  end
+
+  @doc false
+  # An option that must be given. Missing, it is named alone: Keyword.fetch!
+  # would print every option, the secret too.
+  def option!(opts, key) do
+    case Keyword.fetch(opts, key) do
+      {:ok, value} -> value
+      :error -> raise ArgumentError, "missing option #{key}:"
     end
   end
 

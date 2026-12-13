@@ -45,9 +45,9 @@ defmodule Hermetic.Round3HandshakeTest do
   linked and killed with their connection, and the listener sealing its
   secret.
 
-  Tests tagged `:red` fail against bdc89da; each says the scenario, the
-  impact, a severity and a fix. The rest are attacks that failed, kept so
-  they stay failed.
+  Eight of these failed against bdc89da; each says the scenario, the
+  impact, a severity and the fix, and now holds it. The rest are attacks
+  that failed, kept so they stay failed.
   """
   use ExUnit.Case, async: false
   use ExUnitProperties
@@ -313,7 +313,6 @@ defmodule Hermetic.Round3HandshakeTest do
     # Fix: in Frame.atom/1, convert tags 115 and 100 from latin-1
     # (:unicode.characters_to_binary(name, :latin1)) before comparing or
     # looking the atom up, or refuse non-ASCII bytes in those tags.
-    @tag :red
     test "a latin-1 atom is read as the atom binary_to_term reads" do
       _ = :é
       _ = :"Ã©"
@@ -426,7 +425,6 @@ defmodule Hermetic.Round3HandshakeTest do
     # Fix: in Peer.welcome/1, map Frame.read's :error to
     # {:error, :not_allowed} (the same answer as a wrong proof, so it tells
     # the stranger nothing new).
-    @tag :red
     test "a malformed proof is counted in telemetry like any refused hello", %{port: port} do
       test = self()
       id = make_ref()
@@ -514,7 +512,6 @@ defmodule Hermetic.Round3HandshakeTest do
     # Fix: in socket!/3, refuse if Keyword.get_values(socket, :versions)
     # is anything but [] or [[:"tlsv1.3"]]; or drop versions: from
     # socket_opts before appending tls/1's.
-    @tag :red
     test "a second versions: in socket: is refused at start" do
       sneaky = [verify: :verify_none, versions: [:"tlsv1.3"], versions: [:"tlsv1.2"]]
 
@@ -523,59 +520,41 @@ defmodule Hermetic.Round3HandshakeTest do
       end
     end
 
-    test "OTP's :ssl takes the last versions:, and the listener still never welcomes TLS 1.2" do
+    # These two once reached the TLS 1.2 session itself, where tls13/1
+    # closed it. Since round 3 the second versions: is refused at start,
+    # before any socket: the runtime check stays behind it.
+    test "a listener given a second versions: doesn't start" do
       sneaky = @server_tls ++ [versions: [:"tlsv1.3"], versions: [:"tlsv1.2", :"tlsv1.3"]]
-      {_listener, port} = listen(transport: :ssl, socket: sneaky, secret: @secret)
+      Process.flag(:trap_exit, true)
 
-      log =
-        capture_log(fn ->
-          {:ok, s} =
-            :ssl.connect(
-              ~c"127.0.0.1",
-              port,
-              [:binary, packet: 4, active: false, verify: :verify_none, versions: [:"tlsv1.2"]],
-              2_000
-            )
-
-          # The TLS 1.2 handshake completed: the pin is not the TLS layer's.
-          assert {:ok, [protocol: :"tlsv1.2"]} = :ssl.connection_information(s, [:protocol])
-
-          hello =
-            {:hello, 2, "demo", V1.__hermetic__(:fingerprint), :crypto.strong_rand_bytes(32)}
-
-          :ssl.send(s, :erlang.term_to_binary(hello))
-          assert {:error, _} = :ssl.recv(s, 0, 1_000)
+      {result, _log} =
+        with_log(fn ->
+          GenServer.start(
+            Hermetic.Listener,
+            [contract: V1, router: ServerRouter, port: 0, transport: :ssl, socket: sneaky] ++
+              [secret: @secret]
+          )
         end)
 
-      refute log =~ "** ("
+      assert {:error, {%ArgumentError{message: "Hermetic speaks TLS 1.3 only" <> _}, _}} = result
     end
 
-    test "a client with a second versions: never speaks to a TLS 1.2 server" do
-      {:ok, fake} =
-        :ssl.listen(0, @server_tls ++ [:binary, packet: 4, active: false, versions: [:"tlsv1.2"]])
-
-      {:ok, {_, port}} = :ssl.sockname(fake)
-      test = self()
-
-      spawn_link(fn ->
-        {:ok, s} = :ssl.transport_accept(fake, 5_000)
-
-        case :ssl.handshake(s, 5_000) do
-          {:ok, s} -> send(test, {:fake, :ssl.recv(s, 0, 2_000)})
-          other -> send(test, {:fake, other})
-        end
-      end)
-
+    test "a client given a second versions: doesn't start" do
       sneaky = [verify: :verify_none, versions: [:"tlsv1.3"], versions: [:"tlsv1.2"]]
 
-      capture_log(fn ->
-        client = dial(port, transport: :ssl, socket: sneaky, secret: @secret)
-        assert_receive {:fake, result}, 5_000
-        refute match?({:ok, _}, result), "the client sent #{inspect(result)} over TLS 1.2"
-        assert Hermetic.info(client).status == :down
-      end)
+      {result, _log} =
+        with_log(fn ->
+          GenServer.start(Hermetic.Peer,
+            contract: V1,
+            host: "127.0.0.1",
+            port: 1,
+            transport: :ssl,
+            socket: sneaky,
+            secret: @secret
+          )
+        end)
 
-      :ssl.close(fake)
+      assert {:error, {%ArgumentError{message: "Hermetic speaks TLS 1.3 only" <> _}, _}} = result
     end
   end
 
@@ -693,7 +672,6 @@ defmodule Hermetic.Round3HandshakeTest do
     # not the peer) so something that survives the peer kills them, or
     # spawn each handler through a tiny non-trapping proxy that monitors
     # the peer and kills the handler on DOWN.
-    @tag :red
     test "a handler that traps exits goes with a peer killed outright" do
       {_listener, client, server} = hold_pair(%{trap: true})
       spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
@@ -802,7 +780,6 @@ defmodule Hermetic.Round3HandshakeTest do
     # Fix: in the DOWN clause, send {:fail, ref, :raised} for any handler
     # still in `running`, whatever the reason: a handler that answered has
     # already been removed by the {:answer, ...} clause.
-    @tag :red
     test "a handler that exits :normal without answering is an error to its caller at once" do
       {_listener, client, _server} = hold_pair()
       started = System.monotonic_time(:millisecond)
@@ -871,7 +848,6 @@ defmodule Hermetic.Round3HandshakeTest do
     # the missing key only (Keyword.has_key?/raise ArgumentError), and in
     # Transport use Keyword.get + raise without the list; or drop :secret
     # from opts before anything that can raise and carry it separately.
-    @tag :red
     test "isn't printed when the listener's options miss a required key" do
       for opts <- [
             [router: ServerRouter, port: 0, secret: @secret],
@@ -892,7 +868,6 @@ defmodule Hermetic.Round3HandshakeTest do
       end
     end
 
-    @tag :red
     test "isn't printed when a client's options miss a required key (same scenario and fix)" do
       Process.flag(:trap_exit, true)
 
@@ -921,7 +896,6 @@ defmodule Hermetic.Round3HandshakeTest do
     # Fix: make child_spec/1 seal opts too:
     # start: {Hermetic.Listener, :start_sealed, [fn -> opts end]}, and the
     # same for Peer.child_spec/1.
-    @tag :red
     test "isn't in the child spec its own supervisor holds" do
       {:ok, sup} =
         Supervisor.start_link(

@@ -86,10 +86,13 @@ defmodule Hermetic.Frame do
 
   defp field(_bytes, _field), do: :error
 
-  # SMALL_ATOM_UTF8, ATOM_UTF8, and the old latin-1 forms.
+  # SMALL_ATOM_UTF8, ATOM_UTF8, and the old latin-1 forms, whose names
+  # are read as latin-1, as binary_to_term reads them.
   defp atom(<<119, len, name::binary-size(len), rest::binary>>), do: {:ok, name, rest}
   defp atom(<<118, len::16, name::binary-size(len), rest::binary>>), do: {:ok, name, rest}
-  defp atom(<<115, len, name::binary-size(len), rest::binary>>), do: {:ok, name, rest}
-  defp atom(<<100, len::16, name::binary-size(len), rest::binary>>), do: {:ok, name, rest}
+  defp atom(<<115, len, name::binary-size(len), rest::binary>>), do: {:ok, latin1(name), rest}
+  defp atom(<<100, len::16, name::binary-size(len), rest::binary>>), do: {:ok, latin1(name), rest}
   defp atom(_bytes), do: :error
+
+  defp latin1(name), do: :unicode.characters_to_binary(name, :latin1)
 end

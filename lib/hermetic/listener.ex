@@ -11,12 +11,14 @@ defmodule Hermetic.Listener do
 
   alias Hermetic.{Peer, Transport}
 
+  def start_link(sealed) when is_function(sealed, 0), do: start_link(sealed.())
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   def child_spec(opts),
     do: %{
       id: Keyword.get(opts, :id, __MODULE__),
-      start: {__MODULE__, :start_link, [opts]},
+      # Sealed, so the secret isn't in the supervisor's child spec.
+      start: {__MODULE__, :start_link, [fn -> opts end]},
       type: :supervisor
     }
 
