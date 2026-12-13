@@ -61,7 +61,7 @@ defmodule Hermetic.Router do
 
     for {kind, name, _route} <- routes do
       case messages do
-        %{^name => %{kind: ^kind, from: ^other}} ->
+        %{^name => %{kind: ^kind, from: from}} when from in [other, :either] ->
           :ok
 
         %{^name => %{kind: ^kind}} ->
@@ -83,7 +83,10 @@ defmodule Hermetic.Router do
     routed = MapSet.new(routes, fn {_, name, _} -> name end)
 
     missing =
-      for {name, %{from: ^other}} <- messages, not MapSet.member?(routed, name), do: name
+      for {name, %{from: from}} <- messages,
+          from in [other, :either],
+          not MapSet.member?(routed, name),
+          do: name
 
     if missing != [],
       do:

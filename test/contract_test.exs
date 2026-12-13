@@ -41,4 +41,38 @@ defmodule Hermetic.ContractTest do
       end
     end
   end
+
+  test "a cast from: :either is sent by both sides, routed by both, and a call can't be" do
+    n = System.unique_integer([:positive])
+
+    [{contract, _}] =
+      Code.compile_string("""
+      defmodule Hermetic.ContractTest.Either#{n} do
+        use Hermetic.Contract, name: :either, version: 1
+        cast :data, [bytes: :binary], from: :either
+      end
+      """)
+
+    assert {:ok, _} = Hermetic.Codec.message(contract, :cast, :client, {:data, "x"})
+    assert {:ok, _} = Hermetic.Codec.message(contract, :cast, :server, {:data, "x"})
+
+    for role <- [:client, :server] do
+      assert_raise CompileError, ~r/no route for data/, fn ->
+        Code.compile_string("""
+        defmodule Hermetic.ContractTest.Unrouted#{n}#{role} do
+          use Hermetic.Router, contract: #{inspect(contract)}, role: #{inspect(role)}
+        end
+        """)
+      end
+    end
+
+    assert_raise CompileError, ~r/for a cast, :either/, fn ->
+      Code.compile_string("""
+      defmodule Hermetic.ContractTest.EitherCall#{n} do
+        use Hermetic.Contract, name: :either, version: 1
+        call :data, [], from: :either, reply: [ok: []]
+      end
+      """)
+    end
+  end
 end
