@@ -42,6 +42,8 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **L3. A listener serves a hundred clients connecting at once.** *(listener_test "a burst")* **Red:** a soak with thousands of connections, held open, with slow readers and cast floods, checking memory per connection stays bounded and honest calls keep their latency.
 
+**L5. A sender is told it's ahead before anything is lost, and after a drop it knows which casts weren't handled.** **Red.** Today a receiver that falls behind closes the connection, the casts queued in it are thrown away, and the sender, whose every `cast` said `:ok`, can't tell which. Casts get sequence numbers and the receiver acknowledges what it has handled; past a window, `cast` answers `{:error, :busy}` instead of `:ok`, and when a connection ends the sender is given back every cast not acknowledged, to resend or not. Later, resent automatically and de-duplicated by number: acknowledged streams.
+
 **L4. Nothing is left behind.** A connection that ends leaves no process, no registration and no socket. *(fuzz_test, lifecycle_test "stopping a peer normally…")*
 
 ## Proven, not only tested
