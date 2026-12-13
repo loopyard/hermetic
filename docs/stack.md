@@ -33,7 +33,9 @@ between to fail or wait on. Each end of a connection is a process;
 frames are binaries copied between them. This is a pinky promise: the
 two sides share a BEAM, so either can reach around the contract if it
 wants (`:sys`, `:erlang.process_info`, a named process). Nothing stops
-it. Use it with code you trust.
+it. Use it with code you trust. It reaches one node only: nodes in an
+Erlang cluster already trust each other completely, so between them use
+Erlang's own messaging.
 
 **Same machine, separate programs: `transport: :local`.** You trust the
 machine and the user account, but not the other program: it runs as its
