@@ -429,6 +429,18 @@ defmodule HermeticTest do
       end
     end
 
+    test "a message routed twice" do
+      assert_raise CompileError, ~r/revoke is routed twice/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.Twice do
+          use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
+          cast :revoke, Hermetic.Test.Client, :revoke, peer: true
+          cast :revoke, Hermetic.Test.Client, :revoke, peer: true
+        end
+        """)
+      end
+    end
+
     test "a route for a message this side sends, or that does not exist" do
       assert_raise CompileError, ~r/sent by the client/, fn ->
         Code.compile_string("""
