@@ -12,10 +12,20 @@ defmodule Hermetic.Codec do
   @default_bytes 65_536
   @default_items 1_000
 
+  @type entry :: %{
+          kind: :call | :cast,
+          name: atom(),
+          from: :client | :server,
+          fields: list(),
+          replies: map() | nil
+        }
+
   @doc "Encode an envelope."
+  @spec encode(term()) :: binary()
   def encode(envelope), do: :erlang.term_to_binary(envelope)
 
   @doc "Decode a frame into an envelope term: `{:ok, term}` or `{:error, :not_a_term}`."
+  @spec decode(binary()) :: {:ok, term()} | {:error, :not_a_term}
   def decode(binary) when is_binary(binary) do
     {:ok, :erlang.binary_to_term(binary, [:safe])}
   rescue
@@ -26,6 +36,8 @@ defmodule Hermetic.Codec do
   Check `message` is one `contract` lets `from` (`:client` or `:server`)
   send as `kind`. Gives the contract's entry for it.
   """
+  @spec message(module(), :call | :cast, :client | :server, term()) ::
+          {:ok, entry()} | {:error, term()}
   def message(contract, kind, from, message) do
     with {:ok, name, values} <- split(message),
          {:ok, entry} <- entry(contract, name),
@@ -37,6 +49,7 @@ defmodule Hermetic.Codec do
   end
 
   @doc "Check `reply` is one the contract allows for the call `entry`."
+  @spec reply(entry(), term()) :: :ok | {:error, term()}
   def reply(entry, reply) do
     with {:ok, name, values} <- split(reply),
          {:ok, fields} <- Map.fetch(entry.replies, name) |> or_error({:no_such_reply, entry.name}) do
@@ -74,9 +87,12 @@ defmodule Hermetic.Codec do
 
   @doc false
   def valid?({:string, opts}, v),
-    do: is_binary(v) and byte_size(v) <= Keyword.get(opts, :max, @default_bytes) and String.valid?(v)
+    do:
+      is_binary(v) and byte_size(v) <= Keyword.get(opts, :max, @default_bytes) and
+        String.valid?(v)
 
-  def valid?({:binary, opts}, v), do: is_binary(v) and byte_size(v) <= Keyword.get(opts, :max, @default_bytes)
+  def valid?({:binary, opts}, v),
+    do: is_binary(v) and byte_size(v) <= Keyword.get(opts, :max, @default_bytes)
 
   def valid?({:integer, opts}, v) do
     is_integer(v) and v >= Keyword.get(opts, :min, v) and v <= Keyword.get(opts, :max, v)
@@ -94,7 +110,9 @@ defmodule Hermetic.Codec do
 
   def valid?({:map, fields}, v) when is_map(v) and not is_struct(v) do
     map_size(v) == length(fields) and
-      Enum.all?(fields, fn {field, type} -> Map.has_key?(v, field) and valid?(type, Map.fetch!(v, field)) end)
+      Enum.all?(fields, fn {field, type} ->
+        Map.has_key?(v, field) and valid?(type, Map.fetch!(v, field))
+      end)
   end
 
   def valid?(_type, _v), do: false

@@ -31,11 +31,17 @@ defmodule Hermetic.Router do
   end
 
   defmacro call(name, module, function, opts \\ []) do
-    quote do: @hermetic_routes({:call, unquote(name), {unquote(module), unquote(function), unquote(opts)}})
+    quote do:
+            @hermetic_routes(
+              {:call, unquote(name), {unquote(module), unquote(function), unquote(opts)}}
+            )
   end
 
   defmacro cast(name, module, function, opts \\ []) do
-    quote do: @hermetic_routes({:cast, unquote(name), {unquote(module), unquote(function), unquote(opts)}})
+    quote do:
+            @hermetic_routes(
+              {:cast, unquote(name), {unquote(module), unquote(function), unquote(opts)}}
+            )
   end
 
   defmacro __before_compile__(env) do
@@ -44,7 +50,10 @@ defmodule Hermetic.Router do
     routes = env.module |> Module.get_attribute(:hermetic_routes) |> Enum.reverse()
 
     unless role in [:client, :server],
-      do: raise(CompileError, description: "#{inspect(env.module)}: role must be :client or :server")
+      do:
+        raise(CompileError,
+          description: "#{inspect(env.module)}: role must be :client or :server"
+        )
 
     Code.ensure_compiled!(contract)
     messages = contract.__hermetic__(:messages)
@@ -57,13 +66,17 @@ defmodule Hermetic.Router do
 
         %{^name => %{kind: ^kind}} ->
           raise CompileError,
-            description: "#{inspect(env.module)}: #{name} is sent by the #{role}, so the #{role} does not route it"
+            description:
+              "#{inspect(env.module)}: #{name} is sent by the #{role}, so the #{role} does not route it"
 
         %{^name => %{kind: actual}} ->
-          raise CompileError, description: "#{inspect(env.module)}: #{name} is a #{actual} in the contract, not a #{kind}"
+          raise CompileError,
+            description:
+              "#{inspect(env.module)}: #{name} is a #{actual} in the contract, not a #{kind}"
 
         _ ->
-          raise CompileError, description: "#{inspect(env.module)}: #{inspect(contract)} has no message #{name}"
+          raise CompileError,
+            description: "#{inspect(env.module)}: #{inspect(contract)} has no message #{name}"
       end
     end
 
@@ -73,9 +86,15 @@ defmodule Hermetic.Router do
       for {name, %{from: ^other}} <- messages, not MapSet.member?(routed, name), do: name
 
     if missing != [],
-      do: raise(CompileError, description: "#{inspect(env.module)}: no route for #{Enum.join(missing, ", ")}")
+      do:
+        raise(CompileError,
+          description: "#{inspect(env.module)}: no route for #{Enum.join(missing, ", ")}"
+        )
 
-    table = Map.new(routes, fn {_kind, name, {mod, fun, opts}} -> {name, {mod, fun, Keyword.get(opts, :peer, false)}} end)
+    table =
+      Map.new(routes, fn {_kind, name, {mod, fun, opts}} ->
+        {name, {mod, fun, Keyword.get(opts, :peer, false)}}
+      end)
 
     quote do
       @doc false
@@ -98,10 +117,16 @@ defmodule Hermetic.Router do
       case Code.ensure_compiled(mod) do
         {:module, ^mod} ->
           unless function_exported?(mod, fun, arity),
-            do: raise(CompileError, description: "#{inspect(env.module)}: #{name} routes to #{inspect(mod)}.#{fun}/#{arity}, which does not exist")
+            do:
+              raise(CompileError,
+                description:
+                  "#{inspect(env.module)}: #{name} routes to #{inspect(mod)}.#{fun}/#{arity}, which does not exist"
+              )
 
         _ ->
-          raise CompileError, description: "#{inspect(env.module)}: #{name} routes to #{inspect(mod)}, which does not exist"
+          raise CompileError,
+            description:
+              "#{inspect(env.module)}: #{name} routes to #{inspect(mod)}, which does not exist"
       end
     end
   end

@@ -39,6 +39,24 @@ defmodule Hermetic do
 
   alias Hermetic.{Listener, Peer}
 
+  @typedoc "A peer: one end of one connection."
+  @type peer :: pid()
+  @typedoc "A listener, which accepts peers."
+  @type listener :: pid()
+  @typedoc "A message or reply: its name, or a tuple of its name and fields in contract order."
+  @type message :: atom() | tuple()
+  @typedoc "Why a call or cast did not happen."
+  @type reason ::
+          :timeout
+          | :disconnected
+          | :refused
+          | :busy
+          | :raised
+          | :bad_reply
+          | :no_route
+          | {:invalid, term()}
+          | atom()
+
   @doc """
   Dial a server and stay connected. Gives the peer to talk to.
 
@@ -48,6 +66,7 @@ defmodule Hermetic do
   `socket:` (options for it, such as TLS verification), `heartbeat:`,
   `dead_after:`, `backoff: {min_ms, max_ms}`, `max_calls:`, `max_frame:`.
   """
+  @spec connect(keyword()) :: GenServer.on_start()
   def connect(opts), do: Peer.start_link(opts)
 
   @doc """
@@ -59,21 +78,27 @@ defmodule Hermetic do
   `hello:`, `transport:`, `socket:`, `max_peers:`, and the timing options
   of `connect/1`.
   """
+  @spec listen(keyword()) :: GenServer.on_start()
   def listen(opts), do: Listener.start_link(opts)
 
   @doc "Ask, and wait up to `timeout` for the answer."
-  def call(peer, message, timeout \\ 5_000), do: GenServer.call(peer, {:call, message, timeout}, timeout + 1_000)
+  @spec call(peer(), message(), timeout()) :: {:ok, message()} | {:error, reason()}
+  def call(peer, message, timeout \\ 5_000),
+    do: GenServer.call(peer, {:call, message, timeout}, timeout + 1_000)
 
   @doc "Tell, without an answer. `:ok` once it is on its way; checked against the contract first."
+  @spec cast(peer(), message()) :: :ok | {:error, reason()}
   def cast(peer, message), do: GenServer.call(peer, {:cast, message})
 
   @doc """
   Be told when `peer` connects or disconnects: `{:hermetic, peer, :up}`
   and `{:hermetic, peer, :down}`. Gives its status now.
   """
+  @spec monitor(peer()) :: :up | :down
   def monitor(peer), do: GenServer.call(peer, {:monitor, self()})
 
   @doc "What a peer knows of itself: status, id, version, their hello, calls waiting."
+  @spec info(peer()) :: map()
   def info(peer), do: GenServer.call(peer, :info)
 
   @doc "A listener's connected peers: `[{id, pid}]`."

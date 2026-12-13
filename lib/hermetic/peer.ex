@@ -44,7 +44,11 @@ defmodule Hermetic.Peer do
 
   @doc false
   def child_spec(opts),
-    do: %{id: Keyword.get(opts, :id, __MODULE__), start: {__MODULE__, :start_link, [opts]}, restart: :transient}
+    do: %{
+      id: Keyword.get(opts, :id, __MODULE__),
+      start: {__MODULE__, :start_link, [opts]},
+      restart: :transient
+    }
 
   @impl true
   def init(opts) do
@@ -80,7 +84,11 @@ defmodule Hermetic.Peer do
 
     if state.router do
       unless state.router.__hermetic_role__() == state.role,
-        do: raise(ArgumentError, "#{inspect(state.router)} is for the #{state.router.__hermetic_role__()}")
+        do:
+          raise(
+            ArgumentError,
+            "#{inspect(state.router)} is for the #{state.router.__hermetic_role__()}"
+          )
     end
 
     Process.flag(:trap_exit, true)
@@ -113,7 +121,14 @@ defmodule Hermetic.Peer do
     hello = {:hello, state.name, Map.keys(state.contracts), state.hello}
 
     result =
-      with {:ok, t} <- Transport.connect(kind, Keyword.fetch!(opts, :host), Keyword.fetch!(opts, :port), opts, timeout),
+      with {:ok, t} <-
+             Transport.connect(
+               kind,
+               Keyword.fetch!(opts, :host),
+               Keyword.fetch!(opts, :port),
+               opts,
+               timeout
+             ),
            :ok <- Transport.send(t, Codec.encode(hello)),
            {:ok, frame} <- Transport.recv(t, timeout),
            {:ok, answer} <- Codec.decode(frame) do
@@ -132,7 +147,13 @@ defmodule Hermetic.Peer do
 
     case result do
       {:ok, t, version, their} ->
-        up(%{state | transport: t, contract: state.contracts[version], their_hello: their, attempt: 0})
+        up(%{
+          state
+          | transport: t,
+            contract: state.contracts[version],
+            their_hello: their,
+            attempt: 0
+        })
 
       {:error, reason} ->
         Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")
@@ -275,7 +296,9 @@ defmodule Hermetic.Peer do
         ref = state.next_ref
         send_frame(state, {:call, ref, message})
         timer = Process.send_after(self(), {:call_timeout, ref}, timeout)
-        {:noreply, %{state | next_ref: ref + 1, pending: Map.put(state.pending, ref, {from, entry, timer})}}
+
+        {:noreply,
+         %{state | next_ref: ref + 1, pending: Map.put(state.pending, ref, {from, entry, timer})}}
 
       {:error, reason} ->
         {:reply, {:error, {:invalid, reason}}, state}
@@ -296,13 +319,18 @@ defmodule Hermetic.Peer do
   # ---- what arrives ----
 
   @impl true
-  def handle_info(:connect, %{status: :down, role: :client} = state), do: {:noreply, connect(state)}
+  def handle_info(:connect, %{status: :down, role: :client} = state),
+    do: {:noreply, connect(state)}
+
   def handle_info(:connect, state), do: {:noreply, state}
 
   def handle_info(:stop, state), do: {:stop, :normal, state}
 
   def handle_info(:replaced, state) do
-    Logger.debug("hermetic: #{state.name}: replaced by a newer connection from #{inspect(state.id)}")
+    Logger.debug(
+      "hermetic: #{state.name}: replaced by a newer connection from #{inspect(state.id)}"
+    )
+
     {:noreply, down(state, :replaced)}
   end
 
@@ -348,8 +376,9 @@ defmodule Hermetic.Peer do
     end
   end
 
-  def handle_info({:EXIT, pid, reason}, %{inbox: pid} = state) when pid != nil and reason not in [:normal, :killed],
-    do: {:noreply, down(state, {:inbox, reason})}
+  def handle_info({:EXIT, pid, reason}, %{inbox: pid} = state)
+      when pid != nil and reason not in [:normal, :killed],
+      do: {:noreply, down(state, {:inbox, reason})}
 
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
 
@@ -398,7 +427,8 @@ defmodule Hermetic.Peer do
 
     case Codec.message(state.contract, :call, other(state), message) do
       {:ok, entry} when state.router != nil and map_size(state.running) < max_calls ->
-        {:ok, %{state | running: Map.put(state.running, answer(state, ref, entry, message), true)}}
+        {:ok,
+         %{state | running: Map.put(state.running, answer(state, ref, entry, message), true)}}
 
       {:ok, _entry} when state.router == nil ->
         send_frame(state, {:fail, ref, :no_route})
@@ -480,16 +510,26 @@ defmodule Hermetic.Peer do
                 {:reply, ref, reply}
 
               {:error, reason} ->
-                Logger.error("hermetic: #{inspect(router)}: #{name} gave a reply the contract does not allow: #{inspect(reason)}")
+                Logger.error(
+                  "hermetic: #{inspect(router)}: #{name} gave a reply the contract does not allow: #{inspect(reason)}"
+                )
+
                 {:fail, ref, :bad_reply}
             end
           rescue
             error ->
-              Logger.error("hermetic: #{inspect(router)}: #{name} raised: " <> Exception.format(:error, error, __STACKTRACE__))
+              Logger.error(
+                "hermetic: #{inspect(router)}: #{name} raised: " <>
+                  Exception.format(:error, error, __STACKTRACE__)
+              )
+
               {:fail, ref, :raised}
           catch
             kind, reason ->
-              Logger.error("hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}")
+              Logger.error(
+                "hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}"
+              )
+
               {:fail, ref, :raised}
           end
 
@@ -505,9 +545,16 @@ defmodule Hermetic.Peer do
         try do
           Router.dispatch(router, name, args, peer)
         rescue
-          error -> Logger.error("hermetic: #{inspect(router)}: #{name} raised: " <> Exception.format(:error, error, __STACKTRACE__))
+          error ->
+            Logger.error(
+              "hermetic: #{inspect(router)}: #{name} raised: " <>
+                Exception.format(:error, error, __STACKTRACE__)
+            )
         catch
-          kind, reason -> Logger.error("hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}")
+          kind, reason ->
+            Logger.error(
+              "hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}"
+            )
         end
 
         inbox(router)
@@ -530,7 +577,8 @@ defmodule Hermetic.Peer do
     for {pid, _} <- state.watchers, do: send(pid, {:hermetic, self(), status})
   end
 
-  defp schedule_heartbeat(state), do: Process.send_after(self(), :heartbeat, Keyword.get(state.opts, :heartbeat, 15_000))
+  defp schedule_heartbeat(state),
+    do: Process.send_after(self(), :heartbeat, Keyword.get(state.opts, :heartbeat, 15_000))
 
   defp now, do: System.monotonic_time(:millisecond)
 
@@ -538,7 +586,10 @@ defmodule Hermetic.Peer do
   # Plain data only: what may come in a hello.
   def plain?(v) when is_binary(v) or is_number(v) or is_atom(v), do: true
   def plain?(v) when is_list(v), do: Enum.all?(v, &plain?/1)
-  def plain?(v) when is_map(v) and not is_struct(v), do: Enum.all?(v, fn {k, x} -> plain?(k) and plain?(x) end)
+
+  def plain?(v) when is_map(v) and not is_struct(v),
+    do: Enum.all?(v, fn {k, x} -> plain?(k) and plain?(x) end)
+
   def plain?(v) when is_tuple(v), do: v |> Tuple.to_list() |> plain?()
   def plain?(_), do: false
 end
