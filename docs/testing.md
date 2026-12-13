@@ -13,6 +13,7 @@ only a longer integration test.
 | 3. the seal (codec) | anything valid passes; anything else is refused; nothing crashes it | property tests generated from the contract, and hostile terms | milliseconds |
 | 4. transport | frames whole or not at all, size caps, TCP and TLS alike; a listener keeps accepting whatever strangers do (`listener_test.exs`) | sockets on loopback, a test certificate authority | seconds |
 | 5. peer | call, cast, monitor, versions, identity, reconnects, heartbeats; across reconnects, stops and crashes, every answer reaches its own call (`lifecycle_test.exs`) | two peers on loopback, and a raw client saying what a real one never would | under two seconds |
+| 5a. attacks | each attack a security review found, tried for real and failing: fake servers, relays, trimmed offers, expensive hellos, short proofs, weak secrets (`security_test.exs`) | real sockets, TLS with a test authority | seconds |
 | 5b. the hostile wire | generated frames, hostile envelopes and corrupted bytes at each step of the handshake and after it: the listener lives, no atom is made, nothing is left behind, an honest client is still served (`fuzz_test.exs`) | real sockets to a real listener; `FUZZ_RUNS=1000` for a long soak | under a minute |
 | 6. faults | the network cutting, stalling and dropping at chosen moments | a proxy between peers that does so on command | seconds |
 | 7. concurrency | every order the processes involved can run in | Concuerror on the small pieces that race | minutes, not on every run |

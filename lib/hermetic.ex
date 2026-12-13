@@ -66,8 +66,9 @@ defmodule Hermetic do
     * `host:`, `port:`, `transport:` (`:tcp` or `:ssl`), `socket:` (options
       for it, such as TLS verification), `ip:` to bind
     * `router:` for the messages the server sends
-    * `hello:` plain data the server sees (describe it in the contract)
-    * `secret:` a shared secret (16 bytes or more) both sides prove they
+    * `hello:` what the server sees, as the contract describes it
+      (`%{}`, the default, if it describes none)
+    * `secret:` a shared secret (32 random bytes or more) both sides prove they
       hold; with it, a server that cannot prove it is never talked to
     * `assigns:` anything, kept on this side and given to handlers routed
       with `peer: true` (`peer.assigns`)
@@ -75,7 +76,8 @@ defmodule Hermetic do
       `heartbeat:`), `backoff: {min_ms, max_ms}`
     * `send_timeout:` how long a write may wait on a peer that is not
       reading before the connection is closed (`dead_after:`)
-    * `max_calls:`, `max_casts:`, `max_frame:`
+    * `max_calls:`, `max_casts:`, `max_frame:`, and `max_hello:` (frames
+      before the handshake is done, 64 KB)
   """
   @spec connect(keyword()) :: GenServer.on_start()
   def connect(opts), do: Peer.start_link(opts)

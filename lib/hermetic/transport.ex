@@ -25,6 +25,7 @@ defmodule Hermetic.Transport do
   """
 
   @max_frame 1_048_576
+  @max_hello 65_536
 
   defstruct [:kind, :socket]
 
@@ -117,6 +118,30 @@ defmodule Hermetic.Transport do
       {:error, _} = error -> error
     end
   end
+
+  @doc """
+  Until the handshake is done, frames are capped at `max_hello:` (64 KB),
+  so someone who hasn't proven anything can't make this side hold much.
+  """
+  def handshaking(t, opts), do: setopts(t, packet_size: Keyword.get(opts, :max_hello, @max_hello))
+
+  @doc "Once the handshake is done, frames may be up to `max_frame:`."
+  def handshaken(t, opts), do: setopts(t, packet_size: max_frame(opts))
+
+  @doc """
+  What ties a handshake to this connection: over TLS, keying material
+  exported from the TLS session (RFC 5705), which a relay in the middle
+  can't share; over TCP, nothing.
+  """
+  def binding(%__MODULE__{kind: :tcp}), do: <<>>
+
+  def binding(%__MODULE__{kind: :ssl, socket: s}) do
+    {:ok, [material]} = :ssl.export_key_materials(s, ["EXPORTER-hermetic"], [:no_context], [32])
+    material
+  end
+
+  defp setopts(%__MODULE__{kind: :tcp, socket: s}, opts), do: :inet.setopts(s, opts)
+  defp setopts(%__MODULE__{kind: :ssl, socket: s}, opts), do: :ssl.setopts(s, opts)
 
   @doc "Whether a listening socket is still open."
   def open?(t), do: match?({:ok, _}, port(t))

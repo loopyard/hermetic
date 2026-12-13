@@ -108,20 +108,12 @@ defmodule Hermetic.ListenerTest do
         1..100
         |> Task.async_stream(
           fn i ->
-            {:ok, s} =
-              :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+            {s, ready} =
+              Hermetic.Test.Wire.handshake(port, contract: Greeting, hello: %{id: "c#{i}"})
 
-            fingerprint = Greeting.__hermetic__(:fingerprint)
-            nonce = :crypto.strong_rand_bytes(32)
-            hello = {:hello, :greeting, [{1, fingerprint}], %{id: "c#{i}"}, nonce}
-            :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
-            {:ok, welcome} = :gen_tcp.recv(s, 0, 5_000)
-            {:welcome, 1, _, _, _} = :erlang.binary_to_term(welcome)
-            :ok = :gen_tcp.send(s, :erlang.term_to_binary({:proof, nil}))
-            {:ok, ready} = :gen_tcp.recv(s, 0, 5_000)
             # Keep it open once this task is done.
             :ok = :gen_tcp.controlling_process(s, test)
-            {s, :erlang.binary_to_term(ready)}
+            {s, ready}
           end,
           max_concurrency: 100,
           timeout: 10_000

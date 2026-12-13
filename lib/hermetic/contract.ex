@@ -44,9 +44,11 @@ defmodule Hermetic.Contract do
         from: :client
 
   A described hello is a map with only those keys (an optional one may be
-  left out), checked before `authenticate:` sees it. Undescribed, a hello
-  may be any plain data. Secrets do not belong in a hello: see `secret:`
-  in `Hermetic.listen/1`.
+  left out), checked before `authenticate:` sees it. A contract that
+  describes no hello takes only `%{}`. With a `secret:`, a hello is sent
+  only to a side that has proven it holds the secret, and decoded only
+  once its sender has. Secrets do not belong in a hello: see `secret:` in
+  `Hermetic.listen/1`.
 
   ## Versions and fingerprints
 
@@ -203,11 +205,22 @@ defmodule Hermetic.Contract do
 
   @scalars [:string, :binary, :integer, :float, :boolean]
 
+  # The options each type takes. Any other is a compile error, so a typo
+  # (`maxx:`) can't quietly leave a field unbounded.
+  @options %{
+    string: [:max],
+    binary: [:max],
+    integer: [:min, :max],
+    float: [],
+    boolean: [],
+    list: [:max]
+  }
+
   @doc false
   def type!(_module, _name, type) when type in @scalars, do: {type, []}
 
-  def type!(_module, _name, {type, opts}) when type in @scalars and is_list(opts),
-    do: {type, opts}
+  def type!(module, name, {type, opts}) when type in @scalars and is_list(opts),
+    do: {type, options!(module, name, type, opts)}
 
   def type!(_module, _name, {:one_of, values} = type) when is_list(values) and values != [],
     do: type
@@ -215,7 +228,7 @@ defmodule Hermetic.Contract do
   def type!(module, name, {:list, type}), do: {:list, type!(module, name, type), []}
 
   def type!(module, name, {:list, type, opts}) when is_list(opts),
-    do: {:list, type!(module, name, type), opts}
+    do: {:list, type!(module, name, type), options!(module, name, :list, opts)}
 
   def type!(module, name, {:map, fields}), do: {:map, fields!(module, name, fields)}
   def type!(module, name, {:optional, type}), do: {:optional, type!(module, name, type)}
@@ -225,4 +238,18 @@ defmodule Hermetic.Contract do
       raise(CompileError,
         description: "#{inspect(module)}: #{name}: #{inspect(type)} is not a type Hermetic knows"
       )
+
+  defp options!(module, name, type, opts) do
+    for {key, value} <- opts do
+      unless key in @options[type] and is_integer(value),
+        do:
+          raise(CompileError,
+            description:
+              "#{inspect(module)}: #{name}: #{inspect({key, value})} is not an option of " <>
+                "#{type} (it takes #{inspect(@options[type])}, as integers)"
+          )
+    end
+
+    opts
+  end
 end

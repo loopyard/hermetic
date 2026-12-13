@@ -56,10 +56,9 @@ defmodule Hermetic.FuzzTest do
     s
   end
 
-  defp hello(id \\ "fuzz") do
-    fingerprint = Greeting.__hermetic__(:fingerprint)
-    {:hello, :greeting, [{1, fingerprint}], %{id: id}, :crypto.strong_rand_bytes(32)}
-  end
+  defp hello, do: Hermetic.Test.Wire.hello(:greeting, Hermetic.Test.Wire.offer(Greeting))
+
+  defp proof(id \\ "fuzz"), do: {:proof, nil, :erlang.term_to_binary(%{id: id})}
 
   # Send each frame, reading whatever comes back, until the server closes
   # or the frames run out. Every answer must be one Hermetic is allowed to
@@ -135,8 +134,11 @@ defmodule Hermetic.FuzzTest do
     one_of([
       any_term(),
       tuple({constant(:hello), any_term(), any_term(), any_term(), any_term()}),
-      tuple({constant(:hello), constant(:greeting), any_term(), any_term(), binary(length: 32)}),
+      tuple({constant(:hello), constant(1), constant(:greeting), any_term(), binary(length: 32)}),
+      tuple({constant(:hello), integer(), any_term(), any_term(), any_term()}),
       tuple({constant(:proof), any_term()}),
+      tuple({constant(:proof), any_term(), binary(max_length: 64)}),
+      tuple({constant(:proof), binary(length: 32), map(any_term(), &:erlang.term_to_binary/1)}),
       tuple({constant(:call), any_term(), any_term()}),
       tuple({constant(:call), integer(), tuple({constant(:me)})}),
       tuple({constant(:call), integer(), any_term()}),
@@ -243,7 +245,7 @@ defmodule Hermetic.FuzzTest do
     {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
 
     unless opts[:secret] do
-      :ok = :gen_tcp.send(s, :erlang.term_to_binary({:proof, nil}))
+      :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
       {:ok, _ready} = :gen_tcp.recv(s, 0, 1_000)
 
       spray(
@@ -290,7 +292,8 @@ defmodule Hermetic.FuzzTest do
         s = open(port)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello()))
         {:ok, welcome} = :gen_tcp.recv(s, 0, 1_000)
-        assert {:welcome, 1, %{site: "here"}, _, _} = :erlang.binary_to_term(welcome)
+        assert {:welcome, 1, theirs, _, _} = :erlang.binary_to_term(welcome)
+        assert :erlang.binary_to_term(theirs) == %{site: "here"}
 
         # Nothing it sends can be the proof: it does not hold the secret.
         assert spray(s, frames) == :closed or ready_never_came(s)
@@ -320,7 +323,7 @@ defmodule Hermetic.FuzzTest do
         s = open(port)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello()))
         {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
-        :ok = :gen_tcp.send(s, :erlang.term_to_binary({:proof, nil}))
+        :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
         {:ok, ready} = :gen_tcp.recv(s, 0, 1_000)
         assert :ready = :erlang.binary_to_term(ready)
 

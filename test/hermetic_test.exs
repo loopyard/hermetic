@@ -54,35 +54,11 @@ defmodule HermeticTest do
     end
   end
 
-  # A client that speaks frames by hand, for saying what a real peer never would.
-  # A client by hand: says `hello` (a nonce is added when it has none),
-  # proves nothing (no secret), and gives what the server said last:
-  # `:ready`, or `{:refused, reason}` at either step.
-  defp raw(
-         port,
-         hello \\ {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{}},
-         proof \\ nil
-       ) do
-    {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-
-    hello =
-      if tuple_size(hello) == 4,
-        do: Tuple.insert_at(hello, 4, :crypto.strong_rand_bytes(32)),
-        else: hello
-
-    :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
-    {:ok, answer} = :gen_tcp.recv(s, 0, 1_000)
-
-    case :erlang.binary_to_term(answer) do
-      {:welcome, _version, _hello, _nonce, _mac} ->
-        :ok = :gen_tcp.send(s, :erlang.term_to_binary({:proof, proof}))
-        {:ok, answer} = :gen_tcp.recv(s, 0, 1_000)
-        {s, :erlang.binary_to_term(answer)}
-
-      other ->
-        {s, other}
-    end
-  end
+  # A client by hand (see Hermetic.Test.Wire): offers V1 unless told
+  # otherwise, proves nothing, and gives the socket and what the server
+  # said last.
+  defp raw(port, opts \\ []),
+    do: Hermetic.Test.Wire.handshake(port, Keyword.put_new(opts, :contract, V1))
 
   defp ask(s, term) do
     :ok = :gen_tcp.send(s, :erlang.term_to_binary(term))
@@ -250,9 +226,10 @@ defmodule HermeticTest do
 
     test "a hello for another contract, or no common version, is refused" do
       {_, port, _} = listen()
-      assert {_, {:refused, :wrong_contract}} = raw(port, {:hello, :other, [1], %{}})
-      assert {_, {:refused, :no_common_version}} = raw(port, {:hello, :demo, [{7, "x"}], %{}})
-      assert {_, {:refused, :no_common_version}} = raw(port, {:hello, :demo, [1], %{}})
+      assert {_, {:refused, :wrong_contract}} = raw(port, name: :other, offer: [1])
+      assert {_, {:refused, :no_common_version}} = raw(port, offer: [{7, "x"}])
+      # An offer that isn't [{version, fingerprint}] isn't a hello at all.
+      assert {_, {:refused, :not_a_hello}} = raw(port, offer: [1])
     end
 
     test "authenticate decides who may connect" do
@@ -264,13 +241,10 @@ defmodule HermeticTest do
         )
 
       assert {_, {:refused, :not_allowed}} =
-               raw(port, {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{token: "wrong"}})
+               raw(port, hello: %{token: "wrong"})
 
       assert {_, :ready} =
-               raw(
-                 port,
-                 {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{token: "secret"}}
-               )
+               raw(port, hello: %{token: "secret"})
     end
   end
 
@@ -279,12 +253,17 @@ defmodule HermeticTest do
       {_, port, _} = listen()
 
       assert {_, {:refused, :contract_mismatch}} =
-               raw(port, {:hello, :demo, [{1, "not the same"}], %{}})
+               raw(port, offer: [{1, "not the same"}])
 
       assert V1.__hermetic__(:fingerprint) != V2.__hermetic__(:fingerprint)
       # The fingerprint is the same every time it is computed.
       assert V1.__hermetic__(:fingerprint) ==
-               Hermetic.Contract.fingerprint(:demo, 1, Map.values(V1.__hermetic__(:messages)))
+               Hermetic.Contract.fingerprint(
+                 :demo,
+                 1,
+                 Map.values(V1.__hermetic__(:messages)),
+                 V1.__hermetic__(:hello)
+               )
     end
 
     test "a name with only an IPv6 address, and a listener bound to one address" do
@@ -364,10 +343,7 @@ defmodule HermeticTest do
 
       spawn_link(fn ->
         {:ok, s} = :gen_tcp.accept(l)
-        {:ok, _hello} = :gen_tcp.recv(s, 0)
-        welcome = {:welcome, 1, %{}, :crypto.strong_rand_bytes(32), nil}
-        :ok = :gen_tcp.send(s, :erlang.term_to_binary(welcome))
-        {:ok, _proof} = :gen_tcp.recv(s, 0)
+        :ok = Hermetic.Test.Wire.welcome(s)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(:ready))
         # Then say nothing, ever, and keep the socket open.
         Process.sleep(:infinity)

@@ -1,6 +1,8 @@
 defmodule Hermetic.Lifecycle.Contract do
   use Hermetic.Contract, name: :review, version: 1
 
+  hello([id: {:string, max: 16}], from: :client)
+
   call(:ask, [n: :integer, ms: {:integer, min: 0, max: 10_000}],
     from: :server,
     reply: [echo: [n: :integer]]
@@ -186,10 +188,7 @@ defmodule Hermetic.LifecycleTest do
 
     spawn_link(fn ->
       {:ok, s} = :gen_tcp.accept(l)
-      {:ok, _hello} = :gen_tcp.recv(s, 0)
-      welcome = {:welcome, 1, %{}, :crypto.strong_rand_bytes(32), nil}
-      :ok = :gen_tcp.send(s, :erlang.term_to_binary(welcome))
-      {:ok, _proof} = :gen_tcp.recv(s, 0)
+      :ok = Hermetic.Test.Wire.welcome(s)
       :ok = :gen_tcp.send(s, :erlang.term_to_binary(:ready))
       Process.sleep(:infinity)
     end)

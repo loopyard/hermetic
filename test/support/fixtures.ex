@@ -1,6 +1,15 @@
 defmodule Hermetic.Test.V1 do
   use Hermetic.Contract, name: :demo, version: 1
 
+  hello(
+    [
+      id: {:optional, {:string, max: 32}},
+      region: {:optional, {:string, max: 32}},
+      token: {:optional, {:string, max: 64}}
+    ],
+    from: :client
+  )
+
   call(:grant, [host: {:string, max: 64}],
     from: :client,
     reply: [granted: [until: :integer], refused: []]
@@ -16,6 +25,15 @@ end
 
 defmodule Hermetic.Test.V2 do
   use Hermetic.Contract, name: :demo, version: 2
+
+  hello(
+    [
+      id: {:optional, {:string, max: 32}},
+      region: {:optional, {:string, max: 32}},
+      token: {:optional, {:string, max: 64}}
+    ],
+    from: :client
+  )
 
   call(:grant, [host: {:string, max: 64}, region: :string],
     from: :client,

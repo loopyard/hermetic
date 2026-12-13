@@ -18,9 +18,9 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **S1. Only what the contract describes is sent or acted on.** A message, reply or hello that doesn't fit is refused before any handler sees it, on both sides. *(hermetic_test "what this side would send…", "a call the contract does not allow…", hardening_test hellos, codec_test properties)*
 
-**S2. The wire makes no atoms, runs no code, and can't make memory balloon.** No new atoms, no functions, pids or refs as data, no compressed frames, nothing over `max_frame`. *(codec_test, hardening_test "a compressed…", fuzz_test)*
+**S2. The wire makes no atoms, runs no code, and can't make memory or CPU balloon.** No new atoms, no functions, pids or refs as data, no compressed frames, nothing over `max_frame` (`max_hello` before the handshake), no integer past 64 bits unless the contract says so, and nothing from an unproven peer decoded at all. *(codec_test, hardening_test "a compressed…", fuzz_test, security_test)*
 
-**S3. No one without the secret gets past the handshake, and a server that can't prove it is never spoken to.** *(hardening_test "a shared secret")* **Red:** a model of the handshake checked by a tool built for it (Tamarin or ProVerif), not only tests.
+**S3. No one without the secret gets past the handshake, and a server that can't prove it is never spoken to.** It never learns the client's hello, can't make either side decode anything, can't trim the versions offered, and over TLS can't use a handshake it relays. *(hardening_test "a shared secret", security_test)* **Red:** a model of the handshake checked by a tool built for it (Tamarin or ProVerif), not only tests.
 
 **S4. Nothing a stranger sends stops the listener serving others.** Garbage at any step, idle connections, port scans, bursts. *(fuzz_test, listener_test)*
 
