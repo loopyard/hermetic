@@ -1,0 +1,776 @@
+# Contracts and routers copied from the docs, so the samples themselves
+# are what is compiled and run. Module names are prefixed so nothing else
+# in the suite sees them.
+
+defmodule Round2Docs.Coffee.Protocol do
+  @moduledoc false
+  # README.md:9-19, as written.
+  use Hermetic.Contract
+
+  hello([shop: {:string, max: 32}], from: :client)
+
+  call(:charge, [card: {:string, max: 19}, cents: {:integer, min: 1, max: 50_000}],
+    from: :client,
+    reply: [
+      approved: [balance: :integer],
+      declined: [reason: {:one_of, [:no_such_card, :not_enough]}]
+    ]
+  )
+
+  cast(:price, [item: {:string, max: 32}, cents: {:integer, min: 0, max: 10_000}], from: :server)
+end
+
+defmodule Round2Docs.Coffee.Menu do
+  @moduledoc false
+  def price(_item, _cents), do: :ok
+end
+
+defmodule Round2Docs.Coffee.Shop do
+  @moduledoc false
+  use Hermetic.Router, contract: Round2Docs.Coffee.Protocol, role: :client
+  cast(:price, Round2Docs.Coffee.Menu, :price)
+end
+
+defmodule Round2Docs.Relay.Protocol do
+  @moduledoc false
+  # docs/guide.md:17-32, as written.
+  use Hermetic.Contract
+
+  hello([node: {:string, max: 64}, region: {:optional, {:string, max: 32}}], from: :client)
+
+  call(:grant, [key: {:string, max: 64}],
+    from: :client,
+    reply: [granted: [expires_at: :integer], refused: []]
+  )
+
+  call(:refresh, [keys: {:list, {:string, max: 64}, max: 10_000}],
+    from: :client,
+    reply: [
+      grants: [
+        grants: {:list, {:map, [key: {:string, max: 64}, expires_at: :integer]}, max: 10_000}
+      ]
+    ]
+  )
+
+  cast(:revoke, [key: {:string, max: 64}], from: :server)
+end
+
+defmodule Round2Docs.Mothership.Grants do
+  @moduledoc false
+  def grant(_key), do: :refused
+  def refresh(_keys), do: {:grants, []}
+end
+
+defmodule Round2Docs.Mothership.Router do
+  @moduledoc false
+  # docs/guide.md:46-51.
+  use Hermetic.Router, contract: Round2Docs.Relay.Protocol, role: :server
+  call(:grant, Round2Docs.Mothership.Grants, :grant)
+  call(:refresh, Round2Docs.Mothership.Grants, :refresh)
+end
+
+defmodule Round2Docs.Relay.Revokes do
+  @moduledoc false
+  def revoke(_key), do: :ok
+end
+
+defmodule Round2Docs.Relay.Router do
+  @moduledoc false
+  # Not in the guide; the guide's client child spec names one.
+  use Hermetic.Router, contract: Round2Docs.Relay.Protocol, role: :client
+  cast(:revoke, Round2Docs.Relay.Revokes, :revoke)
+end
+
+defmodule Round2Docs.Moduledoc.Protocol do
+  @moduledoc false
+  # lib/hermetic.ex:13-17, as written: no hello described.
+  use Hermetic.Contract
+  call(:grant, [host: :string], from: :client, reply: [granted: [until: :integer], refused: []])
+  cast(:revoke, [host: :string], from: :server)
+end
+
+defmodule Round2Docs.Moduledoc.Revokes do
+  @moduledoc false
+  def revoke(_host), do: :ok
+end
+
+defmodule Round2Docs.Moduledoc.RelayRouter do
+  @moduledoc false
+  use Hermetic.Router, contract: Round2Docs.Moduledoc.Protocol, role: :client
+  cast(:revoke, Round2Docs.Moduledoc.Revokes, :revoke)
+end
+
+defmodule Round2Docs.Plain do
+  @moduledoc false
+  use Hermetic.Contract, name: "round2.plain"
+  cast(:report, [data: :plain], from: :client)
+end
+
+defmodule Round2Docs.Hold do
+  @moduledoc false
+  use Hermetic.Contract, name: "round2.hold"
+  call(:hold, [], from: :client, reply: [done: []])
+end
+
+defmodule Round2Docs.Holder do
+  @moduledoc false
+  def hold(peer) do
+    send(peer.assigns.test, {:handler, self()})
+    Process.sleep(5_000)
+    :done
+  end
+end
+
+defmodule Round2Docs.HoldRouter do
+  @moduledoc false
+  use Hermetic.Router, contract: Round2Docs.Hold, role: :server
+  call(:hold, Round2Docs.Holder, :hold, peer: true)
+end
+
+defmodule Hermetic.Round2DocsTest do
+  @moduledoc """
+  Claims in Hermetic's documentation, held to the code at af64406.
+
+  Tests under "false" fail: each quotes the claim and where it is, and
+  fails because the code does something else. Tests under "true but
+  untested" pass, and cover claims about security or failure that no
+  other test did.
+  """
+  use ExUnit.Case, async: false
+  import ExUnit.CaptureLog
+
+  alias Hermetic.Test.{V1, V2, ServerRouter, ClientRouter, Greeting, GreetingRouter, Wire}
+
+  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @secret :crypto.strong_rand_bytes(32)
+  @tls Path.expand("support/tls", __DIR__)
+
+  defp eventually(fun, tries \\ 100) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
+  defp up?(peer), do: Hermetic.info(peer).status == :up
+
+  defp listen(opts) do
+    defaults = [contract: V1, router: ServerRouter, port: 0]
+
+    listener =
+      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
+        id: make_ref()
+      )
+
+    {listener, Hermetic.port(listener)}
+  end
+
+  defp dial(port, opts) do
+    defaults = [contract: V1, host: "127.0.0.1", port: port]
+    start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
+  end
+
+  defp memory_pair(opts \\ []) do
+    at = {:round2, make_ref()}
+    test = self()
+
+    listener =
+      start_supervised!(
+        {Hermetic.Listener,
+         [
+           transport: :memory,
+           address: at,
+           contract: Keyword.get(opts, :contract, Greeting),
+           router: Keyword.get(opts, :router, GreetingRouter),
+           hello: Keyword.get(opts, :server_hello, %{site: "here"}),
+           authenticate: fn hello ->
+             {:ok, hello[:id] || make_ref(), %{tier: :paid, test: test}}
+           end
+         ] ++ @fast},
+        id: make_ref()
+      )
+
+    peer =
+      start_supervised!(
+        {Hermetic.Peer,
+         [
+           transport: :memory,
+           address: at,
+           contract: Keyword.get(opts, :contract, Greeting),
+           hello: Keyword.get(opts, :hello, %{id: "runner"})
+         ] ++ @fast},
+        id: make_ref()
+      )
+
+    assert eventually(fn -> up?(peer) end)
+    {listener, peer}
+  end
+
+  defp start_quietly(module, opts) do
+    {result, _log} = with_log(fn -> GenServer.start(module, opts) end)
+
+    case result do
+      {:ok, pid} ->
+        GenServer.stop(pid)
+        :started
+
+      other ->
+        other
+    end
+  end
+
+  # ==================================================================
+  # FALSE: the docs say one thing, the code does another.
+  # ==================================================================
+
+  describe "false: doc samples that don't run as written" do
+    @describetag :red
+
+    # README.md:40-41
+    #   {:ok, hq} =
+    #     Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
+    #       host: "hq.example", port: 4100, secret: secret, hello: %{shop: "Main Street"})
+    # The default transport is :tcp, and "hq.example" isn't loopback, so
+    # the plaintext rule (README.md:126) refuses it at start. (The listener
+    # at README.md:31 binds loopback only, so no shop could reach it
+    # either.)
+    test "README: the shop dials headquarters as written" do
+      result =
+        start_quietly(Hermetic.Peer,
+          contract: Round2Docs.Coffee.Protocol,
+          router: Round2Docs.Coffee.Shop,
+          host: "hq.example",
+          port: 4100,
+          secret: @secret,
+          hello: %{shop: "Main Street"}
+        )
+
+      assert result == :started, "README's connect is refused: #{why(result)}"
+    end
+
+    # lib/hermetic.ex:12-30 (Hermetic moduledoc)
+    #   use Hermetic.Contract  (no hello)
+    #   {:ok, mothership} = Hermetic.connect(contract: Relay.Protocol, router: Relay.Router,
+    #     host: "mothership.example", port: 4100, hello: %{token: "...", region: "sjc"})
+    # A contract that describes no hello takes only %{} (lib/hermetic/contract.ex:56),
+    # so this hello raises; and "mothership.example" over :tcp is refused
+    # as plaintext. The sample also puts a token in a hello, which
+    # contract.ex:60 says secrets don't belong in.
+    test "Hermetic moduledoc: the client dials as written" do
+      result =
+        start_quietly(Hermetic.Peer,
+          contract: Round2Docs.Moduledoc.Protocol,
+          router: Round2Docs.Moduledoc.RelayRouter,
+          host: "mothership.example",
+          port: 4100,
+          hello: %{token: "...", region: "sjc"}
+        )
+
+      assert result == :started, "the moduledoc's connect raises: #{why(result)}"
+    end
+
+    # docs/guide.md:90-97, "the shape is the one in production" (guide.md:3-4)
+    #   {Hermetic.Peer, name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
+    #    host: "mothership.internal", port: 4900, secret: ..., hello: %{node: ..., region: ...}}
+    # No transport: and no unencrypted:, so plain TCP to a non-loopback
+    # name: refused at start, before any DNS.
+    test "guide: the relay's child spec starts as written" do
+      result =
+        start_quietly(Hermetic.Peer,
+          contract: Round2Docs.Relay.Protocol,
+          router: Round2Docs.Relay.Router,
+          host: "mothership.internal",
+          port: 4900,
+          secret: @secret,
+          hello: %{node: "machine-1", region: "sjc"}
+        )
+
+      refute match?({:error, {%ArgumentError{message: "plain TCP" <> _}, _}}, result),
+             "guide.md's dialing child spec is refused as plaintext"
+    end
+
+    # docs/guide.md:71-78
+    #   {Hermetic.Listener, name: Mothership.Relays, contract: Relay.Protocol,
+    #    router: Mothership.Router, port: 4900, ip: "fly-local-6pn", secret: ..., authenticate: ...}
+    # Plain TCP bound to a non-loopback name without unencrypted:.
+    test "guide: the mothership's listener starts as written" do
+      result =
+        start_quietly(Hermetic.Listener,
+          contract: Round2Docs.Relay.Protocol,
+          router: Round2Docs.Mothership.Router,
+          port: 0,
+          ip: "fly-local-6pn",
+          secret: @secret,
+          authenticate: fn hello -> {:ok, hello.node} end
+        )
+
+      refute match?({:error, {%ArgumentError{message: "plain TCP" <> _}, _}}, result),
+             "guide.md's listener child spec is refused as plaintext"
+    end
+  end
+
+  describe "false: the seal" do
+    @describetag :red
+
+    # README.md:108
+    #   "A frame that isn't a term, or a message the contract doesn't
+    #    describe, closes the connection."
+    # A call the contract doesn't describe is answered {:fail, ref,
+    # :refused} and the connection stays (peer.ex:35-36, and
+    # hermetic_test "a call the contract does not allow is refused, and
+    # the connection stays"); a cast is dropped and logged.
+    test "README: a message the contract doesn't describe closes the connection" do
+      {_listener, port} = listen([])
+      {s, {:ready, nil}} = Wire.handshake(port, contract: V1)
+
+      capture_log(fn ->
+        :ok = Wire.send_term(s, {:call, 0, {:launch, :missiles}})
+        :ok = Wire.send_term(s, {:cast, {:launch, :missiles}})
+        :ok = Wire.send_term(s, {:call, 1, {:grant, "a"}})
+        Process.sleep(100)
+      end)
+
+      # Ignoring pings, what comes back is the refusal and then the
+      # answer to the honest call that followed it, on the same socket.
+      assert {:error, :closed} = until_closed(s),
+             "the connection stayed open after a message the contract doesn't describe"
+    end
+
+    # docs/spec.md:21 (S2)
+    #   "no integer past 64 bits unless the contract says so"
+    # docs/security.md:23
+    #   "An integer is 64 bits unless the contract gives it a range, so a
+    #    bignum of hundreds of kilobytes is refused, not computed on."
+    # A :plain field takes any number (codec.ex:154), bignums included.
+    test "S2: a bignum inside a :plain field is refused" do
+      bignum = Integer.pow(2, 100_000)
+
+      assert {:error, _} =
+               Hermetic.Codec.message(Round2Docs.Plain, :cast, :client, {:report, bignum}),
+             "a #{div(100_000, 8)}-byte integer passed as :plain"
+
+      assert {:error, _} =
+               Hermetic.Codec.message(
+                 Round2Docs.Plain,
+                 :cast,
+                 :client,
+                 {:report, %{"n" => [bignum]}}
+               )
+    end
+  end
+
+  describe "false: the handshake" do
+    @describetag :red
+
+    # docs/spec.md:23 (S3)
+    #   "No one without the secret ... can't make either side decode anything"
+    # The server decodes a stranger's first frame (and its proof frame)
+    # as a term before anything is proven (peer.ex:385-386, 395-396):
+    # bounded by max_hello and [:safe], but decoded. The refusal it
+    # sends back tells which: :not_a_hello for a term, :not_a_term for
+    # bytes that aren't one. Only the hello bytes inside are held back.
+    test "S3: a stranger can't make a server with a secret decode anything" do
+      {_listener, port} = listen(secret: @secret)
+
+      refusal = fn frame ->
+        s = Wire.open(port)
+        :ok = :gen_tcp.send(s, frame)
+        {:ok, answer} = Wire.recv_term(s)
+        :gen_tcp.close(s)
+        answer
+      end
+
+      not_a_term = refusal.("\x00\x01 these are not a term")
+      decoded = refusal.(:erlang.term_to_binary(List.duplicate(%{"k" => "v"}, 2_000)))
+
+      assert decoded == not_a_term,
+             "a stranger's 2,000-map term was decoded and told apart: #{inspect(decoded)} vs #{inspect(not_a_term)}"
+    end
+
+    # README.md:156
+    #   "Both sides need the same contract, byte for byte. Hermetic tells
+    #    you at connect when they differ (:contract_mismatch)."
+    # Stale since shapes: contracts that differ connect and speak what
+    # they share (README.md:116, docs/evolving.md).
+    test "README: contracts that differ are refused at connect" do
+      {_listener, port} = listen([])
+      client = dial(port, contract: V2)
+
+      refute eventually(fn -> up?(client) end, 50),
+             "V2 connected to V1 and shares #{inspect(Hermetic.info(client).shared)}"
+    end
+  end
+
+  describe "false: failure is noticed, and told" do
+    @describetag :red
+
+    # docs/spec.md:37 (F1)
+    #   "A connection that stops working is declared down within dead_after."
+    # Also peer.ex:52-53: "nothing heard for dead_after (45 s) and the
+    # connection is dead". The check runs on the heartbeat tick and asks
+    # for strictly more than dead_after of silence (peer.ex:723), so down
+    # comes after dead_after, up to dead_after + heartbeat: 45 to 60 s
+    # with the defaults.
+    test "F1: a silent server is declared down within dead_after" do
+      {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(l)
+
+      spawn_link(fn ->
+        {:ok, s} = :gen_tcp.accept(l)
+        :ok = Wire.welcome(s)
+        :ok = Wire.send_term(s, Wire.ready())
+        Process.sleep(:infinity)
+      end)
+
+      dead_after = 1_100
+
+      peer =
+        start_supervised!(
+          {Hermetic.Peer,
+           contract: V1,
+           router: ClientRouter,
+           host: "127.0.0.1",
+           port: port,
+           heartbeat: 1_000,
+           dead_after: dead_after,
+           backoff: {5_000, 5_000}},
+          id: make_ref()
+        )
+
+      Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, now}
+      if now == :down, do: assert_receive({:hermetic, ^peer, :up}, 2_000)
+      up_at = System.monotonic_time(:millisecond)
+
+      assert_receive {:hermetic, ^peer, :down}, 5_000
+      silent_for = System.monotonic_time(:millisecond) - up_at
+
+      assert silent_for <= dead_after + 250,
+             "declared down after #{silent_for} ms of silence; dead_after is #{dead_after} ms"
+    end
+
+    # docs/spec.md:39 (F2)
+    #   "Every watcher hears every change, including the peer itself ending."
+    # monitor/1 adds the watcher to the peer's own state and the peer
+    # tells it from terminate/2 (peer.ex:654-655). A peer that is killed
+    # (a supervisor's brutal_kill, Process.exit(pid, :kill), an OOM kill)
+    # runs no terminate, and its watchers hear nothing, ever: they still
+    # think it :up.
+    test "F2: a watcher hears a peer that is killed" do
+      {_listener, peer} = memory_pair()
+      :ok = Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, :up}
+
+      Process.exit(peer, :kill)
+
+      assert_receive {:hermetic, ^peer, :down},
+                     1_000,
+                     "the peer was killed and its watcher was never told"
+    end
+  end
+
+  describe "false: under load, and strangers" do
+    @describetag :red
+
+    # docs/spec.md:25 (S4)
+    #   "Nothing a stranger sends stops the listener serving others.
+    #    Garbage at any step, idle connections, port scans, bursts."
+    # Idle connections count against max_peers until their hello times
+    # out (5 s a step), so a stranger holding max_peers of them stops
+    # everyone else. docs/security.md:49 and README.md:158 say so; S4
+    # says the opposite.
+    test "S4: idle connections from a stranger don't stop the listener serving others" do
+      {_listener, port} = listen(max_peers: 3)
+
+      idle =
+        for _ <- 1..3 do
+          {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
+          s
+        end
+
+      Process.sleep(100)
+
+      {client, _log} = with_log(fn -> dial(port, []) end)
+      served = eventually(fn -> up?(client) end, 75)
+      Enum.each(idle, &:gen_tcp.close/1)
+
+      assert served, "three idle sockets kept an honest client out for 1.5 s"
+    end
+
+    # docs/spec.md:55 (L4)
+    #   "Nothing is left behind. A connection that ends leaves no process,
+    #    no registration and no socket."
+    # A call's handler is spawn_monitor'ed, not linked (peer.ex:911), and
+    # down/2 only forgets it (peer.ex:529-538): it runs on after its
+    # connection, and its server peer, are gone.
+    test "L4: a connection that ends leaves no handler process behind" do
+      {listener, client} =
+        memory_pair(
+          contract: Round2Docs.Hold,
+          router: Round2Docs.HoldRouter,
+          server_hello: %{},
+          hello: %{}
+        )
+
+      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      assert_receive {:handler, handler}, 1_000
+
+      [{_id, server}] = Hermetic.peers(listener)
+      ref = Process.monitor(server)
+      GenServer.stop(client)
+      assert_receive {:DOWN, ^ref, :process, ^server, _}, 2_000
+
+      assert eventually(fn -> not Process.alive?(handler) end, 25),
+             "the connection and its server peer are gone; its handler still runs"
+    end
+  end
+
+  describe "false: the plaintext rule" do
+    @describetag :red
+
+    # README.md:126
+    #   "Plain :tcp: loopback only, which is where a TCP listener binds
+    #    unless told otherwise. Off loopback it's refused unless you say
+    #    unencrypted: :network_encrypts ... Nobody ends up sending
+    #    plaintext across a network by accident."
+    # docs/security.md:43, docs/spec.md:27 (S5) say the same.
+    # The rule checks ip: only. socket: options are appended after the
+    # loopback bind (transport.ex:163), and gen_tcp takes the last ip:, so
+    # socket: [ip: {0, 0, 0, 0}] listens on every address, in plaintext,
+    # with no claim made.
+    test "S5: a plain TCP listener can't be bound off loopback through socket:" do
+      result =
+        start_quietly_keep(Hermetic.Listener,
+          contract: V1,
+          router: ServerRouter,
+          port: 0,
+          socket: [ip: {0, 0, 0, 0}]
+        )
+
+      case result do
+        {:ok, listener} ->
+          {:ok, {ip, _}} = :inet.sockname(:sys.get_state(listener).listen.socket)
+          GenServer.stop(listener)
+
+          assert Hermetic.Transport.loopback?(ip),
+                 "plain TCP listening on #{:inet.ntoa(ip)} with no unencrypted: claim"
+
+        {:error, {%ArgumentError{}, _}} ->
+          :ok
+      end
+    end
+
+    # lib/hermetic.ex:75-76 (connect/1 options)
+    #   "`host:`, `port:`, `socket:` (...), `ip:` to bind"
+    # Transport.connect/5 never reads ip: (transport.ex:68-81). Given an
+    # address this machine doesn't have (192.0.2.1, TEST-NET-1), a client
+    # that bound to it could not connect; this one does, so ip: was
+    # ignored.
+    test "connect: ip: binds the client's socket" do
+      {_listener, port} = listen([])
+      client = dial(port, ip: {192, 0, 2, 1})
+
+      refute eventually(fn -> up?(client) end, 50),
+             "connected from an address this machine doesn't have: ip: was ignored"
+    end
+  end
+
+  describe "false: limits" do
+    @describetag :red
+
+    # lib/hermetic/contract.ex:192-193 (the compile error)
+    #   "too many messages to negotiate in a handshake; split it into
+    #    contracts of a thousand messages or fewer"
+    # The cap is 48,000 bytes of shape (contract.ex:188), and each message
+    # costs its name's length plus ~26 bytes. With 40-byte names, 800
+    # messages are already too many.
+    test "a contract of fewer than a thousand messages compiles" do
+      names =
+        for i <- 1..800,
+            do:
+              "cast :m#{String.pad_leading(Integer.to_string(i), 4, "0")}_#{String.duplicate("x", 34)}, [], from: :client"
+
+      source = """
+      defmodule Round2Docs.EightHundred do
+        use Hermetic.Contract, name: "round2.eight_hundred"
+        #{Enum.join(names, "\n")}
+      end
+      """
+
+      result =
+        try do
+          Code.compile_string(source)
+          :compiled
+        rescue
+          e in CompileError -> e.description
+        end
+
+      assert result == :compiled, "800 messages: #{inspect(result)}"
+    end
+  end
+
+  # ==================================================================
+  # TRUE, and not tested elsewhere: security and failure behaviour.
+  # ==================================================================
+
+  describe "true but untested" do
+    # lib/hermetic.ex:103-104
+    #   "If it raises, the client is refused."
+    test "an authenticate that raises refuses the client, and the listener goes on" do
+      {_listener, port} =
+        listen(
+          authenticate: fn
+            %{id: "bad"} -> raise "boom"
+            %{id: "throws"} -> throw(:no)
+            hello -> {:ok, hello[:id]}
+          end
+        )
+
+      capture_log(fn ->
+        assert {_, {:refused, :not_allowed}} =
+                 Wire.handshake(port, contract: V1, hello: %{id: "bad"})
+
+        assert {_, {:refused, :not_allowed}} =
+                 Wire.handshake(port, contract: V1, hello: %{id: "throws"})
+      end)
+
+      assert {_, {:ready, nil}} = Wire.handshake(port, contract: V1, hello: %{id: "good"})
+    end
+
+    # docs/security.md:37
+    #   "A failed call is one of the reasons Hermetic gives (...); anything
+    #    else the other side sends is :failed. It can't make a call look as
+    #    if it timed out or never left."
+    test "a server can't make a call look timed out, disconnected or unshared" do
+      {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(l)
+
+      spawn_link(fn ->
+        {:ok, s} = :gen_tcp.accept(l)
+        :ok = Wire.welcome(s)
+        :ok = Wire.send_term(s, Wire.ready())
+        :ok = :inet.setopts(s, active: true)
+        fake(s, [:timeout, :disconnected, :not_shared, {:invalid, :x}, :raised])
+      end)
+
+      client = dial(port, router: ClientRouter, backoff: {5_000, 5_000})
+      assert eventually(fn -> up?(client) end)
+
+      results = for _ <- 1..5, do: Hermetic.call(client, {:grant, "a"}, 2_000)
+
+      assert results == [
+               {:error, :failed},
+               {:error, :failed},
+               {:error, :failed},
+               {:error, :failed},
+               {:error, :raised}
+             ]
+    end
+
+    # docs/spec.md:21 (S2) "nothing over max_frame", over TLS: the cap is
+    # a socket option (packet_size), and only tested over TCP and :memory.
+    test "over TLS too, a frame over max_frame ends the connection" do
+      {_listener, port} =
+        listen(
+          contract: Greeting,
+          router: GreetingRouter,
+          hello: %{site: "here"},
+          authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end,
+          transport: :ssl,
+          max_frame: 1_000,
+          socket: [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"]
+        )
+
+      client =
+        dial(port,
+          contract: Greeting,
+          host: "localhost",
+          hello: %{id: "honest"},
+          transport: :ssl,
+          socket: [verify: :verify_peer, cacertfile: ~c"#{@tls}/ca.pem"],
+          backoff: {5_000, 5_000}
+        )
+
+      assert eventually(fn -> up?(client) end)
+      :ok = Hermetic.monitor(client)
+      assert_receive {:hermetic, ^client, :up}
+
+      # Under the cap: fine. Over it, as one frame (written on the
+      # client's socket by hand, past its own contract check): the server
+      # closes the connection.
+      assert {:ok, {:you, "honest", :paid}} = Hermetic.call(client, :me)
+
+      capture_log(fn ->
+        send_raw_over(client, {:cast, {:shout, String.duplicate("x", 5_000)}})
+      end)
+
+      assert_receive {:hermetic, ^client, :down}, 2_000
+    end
+
+    # docs/evolving.md:61-75: the sample test, run.
+    test "evolving.md's published-shape test runs as written" do
+      path = Path.join(System.tmp_dir!(), "round2-#{System.unique_integer([:positive])}.etf")
+      File.write!(path, :erlang.term_to_binary(V1.__hermetic__(:shape)))
+
+      published = path |> File.read!() |> :erlang.binary_to_term()
+      diff = Hermetic.Contract.diff(published, V1)
+      assert diff.same?
+      assert diff.changed == []
+      assert diff.only_left == []
+
+      diff = Hermetic.Contract.diff(published, V2)
+      assert diff.changed == ["grant"]
+      File.rm(path)
+    end
+  end
+
+  # ---- helpers ----
+
+  defp why({:error, {%{__exception__: true} = e, _}}), do: Exception.message(e)
+  defp why(other), do: inspect(other)
+
+  defp start_quietly_keep(module, opts) do
+    {result, _log} = with_log(fn -> GenServer.start(module, opts) end)
+    result
+  end
+
+  # The connection closing, or the first answer to an honest call.
+  defp until_closed(s) do
+    case Wire.recv_term(s, 1_000) do
+      {:ok, :ping} -> until_closed(s)
+      {:ok, {:fail, 0, :refused}} -> until_closed(s)
+      other -> other
+    end
+  end
+
+  # A fake server: answers each call with the next reason in `reasons`.
+  defp fake(s, reasons) do
+    receive do
+      {:tcp, ^s, frame} ->
+        case :erlang.binary_to_term(frame) do
+          {:call, ref, _} ->
+            [reason | rest] = reasons
+            :ok = Wire.send_term(s, {:fail, ref, reason})
+            fake(s, rest)
+
+          :ping ->
+            :ok = Wire.send_term(s, :pong)
+            fake(s, reasons)
+
+          _ ->
+            fake(s, reasons)
+        end
+
+      {:tcp_closed, ^s} ->
+        :ok
+    end
+  end
+
+  # Writes an envelope on the client's own socket, past its contract
+  # check, as a client built from another contract would.
+  defp send_raw_over(client, envelope) do
+    %{transport: t} = :sys.get_state(client)
+    :ok = Hermetic.Transport.send(t, :erlang.term_to_binary(envelope))
+  end
+end
