@@ -9,7 +9,7 @@ defmodule Hermetic.Peer do
 
   ## On the wire
 
-      client -> server   {:hello, contract_name, [versions], hello}
+      client -> server   {:hello, contract_name, [{version, fingerprint}], hello}
       server -> client   {:welcome, version, hello} | {:refused, reason}
       either way         {:call, ref, message}
                          {:reply, ref, reply} | {:fail, ref, reason}
@@ -124,7 +124,8 @@ defmodule Hermetic.Peer do
     me = self()
     opts = state.opts
     contracts = state.contracts
-    hello = {:hello, state.name, Map.keys(contracts), state.hello}
+    versions = for {v, contract} <- contracts, do: {v, contract.__hermetic__(:fingerprint)}
+    hello = {:hello, state.name, versions, state.hello}
 
     {pid, _ref} =
       spawn_monitor(fn ->
@@ -208,6 +209,7 @@ defmodule Hermetic.Peer do
 
       {:error, reason} when is_atom(reason) ->
         Transport.send(t, Codec.encode({:refused, reason}))
+        Hermetic.Telemetry.refused(state, :hello, reason)
         Transport.close(t)
         exit_soon(%{state | transport: nil})
 
@@ -222,10 +224,23 @@ defmodule Hermetic.Peer do
     state
   end
 
+  # The highest version both speak with the same fingerprint. Versions
+  # both name but with different fingerprints are two different contracts
+  # under one number: if that is all there is, it is a mismatch.
   defp common(contracts, versions) do
-    case versions |> Enum.filter(&is_map_key(contracts, &1)) |> Enum.max(fn -> nil end) do
-      nil -> {:error, :no_common_version}
-      v -> {:ok, v}
+    offered =
+      for {v, fingerprint} <- versions,
+          is_integer(v),
+          is_binary(fingerprint),
+          do: {v, fingerprint}
+
+    named = Enum.filter(offered, fn {v, _} -> is_map_key(contracts, v) end)
+    same = Enum.filter(named, fn {v, f} -> contracts[v].__hermetic__(:fingerprint) == f end)
+
+    case {same, named} do
+      {[], []} -> {:error, :no_common_version}
+      {[], _} -> {:error, :contract_mismatch}
+      {same, _} -> {:ok, same |> Enum.map(&elem(&1, 0)) |> Enum.max()}
     end
   end
 
@@ -252,6 +267,7 @@ defmodule Hermetic.Peer do
     {:ok, inbox} = Task.start_link(fn -> inbox(state.router) end)
     state = %{state | status: :up, last_heard: now(), inbox: inbox}
     tell(state, :up)
+    Hermetic.Telemetry.connection(state, :up, nil)
     state
   end
 
@@ -259,9 +275,10 @@ defmodule Hermetic.Peer do
     if state.transport, do: Transport.close(state.transport)
     if state.inbox, do: Process.exit(state.inbox, :kill)
 
-    for {_ref, {from, _entry, timer}} <- state.pending do
+    for {_ref, {from, entry, timer, started}} <- state.pending do
       Process.cancel_timer(timer)
       GenServer.reply(from, {:error, :disconnected})
+      Hermetic.Telemetry.call(state, entry.name, started, {:error, :disconnected})
     end
 
     # A client told it was replaced stops: another process holds its
@@ -271,6 +288,7 @@ defmodule Hermetic.Peer do
     if state.status == :up do
       Logger.debug("hermetic: #{state.name}: connection ended: #{inspect(reason)}")
       tell(state, status)
+      Hermetic.Telemetry.connection(state, status, reason)
     end
 
     state = %{state | status: status, transport: nil, pending: %{}, inbox: nil}
@@ -316,7 +334,11 @@ defmodule Hermetic.Peer do
         timer = Process.send_after(self(), {:call_timeout, ref}, timeout)
 
         {:noreply,
-         %{state | next_ref: ref + 1, pending: Map.put(state.pending, ref, {from, entry, timer})}}
+         %{
+           state
+           | next_ref: ref + 1,
+             pending: Map.put(state.pending, ref, {from, entry, timer, now()})
+         }}
 
       {:error, reason} ->
         {:reply, {:error, {:invalid, reason}}, state}
@@ -379,8 +401,9 @@ defmodule Hermetic.Peer do
 
   def handle_info({:call_timeout, ref}, state) do
     case Map.pop(state.pending, ref) do
-      {{from, _entry, _timer}, pending} ->
+      {{from, entry, _timer, started}, pending} ->
         GenServer.reply(from, {:error, :timeout})
+        Hermetic.Telemetry.call(state, entry.name, started, {:error, :timeout})
         {:noreply, %{state | pending: pending}}
 
       {nil, _} ->
@@ -490,6 +513,7 @@ defmodule Hermetic.Peer do
 
       {:error, reason} ->
         Logger.warning("hermetic: #{state.name}: refused a call: #{inspect(reason)}")
+        Hermetic.Telemetry.refused(state, :call, reason)
         send_frame(state, {:fail, ref, :refused})
         {:ok, state}
     end
@@ -507,13 +531,14 @@ defmodule Hermetic.Peer do
 
       {:error, reason} ->
         Logger.warning("hermetic: #{state.name}: dropped a cast: #{inspect(reason)}")
+        Hermetic.Telemetry.refused(state, :cast, reason)
         {:ok, state}
     end
   end
 
   defp arrived({kind, ref, reply}, state) when kind in [:reply, :fail] and is_integer(ref) do
     case Map.pop(state.pending, ref) do
-      {{from, entry, timer}, pending} ->
+      {{from, entry, timer, started}, pending} ->
         Process.cancel_timer(timer)
 
         answer =
@@ -532,6 +557,7 @@ defmodule Hermetic.Peer do
           end
 
         GenServer.reply(from, answer)
+        Hermetic.Telemetry.call(state, entry.name, started, answer)
         {:ok, %{state | pending: pending}}
 
       {nil, _} ->

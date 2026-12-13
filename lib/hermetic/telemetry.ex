@@ -1,0 +1,64 @@
+defmodule Hermetic.Telemetry do
+  @moduledoc """
+  What Hermetic tells `:telemetry`, for watching it in production.
+
+    * `[:hermetic, :connection, :up | :down | :replaced]`: a peer
+      connected or disconnected. Measurements: `%{}`. Metadata: `:name`
+      (the contract's), `:role`, `:id`, `:version`, `:reason` (for down).
+    * `[:hermetic, :call, :stop]`: a call this side made was answered,
+      failed, timed out or was cut off. Measurements: `:duration` (native
+      time units). Metadata: `:name`, `:role`, `:message`, `:result`
+      (`:ok` or the error reason).
+    * `[:hermetic, :refused]`: something the other side sent was refused.
+      Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:what`
+      (`:hello`, `:call` or `:cast`), `:reason`.
+  """
+
+  @doc false
+  def connection(state, status, reason) do
+    :telemetry.execute([:hermetic, :connection, status], %{}, meta(state, %{reason: reason}))
+  end
+
+  @doc false
+  def call(state, message, started, answer) do
+    result =
+      case answer do
+        {:ok, _} -> :ok
+        {:error, reason} -> reason
+      end
+
+    duration =
+      System.convert_time_unit(
+        System.monotonic_time(:millisecond) - started,
+        :millisecond,
+        :native
+      )
+
+    :telemetry.execute(
+      [:hermetic, :call, :stop],
+      %{duration: duration},
+      meta(state, %{message: message, result: result})
+    )
+  end
+
+  @doc false
+  def refused(state, what, reason) do
+    :telemetry.execute(
+      [:hermetic, :refused],
+      %{count: 1},
+      meta(state, %{what: what, reason: reason})
+    )
+  end
+
+  defp meta(state, extra) do
+    Map.merge(
+      %{
+        name: state.name,
+        role: state.role,
+        id: state.id,
+        version: state.contract && state.contract.__hermetic__(:version)
+      },
+      extra
+    )
+  end
+end

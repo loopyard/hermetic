@@ -39,7 +39,7 @@ defmodule HermeticTest do
   end
 
   # A client that speaks frames by hand, for saying what a real peer never would.
-  defp raw(port, hello \\ {:hello, :demo, [1], %{}}) do
+  defp raw(port, hello \\ {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{}}) do
     {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
     :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
     {:ok, answer} = :gen_tcp.recv(s, 0, 1_000)
@@ -213,7 +213,8 @@ defmodule HermeticTest do
     test "a hello for another contract, or no common version, is refused" do
       {_, port, _} = listen()
       assert {_, {:refused, :wrong_contract}} = raw(port, {:hello, :other, [1], %{}})
-      assert {_, {:refused, :no_common_version}} = raw(port, {:hello, :demo, [7], %{}})
+      assert {_, {:refused, :no_common_version}} = raw(port, {:hello, :demo, [{7, "x"}], %{}})
+      assert {_, {:refused, :no_common_version}} = raw(port, {:hello, :demo, [1], %{}})
     end
 
     test "authenticate decides who may connect" do
@@ -224,12 +225,37 @@ defmodule HermeticTest do
           end
         )
 
-      assert {_, {:refused, :not_allowed}} = raw(port, {:hello, :demo, [1], %{token: "wrong"}})
-      assert {_, {:welcome, 1, _}} = raw(port, {:hello, :demo, [1], %{token: "secret"}})
+      assert {_, {:refused, :not_allowed}} =
+               raw(port, {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{token: "wrong"}})
+
+      assert {_, {:welcome, 1, _}} =
+               raw(
+                 port,
+                 {:hello, :demo, [{1, V1.__hermetic__(:fingerprint)}], %{token: "secret"}}
+               )
     end
   end
 
   describe "versions" do
+    test "two different contracts under one version number refuse each other at connect" do
+      {_, port, _} = listen()
+
+      assert {_, {:refused, :contract_mismatch}} =
+               raw(port, {:hello, :demo, [{1, "not the same"}], %{}})
+
+      assert V1.__hermetic__(:fingerprint) != V2.__hermetic__(:fingerprint)
+      # The fingerprint is the same every time it is computed.
+      assert V1.__hermetic__(:fingerprint) ==
+               Hermetic.Contract.fingerprint(:demo, 1, Map.values(V1.__hermetic__(:messages)))
+    end
+
+    test "a name with only an IPv6 address, and a listener bound to one address" do
+      {_, port, _} = listen(ip: {0, 0, 0, 0, 0, 0, 0, 1})
+      peer = connect(port, host: "::1")
+      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+      assert {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} = Hermetic.Transport.resolve("::1")
+    end
+
     test "peers use the highest version both speak" do
       {_, port, _} = listen(contracts: [V1, V2])
 
@@ -241,6 +267,40 @@ defmodule HermeticTest do
       assert Hermetic.info(new).version == 2
       assert {:ok, {:granted, 10}} = Hermetic.call(new, {:grant, "a", "sjc"})
       assert {:error, {:invalid, :wrong_number_of_fields}} = Hermetic.call(new, {:grant, "a"})
+    end
+  end
+
+  describe "telemetry" do
+    test "connections, calls and refusals are reported" do
+      test = self()
+      id = "telemetry-#{System.unique_integer()}"
+
+      :telemetry.attach_many(
+        id,
+        [[:hermetic, :connection, :up], [:hermetic, :call, :stop], [:hermetic, :refused]],
+        fn event, measurements, meta, _ -> send(test, {:event, event, measurements, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      {_, port, _} = listen()
+      peer = connect(port)
+      assert_receive {:event, [:hermetic, :connection, :up], _, %{role: :client, version: 1}}
+
+      {:ok, _} = Hermetic.call(peer, {:grant, "a"})
+
+      assert_receive {:event, [:hermetic, :call, :stop], %{duration: d},
+                      %{message: :grant, result: :ok}}
+                     when is_integer(d)
+
+      {s, _} = raw(port)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        ask(s, {:call, 0, {:launch, 1}})
+      end)
+
+      assert_receive {:event, [:hermetic, :refused], %{count: 1}, %{what: :call, role: :server}}
     end
   end
 

@@ -34,11 +34,14 @@ defmodule Hermetic.Contract do
   Process ids, references, ports and functions are never a type, so they
   never get through.
 
-  ## Versions
+  ## Versions and fingerprints
 
   A contract module is one version. A new field is a new version, in a new
   module; a version once used is never changed. Peers say which versions
-  they speak when they connect, and use the highest both share.
+  they speak when they connect, and use the highest both share. Each
+  version goes with its fingerprint, a hash of everything the contract
+  says: if the two sides were built from different copies of the same
+  version, they refuse each other (`:contract_mismatch`).
   """
 
   @kinds [:call, :cast]
@@ -93,13 +96,29 @@ defmodule Hermetic.Contract do
         )
 
     by_name = Map.new(messages, &{&1.name, &1})
+    fingerprint = fingerprint(name, version, messages)
 
     quote do
       @doc false
       def __hermetic__(:name), do: unquote(name)
       def __hermetic__(:version), do: unquote(version)
       def __hermetic__(:messages), do: unquote(Macro.escape(by_name))
+      def __hermetic__(:fingerprint), do: unquote(fingerprint)
     end
+  end
+
+  @doc """
+  A short hash of everything a contract says. Peers send it with each
+  version they speak; two copies of version 3 that differ in any field,
+  type, size or reply have different fingerprints, and are refused at
+  connect instead of failing strangely later.
+  """
+  def fingerprint(name, version, messages) do
+    term = {name, version, Enum.sort_by(messages, & &1.name)}
+
+    :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
+    |> binary_part(0, 12)
+    |> Base.url_encode64(padding: false)
   end
 
   @doc false
