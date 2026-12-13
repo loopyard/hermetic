@@ -18,7 +18,7 @@ defmodule Hermetic.ListenerTest do
 
   defp listen(opts) do
     defaults = [
-      contracts: [Greeting],
+      contract: Greeting,
       router: GreetingRouter,
       port: 0,
       hello: %{site: "here"},
@@ -34,7 +34,7 @@ defmodule Hermetic.ListenerTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contracts: [Greeting], host: "localhost", port: port, hello: %{id: "honest"}]
+    defaults = [contract: Greeting, host: "localhost", port: port, hello: %{id: "honest"}]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -120,7 +120,7 @@ defmodule Hermetic.ListenerTest do
         )
         |> Enum.map(fn {:ok, result} -> result end)
 
-      assert Enum.all?(results, fn {_s, answer} -> answer == :ready end)
+      assert Enum.all?(results, fn {_s, answer} -> answer == {:ready, nil} end)
       assert length(Hermetic.peers(listener)) == 100
       Enum.each(results, fn {s, _} -> :gen_tcp.close(s) end)
     end

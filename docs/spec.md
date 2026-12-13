@@ -20,7 +20,7 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **S2. The wire makes no atoms, runs no code, and can't make memory or CPU balloon.** No new atoms, no functions, pids or refs as data, no compressed frames, nothing over `max_frame` (`max_hello` before the handshake), no integer past 64 bits unless the contract says so, and nothing from an unproven peer decoded at all. *(codec_test, hardening_test "a compressed…", fuzz_test, security_test)*
 
-**S3. No one without the secret gets past the handshake, and a server that can't prove it is never spoken to.** It never learns the client's hello, can't make either side decode anything, can't trim the versions offered, and over TLS can't use a handshake it relays. *(hardening_test "a shared secret", security_test)* **Red:** a model of the handshake checked by a tool built for it (Tamarin or ProVerif), not only tests.
+**S3. No one without the secret gets past the handshake, and a server that can't prove it is never spoken to.** It never learns the client's hello, can't make either side decode anything, can't swap a fingerprint, and over TLS can't use a handshake it relays. *(hardening_test "a shared secret", security_test)* **Red:** a model of the handshake checked by a tool built for it (Tamarin or ProVerif), not only tests.
 
 **S4. Nothing a stranger sends stops the listener serving others.** Garbage at any step, idle connections, port scans, bursts. *(fuzz_test, listener_test)*
 
@@ -28,7 +28,9 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **S6. Every shape has a bound.** Maps keyed by data (`map_of`), tuples and plain data (`:plain`, as JSON has it) are each limited in items and depth, and plain data holds no atoms, tuples, pids or invalid text. *(types_test)*
 
-**S7. A connection is built up a layer at a time, and upgraded by building it again.** **Red.** Today a connection speaks one contract. The handshake settles a base contract; on it, either side asks to open a channel with a named contract (`ports`, `files`), and the other side picks the highest version both have or refuses. A channel's contract is fixed until it closes, so no contract changes under a message already sent. To upgrade, close and open again, or reconnect. Channels are for negotiating what a connection speaks, not for flow control. Both sides must have a contract compiled in to check it: a channel picks among contracts, it never loads one.
+**S8. Peers speak what their contracts share, and nothing else.** A contract is its name, pins and shape. The same fingerprint is the same contract, and the handshake carries nothing more. When shapes differ, each side's shape goes only to a side that has proven itself, and both speak only the messages the two describe exactly alike. Sending one that isn't shared is `{:error, :not_shared}`, before anything is sent; receiving one is refused. Different names, different pins or nothing in common refuse the connection. *(hermetic_test "shapes", security_test "can't swap the client's fingerprint")*
+
+**S7. A connection is built up a layer at a time, and upgraded by building it again.** **Red.** Today a connection speaks one contract. The handshake settles a base contract; on it, either side asks to open a channel with a named contract (`ports`, `files`), and the two speak what both describe alike, or refuse. A channel's contract is fixed until it closes, so no contract changes under a message already sent. To upgrade, close and open again, or reconnect. Channels are for negotiating what a connection speaks, not for flow control. Both sides must have a contract compiled in to check it: a channel picks among contracts, it never loads one.
 
 ## Failure is noticed, and told
 

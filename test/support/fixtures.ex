@@ -1,5 +1,5 @@
 defmodule Hermetic.Test.V1 do
-  use Hermetic.Contract, name: :demo, version: 1
+  use Hermetic.Contract, name: :demo
 
   hello(
     [
@@ -24,7 +24,7 @@ defmodule Hermetic.Test.V1 do
 end
 
 defmodule Hermetic.Test.V2 do
-  use Hermetic.Contract, name: :demo, version: 2
+  use Hermetic.Contract, name: :demo
 
   hello(
     [
@@ -95,7 +95,7 @@ defmodule Hermetic.Test.ClientRouter do
 end
 
 defmodule Hermetic.Test.Greeting do
-  use Hermetic.Contract, name: :greeting, version: 1
+  use Hermetic.Contract, name: :greeting
 
   hello([id: {:string, max: 16}, region: {:optional, {:string, max: 8}}], from: :client)
   hello([site: {:string, max: 16}], from: :server)

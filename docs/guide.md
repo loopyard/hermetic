@@ -15,7 +15,7 @@ monorepo) or by git ref:
 
 ```elixir
 defmodule Relay.Protocol do
-  use Hermetic.Contract, name: :relay, version: 1
+  use Hermetic.Contract
 
   # Who a relay says it is. Checked before authenticate sees it.
   hello [node: {:string, max: 64}, region: {:optional, {:string, max: 32}}], from: :client
@@ -35,8 +35,10 @@ end
 Give every string and list a `max:`. Defaults exist (64 KB, 1,000 items),
 but you know your data and they don't.
 
-A deployed version never changes. To add a field, write `version: 2` in a
-new module and offer both (`contracts: [V1, V2]`) until every peer speaks 2.
+A contract has no version number. To grow it, add messages: peers built
+before and after share the rest, and a message one side doesn't have is
+`{:error, :not_shared}` on the side that tries to send it. See
+[evolving.md](evolving.md).
 
 ## 2. The side that listens
 
@@ -68,7 +70,7 @@ end
 # In the application's children:
 {Hermetic.Listener,
  name: Mothership.Relays,
- contracts: [Relay.Protocol],
+ contract: Relay.Protocol,
  router: Mothership.Router,
  port: 4900,
  ip: "fly-local-6pn",
@@ -87,7 +89,7 @@ receive as `peer.assigns`.
 ```elixir
 {Hermetic.Peer,
  name: Relay.Mothership,
- contracts: [Relay.Protocol],
+ contract: Relay.Protocol,
  router: Relay.Router,
  host: "mothership.internal",
  port: 4900,
@@ -135,7 +137,7 @@ test "a revoke closes the server at once" do
   listener =
     start_supervised!(
       {Hermetic.Listener,
-       contracts: [Relay.Protocol], router: FakeMothership.Router, port: 0,
+       contract: Relay.Protocol, router: FakeMothership.Router, port: 0,
        authenticate: fn hello -> {:ok, hello.node, %{test: test}} end}
     )
 
@@ -150,6 +152,6 @@ carries on with what it knew.
 
 ## 5. Deploying
 
-Deploy the side that listens first, with both the old and new contract
-versions if they changed, then the clients. Keep the port off the public
+Deploy in any order: peers with different contracts speak what they
+share (see [evolving.md](evolving.md)). Keep the port off the public
 internet: on Fly, no `[[services]]` entry for it.

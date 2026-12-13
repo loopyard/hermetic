@@ -9,7 +9,7 @@ defmodule Hermetic.Contract do
   `from: :either`; a call always has one asker.
 
       defmodule Relay.Protocol do
-        use Hermetic.Contract, name: :relay, version: 1
+        use Hermetic.Contract
 
         call :grant, [host: {:string, max: 253}, key: {:binary, max: 64}],
           from: :client,
@@ -59,14 +59,35 @@ defmodule Hermetic.Contract do
   once its sender has. Secrets do not belong in a hello: see `secret:` in
   `Hermetic.listen/1`.
 
-  ## Versions and fingerprints
+  ## What a contract is
 
-  A contract module is one version. A new field is a new version, in a new
-  module; a version once used is never changed. Peers say which versions
-  they speak when they connect, and use the highest both share. Each
-  version goes with its fingerprint, a hash of everything the contract
-  says: if the two sides were built from different copies of the same
-  version, they refuse each other (`:contract_mismatch`).
+  A contract is its name, its pins and its shape: every message, field,
+  type, size and reply, and the hellos. Two contracts with the same name,
+  pins and shape are the same contract, wherever they were compiled. There
+  are no version numbers.
+
+  The name is the module's (`"Relay.Protocol"`), unless `name:` says
+  otherwise: give the old name when you rename or move the module, so
+  peers built before the rename still know it. `pins:` are values the
+  contract stands for but never sends, such as the unit an amount is in:
+
+      use Hermetic.Contract, pins: [amount: :cents]
+
+  When peers connect, each sends a fingerprint, a hash of all of it. The
+  same fingerprint is the same contract, and that is all the handshake
+  carries. When they differ, each sends its shape, once the other side
+  has proven itself (with a `secret:`), and they speak the messages both
+  describe exactly alike. Sending one the other side doesn't share is
+  `{:error, :not_shared}`, said at once: it never left. Different names,
+  different pins, or nothing in common, and they refuse each other
+  (`:wrong_contract`, `:contract_mismatch`).
+
+  So a contract can grow while old peers are still out there: add a
+  message, and old and new share the rest. Change a message and it is no
+  longer shared until both sides have the change. A shape can't show
+  meaning: if a field keeps its shape and changes what it means, rename
+  it (`amount` to `amount_cents`), or change a pin, or the contract's
+  name, so the change shows.
   """
 
   @kinds [:call, :cast]
@@ -77,8 +98,7 @@ defmodule Hermetic.Contract do
       import Hermetic.Contract, only: [call: 2, call: 3, cast: 2, cast: 3, hello: 2]
       Module.register_attribute(__MODULE__, :hermetic_messages, accumulate: true)
       Module.register_attribute(__MODULE__, :hermetic_hellos, accumulate: true)
-      @hermetic_name Keyword.fetch!(unquote(opts), :name)
-      @hermetic_version Keyword.fetch!(unquote(opts), :version)
+      @hermetic_opts unquote(opts)
       @before_compile Hermetic.Contract
     end
   end
@@ -105,13 +125,34 @@ defmodule Hermetic.Contract do
   end
 
   defmacro __before_compile__(env) do
-    name = Module.get_attribute(env.module, :hermetic_name)
-    version = Module.get_attribute(env.module, :hermetic_version)
+    opts = Module.get_attribute(env.module, :hermetic_opts)
 
-    unless is_atom(name) and is_integer(version) and version >= 0,
+    if Keyword.has_key?(opts, :version),
       do:
         raise(CompileError,
-          description: "#{inspect(env.module)}: name must be an atom and version an integer"
+          description:
+            "#{inspect(env.module)}: a contract has no version: it is its name, pins and " <>
+              "shape. For one that means something new, change a name or a pin"
+        )
+
+    name =
+      case Keyword.get(opts, :name, env.module) do
+        name when is_atom(name) and name not in [nil, true, false] ->
+          name |> Atom.to_string() |> String.replace_prefix("Elixir.", "")
+
+        name when is_binary(name) and name != "" ->
+          name
+
+        other ->
+          raise CompileError, description: "#{inspect(env.module)}: name: #{inspect(other)}"
+      end
+
+    pins = Keyword.get(opts, :pins, [])
+
+    unless Hermetic.Codec.plain?(pins),
+      do:
+        raise(CompileError,
+          description: "#{inspect(env.module)}: pins must be plain data, got #{inspect(pins)}"
         )
 
     messages =
@@ -130,14 +171,15 @@ defmodule Hermetic.Contract do
 
     by_name = Map.new(messages, &{&1.name, &1})
     hellos = hellos!(env.module, Module.get_attribute(env.module, :hermetic_hellos))
-    fingerprint = fingerprint(name, version, messages, hellos)
+    shape = shape(name, pins, messages, hellos)
 
     quote do
       @doc false
       def __hermetic__(:name), do: unquote(name)
-      def __hermetic__(:version), do: unquote(version)
+      def __hermetic__(:pins), do: unquote(Macro.escape(pins))
       def __hermetic__(:messages), do: unquote(Macro.escape(by_name))
-      def __hermetic__(:fingerprint), do: unquote(fingerprint)
+      def __hermetic__(:shape), do: unquote(Macro.escape(shape))
+      def __hermetic__(:fingerprint), do: unquote(fingerprint(shape))
       def __hermetic__(:hello), do: unquote(Macro.escape(hellos))
     end
   end
@@ -158,17 +200,89 @@ defmodule Hermetic.Contract do
   end
 
   @doc """
-  A short hash of everything a contract says. Peers send it with each
-  version they speak; two copies of version 3 that differ in any field,
-  type, size or reply have different fingerprints, and are refused at
-  connect instead of failing strangely later.
+  Everything a contract is, as plain data with no atoms in it (an atom is
+  written `{"name"}`), so a peer's can be decoded without making atoms
+  and compared with this side's as it is.
   """
-  def fingerprint(name, version, messages, hellos \\ %{client: nil, server: nil}) do
-    term = {name, version, Enum.sort_by(messages, & &1.name), hellos.client, hellos.server}
+  def shape(name, pins, messages, hellos) do
+    %{
+      "name" => name,
+      "pins" => plain(pins),
+      "hello" => plain(hellos),
+      "messages" => Map.new(messages, &{Atom.to_string(&1.name), plain(Map.delete(&1, :name))})
+    }
+  end
 
-    :crypto.hash(:sha256, Hermetic.Canonical.encode(term))
+  defp plain(v) when is_boolean(v) or is_nil(v), do: v
+  defp plain(v) when is_atom(v), do: {Atom.to_string(v)}
+  defp plain(v) when is_list(v), do: Enum.map(v, &plain/1)
+
+  defp plain(v) when is_tuple(v),
+    do: v |> Tuple.to_list() |> Enum.map(&plain/1) |> List.to_tuple()
+
+  defp plain(v) when is_map(v), do: Map.new(v, fn {k, x} -> {plain(k), plain(x)} end)
+  defp plain(v), do: v
+
+  @doc """
+  How two contracts (modules, or shapes as `__hermetic__(:shape)` gives
+  them) compare, by message name: `:shared` alike in both, `:changed` in
+  both but described differently, and `:only_left` and `:only_right`.
+  `:same?` is whether the names and pins match, without which they share
+  nothing. For a test that a change still shares what peers already in
+  production use (see docs/evolving.md).
+  """
+  @spec diff(module() | map(), module() | map()) :: map()
+  def diff(left, right) do
+    left = if is_atom(left), do: left.__hermetic__(:shape), else: left
+    right = if is_atom(right), do: right.__hermetic__(:shape), else: right
+    {l, r} = {left["messages"], right["messages"]}
+    names = fn m -> m |> Map.keys() |> Enum.sort() end
+
+    %{
+      same?: left["name"] == right["name"] and left["pins"] == right["pins"],
+      shared: for(n <- names.(l), Map.get(r, n) == l[n], do: n),
+      changed: for(n <- names.(l), Map.has_key?(r, n), r[n] != l[n], do: n),
+      only_left: for(n <- names.(l), not Map.has_key?(r, n), do: n),
+      only_right: for(n <- names.(r), not Map.has_key?(l, n), do: n)
+    }
+  end
+
+  @doc """
+  A short hash of a contract's shape. Peers send it when they connect:
+  the same fingerprint is the same contract.
+  """
+  def fingerprint(shape) do
+    :crypto.hash(:sha256, Hermetic.Canonical.encode(shape))
     |> binary_part(0, 12)
     |> Base.url_encode64(padding: false)
+  end
+
+  @doc """
+  What `contract` and a peer whose shape is `theirs` can say to each
+  other: the names of the messages both describe exactly alike. Refused
+  when the names or pins differ, or nothing is shared.
+  """
+  @spec shared(module(), term()) :: {:ok, MapSet.t(atom())} | {:error, atom()}
+  def shared(contract, theirs) do
+    %{"name" => my_name, "pins" => my_pins, "messages" => my_messages} =
+      contract.__hermetic__(:shape)
+
+    case theirs do
+      %{"name" => ^my_name, "pins" => ^my_pins, "messages" => messages} when is_map(messages) ->
+        shared =
+          for {name, definition} <- my_messages,
+              Map.get(messages, name) == definition,
+              into: MapSet.new(),
+              do: String.to_existing_atom(name)
+
+        if MapSet.size(shared) == 0, do: {:error, :contract_mismatch}, else: {:ok, shared}
+
+      %{"name" => name} when name != my_name ->
+        {:error, :wrong_contract}
+
+      _ ->
+        {:error, :contract_mismatch}
+    end
   end
 
   @doc false

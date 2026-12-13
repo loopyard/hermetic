@@ -1,5 +1,5 @@
 defmodule Hermetic.Lifecycle.Contract do
-  use Hermetic.Contract, name: :review, version: 1
+  use Hermetic.Contract, name: :review
 
   hello([id: {:string, max: 16}], from: :client)
 
@@ -71,7 +71,7 @@ defmodule Hermetic.LifecycleTest do
     opts =
       Keyword.merge(
         [
-          contracts: [Contract],
+          contract: Contract,
           router: ServerRouter,
           port: 0,
           authenticate: fn h -> {:ok, h[:id] || make_ref(), %{test: test}} end
@@ -87,7 +87,7 @@ defmodule Hermetic.LifecycleTest do
     opts =
       Keyword.merge(
         [
-          contracts: [Contract],
+          contract: Contract,
           router: ClientRouter,
           host: "127.0.0.1",
           port: port,
@@ -190,7 +190,7 @@ defmodule Hermetic.LifecycleTest do
     spawn_link(fn ->
       {:ok, s} = :gen_tcp.accept(l)
       :ok = Hermetic.Test.Wire.welcome(s)
-      :ok = :gen_tcp.send(s, :erlang.term_to_binary(:ready))
+      :ok = :gen_tcp.send(s, :erlang.term_to_binary({:ready, nil}))
       Process.sleep(:infinity)
     end)
 
@@ -274,7 +274,7 @@ defmodule Hermetic.LifecycleTest do
 
     {_listener, port} =
       listen(
-        contracts: [V1],
+        contract: V1,
         router: Hermetic.Test.ServerRouter,
         transport: :ssl,
         socket: server_tls
@@ -285,7 +285,7 @@ defmodule Hermetic.LifecycleTest do
     Process.sleep(50)
 
     opts = [
-      contracts: [V1],
+      contract: V1,
       router: Hermetic.Test.ClientRouter,
       host: "127.0.0.1",
       port: port,

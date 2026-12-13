@@ -11,7 +11,7 @@ defmodule Hermetic do
 
       # both sides
       defmodule Relay.Protocol do
-        use Hermetic.Contract, name: :relay, version: 1
+        use Hermetic.Contract
         call :grant, [host: :string], from: :client, reply: [granted: [until: :integer], refused: []]
         cast :revoke, [host: :string], from: :server
       end
@@ -22,11 +22,11 @@ defmodule Hermetic do
         call :grant, Grants, :issue
       end
 
-      Hermetic.listen(contracts: [Relay.Protocol], router: Mothership.Router, port: 4100,
+      Hermetic.listen(contract: Relay.Protocol, router: Mothership.Router, port: 4100,
         authenticate: fn hello -> Tokens.check(hello) end)
 
       # the side that dials
-      {:ok, mothership} = Hermetic.connect(contracts: [Relay.Protocol], router: Relay.Router,
+      {:ok, mothership} = Hermetic.connect(contract: Relay.Protocol, router: Relay.Router,
         host: "mothership.example", port: 4100, hello: %{token: "...", region: "sjc"})
 
       {:ok, {:granted, until}} = Hermetic.call(mothership, {:grant, "a.example"})
@@ -54,6 +54,7 @@ defmodule Hermetic do
           | :raised
           | :bad_reply
           | :no_route
+          | :not_shared
           | {:invalid, term()}
           | atom()
 
@@ -62,7 +63,10 @@ defmodule Hermetic do
 
   Options:
 
-    * `contracts:` the versions this side speaks
+    * `contract:` the contract this side speaks. When the other side's
+      differs, the two speak what both describe alike, and a message the
+      other side doesn't share is `{:error, :not_shared}`, never sent
+      (see `Hermetic.Contract`)
     * `transport:` `:ssl` between machines; `:local` between programs on
       one machine, with `path:` the socket file; `:memory` between peers
       in one BEAM, with `address:` any term; `:tcp` on loopback, or
@@ -90,7 +94,7 @@ defmodule Hermetic do
   @doc """
   Listen for clients.
 
-  Options: `contracts:`, `router:`, `port:` (0 for any), `ip:`, `hello:`,
+  Options: `contract:`, `router:`, `port:` (0 for any), `ip:`, `hello:`,
   `secret:` (see `connect/1`), `authenticate:`, `max_peers:`, `backlog:`
   (connections the kernel queues before they are accepted, 1,024), and
   the timing and limit options of `connect/1`.
@@ -163,8 +167,8 @@ defmodule Hermetic do
   end
 
   @doc """
-  What a peer knows of itself: status, id, version, their hello, calls
-  waiting, and `link:`, what carries it (`:memory`, `:local`, `:tcp`,
+  What a peer knows of itself: status, id, its contract and `shared:`
+  (`:all`, or the messages both sides share), their hello, calls waiting, and `link:`, what carries it (`:memory`, `:local`, `:tcp`,
   `:ssl`), so an application can show which peers share its BEAM, its
   machine, or neither. A peer that is not running is `%{status: :down}`; one too busy
   to answer within 5 seconds is `%{status: :unresponsive}`.

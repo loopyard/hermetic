@@ -4,9 +4,9 @@ defmodule Hermetic.ContractTest do
 
   alias Hermetic.Test.V1
 
-  test "name, version and every message, with its kind, side, fields in order and replies" do
-    assert V1.__hermetic__(:name) == :demo
-    assert V1.__hermetic__(:version) == 1
+  test "name, pins and every message, with its kind, side, fields in order and replies" do
+    assert V1.__hermetic__(:name) == "demo"
+    assert V1.__hermetic__(:pins) == []
 
     grant = V1.__hermetic__(:messages).grant
     assert grant.kind == :call
@@ -34,7 +34,7 @@ defmodule Hermetic.ContractTest do
       assert_raise CompileError, pattern, fn ->
         Code.compile_string("""
         defmodule Hermetic.ContractTest.C#{System.unique_integer([:positive])} do
-          use Hermetic.Contract, name: :c, version: 1
+          use Hermetic.Contract, name: :c
           #{source}
         end
         """)
@@ -48,7 +48,7 @@ defmodule Hermetic.ContractTest do
     [{contract, _}] =
       Code.compile_string("""
       defmodule Hermetic.ContractTest.Either#{n} do
-        use Hermetic.Contract, name: :either, version: 1
+        use Hermetic.Contract, name: :either
         cast :data, [bytes: :binary], from: :either
       end
       """)
@@ -69,10 +69,21 @@ defmodule Hermetic.ContractTest do
     assert_raise CompileError, ~r/for a cast, :either/, fn ->
       Code.compile_string("""
       defmodule Hermetic.ContractTest.EitherCall#{n} do
-        use Hermetic.Contract, name: :either, version: 1
+        use Hermetic.Contract, name: :either
         call :data, [], from: :either, reply: [ok: []]
       end
       """)
     end
+  end
+
+  test "diff says what two contracts share, what changed, and what only one has" do
+    diff = Hermetic.Contract.diff(Hermetic.Test.V1, Hermetic.Test.V2)
+    assert diff.same?
+    assert diff.changed == ["grant"]
+    assert "whoami" in diff.shared and "note" in diff.shared
+    assert diff.only_left == [] and diff.only_right == []
+
+    other = Map.put(Hermetic.Test.V1.__hermetic__(:shape), "pins", [1])
+    refute Hermetic.Contract.diff(Hermetic.Test.V1, other).same?
   end
 end

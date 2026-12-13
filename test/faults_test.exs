@@ -13,7 +13,7 @@ defmodule Hermetic.FaultsTest do
       start_supervised!(
         {Hermetic.Listener,
          [
-           contracts: [V1],
+           contract: V1,
            router: ServerRouter,
            port: 0,
            authenticate: fn h -> {:ok, h[:id], %{test: test}} end
@@ -27,7 +27,7 @@ defmodule Hermetic.FaultsTest do
       start_supervised!(
         {Hermetic.Peer,
          [
-           contracts: [V1],
+           contract: V1,
            router: ClientRouter,
            host: "127.0.0.1",
            port: Proxy.port(proxy),

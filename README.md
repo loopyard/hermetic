@@ -7,7 +7,7 @@ A chain of coffee shops. Each shop has a small computer in the back office, on t
 ```elixir
 # One contract, shared by both sides. This is the seal.
 defmodule Coffee.Protocol do
-  use Hermetic.Contract, name: :coffee, version: 1
+  use Hermetic.Contract
 
   hello [shop: {:string, max: 32}], from: :client
 
@@ -28,7 +28,7 @@ defmodule Coffee.Headquarters do
 end
 
 {:ok, headquarters} =
-  Hermetic.listen(contracts: [Coffee.Protocol], router: Coffee.Headquarters, port: 4100,
+  Hermetic.listen(contract: Coffee.Protocol, router: Coffee.Headquarters, port: 4100,
     secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
 
 Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
@@ -37,7 +37,7 @@ Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
 ```elixir
 # A shop dials, and gets Erlang back: call, cast, monitor.
 {:ok, hq} =
-  Hermetic.connect(contracts: [Coffee.Protocol], router: Coffee.Shop,
+  Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
     host: "hq.example", port: 4100, secret: secret, hello: %{shop: "Main Street"})
 
 case Hermetic.call(hq, {:charge, card, 450}) do
@@ -69,7 +69,7 @@ And we wanted it impossible for one side to make the other do anything that wasn
 
 **HTTP with JSON, or with Erlang terms.** What we started with. It works for one question. Then you want the other side to tell you something, and need an endpoint over there, its address, retries, and a second secret check. Every new message is a new endpoint and another place to get trust wrong. JSON also throws away Elixir's types.
 
-**gRPC and Protocol Buffers.** Good contracts, good versioning rules, and we borrowed the discipline: fields never move or change meaning within a version. But it's a code generator, an HTTP/2 stack and a foreign type system, for two Elixir applications that already share a language.
+**gRPC and Protocol Buffers.** Good contracts, good versioning rules, and we borrowed the discipline: fields never move or change meaning. But it's a code generator, an HTTP/2 stack and a foreign type system, for two Elixir applications that already share a language.
 
 **MQTT (EMQX, VerneMQ) and NATS.** Real message brokers, made for flaky devices, with delivery levels that map neatly onto what we needed. They put a broker between the two sides, and the broker accepting a message isn't your application handling it, so you still need ids and acknowledgements at the ends. Right for thousands of devices; too much machinery for a link between two applications you write.
 
@@ -113,7 +113,7 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **A network that's allowed to fail.** Length-prefixed frames with a size cap, so there are never half messages or endless ones. Heartbeats both ways, so silence is noticed. Clients reconnect on their own with backoff and jitter. Calls waiting when a connection drops are told immediately. Handlers run in their own processes, with a limit, so one slow answer doesn't block the next. When two connections claim the same identity, the newest wins, so a hung old one can never speak alongside its replacement.
 
-**Versions.** A contract module is one version, and a version once used never changes. Peers say which versions they speak, and use the highest both share, so old and new nodes talk through a rollout. Each version travels with a fingerprint of everything it says, so two sides built from different copies of "version 3" refuse each other at connect instead of failing strangely later.
+**Contracts, not versions.** A contract is its name and its shape: every message, field, type and size. Two with the same shape are the same contract, wherever they were built. When peers' shapes differ they speak the messages both describe alike, and sending one the other side doesn't share fails at once, before anything is sent. So a contract grows while old nodes are still out there, with no version numbers to keep. [docs/evolving.md](docs/evolving.md) has how to change one safely.
 
 **Production.** IPv6 and names with only IPv6 addresses (Fly's private network), binding a listener to one address, and `:telemetry` events for connections, calls and refusals.
 
@@ -163,6 +163,6 @@ Things that are true today and that you should know before relying on it.
 
 ## Status
 
-Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, versions with fingerprints that hold across OTP releases, limits on calls and queued casts, telemetry. Next: per-node certificates and tooling for them, acknowledged streams for messages that must not be lost, a WebSocket transport, a contract lock file that fails the build when a published version changes, and the fault proxy from the tests as something you can use in yours.
+Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, contracts matched by shape, with fingerprints that hold across OTP releases, limits on calls and queued casts, telemetry. Next: per-node certificates and tooling for them, acknowledged streams for messages that must not be lost, a WebSocket transport, a lock file that fails the build when a published contract stops sharing a message, and the fault proxy from the tests as something you can use in yours.
 
 Not yet published to Hex.

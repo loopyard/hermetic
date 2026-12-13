@@ -9,10 +9,10 @@ defmodule Hermetic.Peer do
 
   ## On the wire
 
-      client -> server   {:hello, 1, contract_name, [{version, fingerprint}], nonce}
-      server -> client   {:welcome, version, hello_bytes, nonce, proof} | {:refused, reason}
-      client -> server   {:proof, proof, hello_bytes}
-      server -> client   :ready | {:refused, reason}
+      client -> server   {:hello, 2, contract_name, fingerprint, nonce}
+      server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
+      client -> server   {:proof, proof, bytes of {hello, shape | nil}}
+      server -> client   {:ready, shape | nil} | {:refused, reason}
       either way         {:call, ref, message}
                          {:reply, ref, reply} | {:fail, ref, reason}
                          {:cast, message}
@@ -20,9 +20,14 @@ defmodule Hermetic.Peer do
       server -> client   :replaced (another connection took this identity;
                          the client stops reconnecting)
 
-  The `1` is the handshake's own revision. Each hello travels as the bytes
+  The `2` is the handshake's own revision. Each hello travels as the bytes
   of its term, so its proof can be checked before it is decoded. Until the
   handshake is done, frames are capped at `max_hello` (64 KB).
+
+  When the fingerprints differ, each side sends its contract's shape, the
+  client with its proof and the server with `:ready`, each only to a side
+  that has proven itself, and both speak only the messages the two shapes
+  describe alike (`Hermetic.Contract.shared/2`).
 
   Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
   or not an envelope, ends the connection: a peer that sends one is broken
@@ -30,8 +35,7 @@ defmodule Hermetic.Peer do
   `{:fail, ref, :refused}`; a cast it does not allow is dropped and logged.
 
   With a `secret:`, each side proves it holds it, with an HMAC over the
-  handshake: the contract, every version the client offered and the one
-  chosen, both nonces, the sender's hello, and over TLS the TLS session
+  handshake: the contract's name and both fingerprints, both nonces, the sender's hello, and over TLS the TLS session
   itself. The server proves itself first, and the client's hello goes
   only to a server that has. The secret never crosses the wire, a
   recorded handshake is no use later, and over TLS a proof made on one
@@ -55,10 +59,10 @@ defmodule Hermetic.Peer do
   @connect_ms 5_000
   @hello_ms 5_000
 
-  # The handshake's own version, first in the client's hello. A change to
+  # The handshake's own revision, first in the client's hello. A change to
   # the handshake gets a new number, and a peer that doesn't know it is
   # refused (`:handshake`) instead of misread.
-  @revision 1
+  @revision 2
 
   # ---- starting ----
 
@@ -78,25 +82,27 @@ defmodule Hermetic.Peer do
 
   @impl true
   def init(opts) do
-    contracts = opts |> Keyword.fetch!(:contracts) |> List.wrap()
-    names = contracts |> Enum.map(& &1.__hermetic__(:name)) |> Enum.uniq()
+    contract = Keyword.fetch!(opts, :contract)
 
-    unless length(names) == 1,
-      do: raise(ArgumentError, "contracts must all have the same name, got #{inspect(names)}")
+    unless is_atom(contract) and Code.ensure_loaded?(contract) and
+             function_exported?(contract, :__hermetic__, 1),
+           do:
+             raise(
+               ArgumentError,
+               "contract: must be a Hermetic.Contract, got #{inspect(contract)}"
+             )
 
     hello = Keyword.get(opts, :hello, %{})
     role = Keyword.get(opts, :role, :client)
 
-    for contract <- contracts do
-      case Codec.hello(contract.__hermetic__(:hello)[role], hello) do
-        :ok ->
-          :ok
+    case Codec.hello(contract.__hermetic__(:hello)[role], hello) do
+      :ok ->
+        :ok
 
-        {:error, reason} ->
-          raise ArgumentError,
-                "hello #{inspect(hello)} doesn't fit #{inspect(contract)}'s hello from the " <>
-                  "#{role} (#{inspect(reason)}); a contract that describes none takes %{}"
-      end
+      {:error, reason} ->
+        raise ArgumentError,
+              "hello #{inspect(hello)} doesn't fit #{inspect(contract)}'s hello from the " <>
+                "#{role} (#{inspect(reason)}); a contract that describes none takes %{}"
     end
 
     heartbeat = Keyword.get(opts, :heartbeat, 15_000)
@@ -121,9 +127,9 @@ defmodule Hermetic.Peer do
 
     state = %{
       role: role,
-      name: hd(names),
-      contracts: Map.new(contracts, &{&1.__hermetic__(:version), &1}),
-      contract: nil,
+      name: contract.__hermetic__(:name),
+      contract: contract,
+      shared: :all,
       router: Keyword.get(opts, :router),
       hello: hello,
       their_hello: nil,
@@ -200,17 +206,17 @@ defmodule Hermetic.Peer do
   defp connect(state) do
     me = self()
     opts = state.opts
-    contracts = state.contracts
-    mine = Codec.encode(state.hello)
+    contract = state.contract
+    hello = state.hello
 
     {pid, _ref} =
       spawn_monitor(fn ->
-        case handshake(opts, state.name, contracts, mine) do
-          {:ok, t, version, their} ->
+        case handshake(opts, contract, hello) do
+          {:ok, t, shared, their} ->
             # The peer may have stopped while this dialed; then the socket
             # has nowhere to go.
             case Transport.give(t, me) do
-              :ok -> send(me, {:connected, self(), t, version, their})
+              :ok -> send(me, {:connected, self(), t, shared, their})
               {:error, _} -> Transport.close(t)
             end
 
@@ -225,45 +231,56 @@ defmodule Hermetic.Peer do
   # The client's side of the handshake (see the moduledoc). Nothing the
   # server sends is decoded past the welcome's envelope until the server
   # has proven itself, and the client's hello is not sent until then.
-  defp handshake(opts, name, contracts, mine) do
+  defp handshake(opts, contract, hello) do
     kind = Keyword.get(opts, :transport, :tcp)
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
     host = Keyword.get(opts, :host)
     port = Keyword.get(opts, :port)
     secret = Keyword.get(opts, :secret)
-    offer = offer(contracts)
+    name = contract.__hermetic__(:name)
+    print = contract.__hermetic__(:fingerprint)
     nonce = :crypto.strong_rand_bytes(32)
 
     with {:ok, t} <- Transport.connect(kind, host, port, opts, timeout),
          :ok <- Transport.handshaking(t, opts) |> close_on_error(t),
-         :ok <- Transport.send(t, Codec.encode({:hello, @revision, name, offer, nonce})),
+         :ok <- Transport.send(t, Codec.encode({:hello, @revision, name, print, nonce})),
          {:ok, frame} <- recv_or_close(t, timeout),
          {:ok, answer} <- decode_or_close(t, frame),
-         {:ok, version, theirs, their_nonce, mac} <- welcomed(t, answer, contracts),
-         transcript = transcript(t, name, offer, version, nonce, their_nonce),
+         {:ok, their_print, theirs, their_nonce, mac} <- welcomed(t, answer),
+         transcript = transcript(t, name, print, their_print, nonce, their_nonce),
          :ok <- proven(secret, :server, transcript, theirs, mac) |> refuse_on_error(t),
-         {:ok, their} <- open(contracts[version], :server, theirs) |> refuse_on_error(t),
+         {:ok, their} <- open(contract, :server, theirs) |> refuse_on_error(t),
+         same = their_print == print,
+         mine = Codec.encode({hello, if(same, do: nil, else: contract.__hermetic__(:shape))}),
          proof = {:proof, mac(secret, :client, transcript, mine), mine},
          :ok <- Transport.send(t, Codec.encode(proof)),
          {:ok, frame} <- recv_or_close(t, timeout),
          {:ok, answer} <- decode_or_close(t, frame) do
       case answer do
-        :ready -> {:ok, t, version, their}
-        {:refused, reason} when is_atom(reason) -> refuse(t, {:refused, reason})
-        _ -> refuse(t, :not_ready)
+        {:ready, nil} when same ->
+          {:ok, t, :all, their}
+
+        {:ready, shape} when not same ->
+          case Hermetic.Contract.shared(contract, shape) do
+            {:ok, shared} -> {:ok, t, shared, their}
+            {:error, reason} -> refuse(t, reason)
+          end
+
+        {:refused, reason} when is_atom(reason) ->
+          refuse(t, {:refused, reason})
+
+        _ ->
+          refuse(t, :not_ready)
       end
     end
   end
 
-  defp offer(contracts),
-    do: for({v, contract} <- Enum.sort(contracts), do: {v, contract.__hermetic__(:fingerprint)})
-
-  defp welcomed(t, answer, contracts) do
+  defp welcomed(t, answer) do
     case answer do
-      {:welcome, version, hello, nonce, mac}
-      when is_map_key(contracts, version) and is_binary(hello) and is_binary(nonce) and
-             byte_size(nonce) == 32 ->
-        {:ok, version, hello, nonce, mac}
+      {:welcome, print, hello, nonce, mac}
+      when is_binary(print) and byte_size(print) <= 64 and is_binary(hello) and
+             is_binary(nonce) and byte_size(nonce) == 32 ->
+        {:ok, print, hello, nonce, mac}
 
       {:refused, reason} when is_atom(reason) ->
         refuse(t, {:refused, reason})
@@ -273,15 +290,15 @@ defmodule Hermetic.Peer do
     end
   end
 
-  # What both proofs cover: the contract, every version the client
-  # offered and the one chosen, both nonces, and, over TLS, the TLS
-  # session itself. Each side's proof also covers the hello it sends.
-  # So a proof can't be replayed into another handshake, a relay can't
-  # trim the versions offered, and over TLS a proof made on one
-  # connection is no use on another.
-  defp transcript(t, name, offer, version, client_nonce, server_nonce) do
+  # What both proofs cover: the contract's name, both fingerprints, both
+  # nonces, and, over TLS, the TLS session itself. Each side's proof also
+  # covers what it sends with it (its hello, and the client's shape). So a
+  # proof can't be replayed into another handshake, a relay can't swap a
+  # fingerprint, and over TLS a proof made on one connection is no use on
+  # another.
+  defp transcript(t, name, client_print, server_print, client_nonce, server_nonce) do
     Hermetic.Canonical.encode(
-      {name, offer, version, client_nonce, server_nonce, Transport.binding(t)}
+      {name, client_print, server_print, client_nonce, server_nonce, Transport.binding(t)}
     )
   end
 
@@ -351,29 +368,33 @@ defmodule Hermetic.Peer do
     result =
       with {:ok, frame} <- Transport.recv(t, @hello_ms),
            {:ok, first} <- Codec.decode(frame),
-           {:ok, name, offer, nonce} <- hello(first, state.name),
-           {:ok, version} <- common(state.contracts, offer),
+           {:ok, name, their_print, nonce} <- hello(first, state.name),
+           print = state.contract.__hermetic__(:fingerprint),
            mine = Codec.encode(state.hello),
            server_nonce = :crypto.strong_rand_bytes(32),
-           transcript = transcript(t, name, offer, version, nonce, server_nonce),
+           transcript = transcript(t, name, their_print, print, nonce, server_nonce),
            welcome =
-             {:welcome, version, mine, server_nonce, mac(secret, :server, transcript, mine)},
+             {:welcome, print, mine, server_nonce, mac(secret, :server, transcript, mine)},
            :ok <- Transport.send(t, Codec.encode(welcome)),
            {:ok, frame} <- Transport.recv(t, @hello_ms),
            {:ok, {:proof, mac, theirs}} when is_binary(theirs) <- Codec.decode(frame),
            :ok <- proven(secret, :client, transcript, theirs, mac),
-           {:ok, their} <- open(state.contracts[version], :client, theirs),
+           {:ok, {their, shape}} <- opened(theirs),
+           {:ok, shared} <- shared(state.contract, their_print == print, shape),
+           :ok <- Codec.hello(state.contract.__hermetic__(:hello)[:client], their),
            {:ok, id, assigns} <- authenticate(state.opts, their),
            :ok <- register(state.opts, id),
-           :ok <- Transport.send(t, Codec.encode(:ready)) do
-        {:ok, version, their, id, assigns}
+           ready =
+             {:ready, if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))},
+           :ok <- Transport.send(t, Codec.encode(ready)) do
+        {:ok, shared, their, id, assigns}
       end
 
     case result do
-      {:ok, version, their, id, assigns} ->
+      {:ok, shared, their, id, assigns} ->
         up(%{
           state
-          | contract: state.contracts[version],
+          | shared: shared,
             their_hello: their,
             id: id,
             assigns: assigns
@@ -393,11 +414,13 @@ defmodule Hermetic.Peer do
     end
   end
 
-  defp hello({:hello, @revision, name, offer, nonce}, name)
-       when is_binary(nonce) and byte_size(nonce) == 32,
-       do: {:ok, name, offer, nonce}
+  defp hello({:hello, @revision, name, print, nonce}, name)
+       when is_binary(print) and byte_size(print) <= 64 and is_binary(nonce) and
+              byte_size(nonce) == 32,
+       do: {:ok, name, print, nonce}
 
-  defp hello({:hello, @revision, _other, _offer, _nonce}, _name), do: {:error, :wrong_contract}
+  defp hello({:hello, @revision, name, _print, _nonce}, name), do: {:error, :not_a_hello}
+  defp hello({:hello, @revision, _other, _print, _nonce}, _name), do: {:error, :wrong_contract}
   defp hello({:hello, _revision, _, _, _}, _name), do: {:error, :handshake}
   defp hello(_first, _name), do: {:error, :not_a_hello}
 
@@ -406,33 +429,20 @@ defmodule Hermetic.Peer do
     state
   end
 
-  # The highest version both speak with the same fingerprint. Versions
-  # both name but with different fingerprints are two different contracts
-  # under one number: if that is all there is, it is a mismatch. The offer
-  # goes into the transcript as it came, so every entry must be small.
-  defp common(contracts, offer) do
-    if offer?(offer, 32), do: versions(contracts, offer), else: {:error, :not_a_hello}
-  end
-
-  defp offer?([], _left), do: true
-
-  defp offer?([{v, fingerprint} | rest], left)
-       when left > 0 and is_integer(v) and v >= 0 and v < 65_536 and is_binary(fingerprint) and
-              byte_size(fingerprint) <= 64,
-       do: offer?(rest, left - 1)
-
-  defp offer?(_, _), do: false
-
-  defp versions(contracts, offer) do
-    named = Enum.filter(offer, fn {v, _} -> is_map_key(contracts, v) end)
-    same = Enum.filter(named, fn {v, f} -> contracts[v].__hermetic__(:fingerprint) == f end)
-
-    case {same, named} do
-      {[], []} -> {:error, :no_common_version}
-      {[], _} -> {:error, :contract_mismatch}
-      {same, _} -> {:ok, same |> Enum.map(&elem(&1, 0)) |> Enum.max()}
+  # What a proven client sent with its proof: its hello and, when its
+  # fingerprint differs from ours, its shape.
+  defp opened(bytes) do
+    case Codec.decode(bytes) do
+      {:ok, {hello, shape}} -> {:ok, {hello, shape}}
+      {:ok, _} -> {:error, :bad_hello}
+      error -> error
     end
   end
+
+  defp shared(_contract, true, nil), do: {:ok, :all}
+  defp shared(_contract, true, _shape), do: {:error, :bad_hello}
+  defp shared(_contract, false, nil), do: {:error, :contract_mismatch}
+  defp shared(contract, false, shape), do: Hermetic.Contract.shared(contract, shape)
 
   defp authenticate(opts, hello) do
     case Keyword.get(opts, :authenticate) do
@@ -531,7 +541,8 @@ defmodule Hermetic.Peer do
       role: state.role,
       link: Keyword.get(state.opts, :transport, :tcp),
       id: state.id,
-      version: state.contract && state.contract.__hermetic__(:version),
+      contract: state.contract,
+      shared: shared_names(state.shared),
       hello: state.their_hello,
       pending: map_size(state.pending),
       running: map_size(state.running),
@@ -545,7 +556,7 @@ defmodule Hermetic.Peer do
     do: {:reply, {:error, :disconnected}, state}
 
   def handle_call({:call, message, timeout}, from, state) do
-    case Codec.message(state.contract, :call, state.role, message) do
+    case outgoing(state, :call, message) do
       {:ok, entry} ->
         ref = state.next_ref
         send_frame(state, {:call, ref, message})
@@ -560,21 +571,47 @@ defmodule Hermetic.Peer do
              pending: Map.put(state.pending, ref, {from, entry, timer, now()})
          }}
 
+      {:error, :not_shared} ->
+        {:reply, {:error, :not_shared}, state}
+
       {:error, reason} ->
         {:reply, {:error, {:invalid, reason}}, state}
     end
   end
 
   def handle_call({:cast, message}, _from, state) do
-    case Codec.message(state.contract, :cast, state.role, message) do
+    case outgoing(state, :cast, message) do
       {:ok, _} ->
         send_frame(state, {:cast, message})
         {:reply, :ok, state}
+
+      {:error, :not_shared} ->
+        {:reply, {:error, :not_shared}, state}
 
       {:error, reason} ->
         {:reply, {:error, {:invalid, reason}}, state}
     end
   end
+
+  # What this side may send: the contract allows it, and the other side
+  # shares it. A message it doesn't is `:not_shared`, and is never sent.
+  defp outgoing(state, kind, message) do
+    with {:ok, entry} <- Codec.message(state.contract, kind, state.role, message) do
+      if shared?(state, entry.name), do: {:ok, entry}, else: {:error, :not_shared}
+    end
+  end
+
+  defp incoming(state, kind, message) do
+    with {:ok, entry} <- Codec.message(state.contract, kind, other(state), message) do
+      if shared?(state, entry.name), do: {:ok, entry}, else: {:error, :not_shared}
+    end
+  end
+
+  defp shared?(%{shared: :all}, _name), do: true
+  defp shared?(%{shared: shared}, name), do: MapSet.member?(shared, name)
+
+  defp shared_names(:all), do: :all
+  defp shared_names(shared), do: shared |> MapSet.to_list() |> Enum.sort()
 
   # Crash reports and :sys.get_status show the state; never the secret.
   @impl true
@@ -601,14 +638,14 @@ defmodule Hermetic.Peer do
   def handle_info(:connect, %{status: :down, role: :client, connector: nil} = state),
     do: {:noreply, connect(state)}
 
-  def handle_info({:connected, pid, t, version, their}, %{connector: pid} = state) do
+  def handle_info({:connected, pid, t, shared, their}, %{connector: pid} = state) do
     state = %{state | connector: nil}
 
     {:noreply,
      up(%{
        state
        | transport: t,
-         contract: state.contracts[version],
+         shared: shared,
          their_hello: their,
          attempt: 0
      })}
@@ -620,7 +657,7 @@ defmodule Hermetic.Peer do
   end
 
   # From a connector this peer no longer waits for.
-  def handle_info({:connected, _pid, t, _version, _their}, state) do
+  def handle_info({:connected, _pid, t, _shared, _their}, state) do
     Transport.close(t)
     {:noreply, state}
   end
@@ -756,7 +793,7 @@ defmodule Hermetic.Peer do
   defp arrived({:call, ref, message}, state) when is_integer(ref) do
     max_calls = Keyword.get(state.opts, :max_calls, 100)
 
-    case Codec.message(state.contract, :call, other(state), message) do
+    case incoming(state, :call, message) do
       {:ok, entry} when state.router != nil and map_size(state.running) < max_calls ->
         {:ok, %{state | running: Map.put(state.running, answer(state, ref, entry, message), ref)}}
 
@@ -777,7 +814,7 @@ defmodule Hermetic.Peer do
   end
 
   defp arrived({:cast, message}, state) do
-    case Codec.message(state.contract, :cast, other(state), message) do
+    case incoming(state, :cast, message) do
       {:ok, _entry} when state.router != nil ->
         case Process.info(state.inbox, :message_queue_len) do
           nil ->

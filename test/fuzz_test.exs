@@ -21,7 +21,7 @@ defmodule Hermetic.FuzzTest do
 
   defp listen(opts) do
     defaults = [
-      contracts: [Greeting],
+      contract: Greeting,
       router: GreetingRouter,
       port: 0,
       hello: %{site: "here"},
@@ -37,7 +37,7 @@ defmodule Hermetic.FuzzTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contracts: [Greeting], host: "127.0.0.1", port: port, hello: %{id: "honest"}]
+    defaults = [contract: Greeting, host: "127.0.0.1", port: port, hello: %{id: "honest"}]
     id = make_ref()
     pid = start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: id)
     {id, pid}
@@ -56,9 +56,9 @@ defmodule Hermetic.FuzzTest do
     s
   end
 
-  defp hello, do: Hermetic.Test.Wire.hello(:greeting, Hermetic.Test.Wire.offer(Greeting))
+  defp hello, do: Hermetic.Test.Wire.hello("greeting", Hermetic.Test.Wire.print(Greeting))
 
-  defp proof(id \\ "fuzz"), do: {:proof, nil, :erlang.term_to_binary(%{id: id})}
+  defp proof(id \\ "fuzz"), do: {:proof, nil, :erlang.term_to_binary({%{id: id}, nil})}
 
   # Send each frame, reading whatever comes back, until the server closes
   # or the frames run out. Every answer must be one Hermetic is allowed to
@@ -89,7 +89,7 @@ defmodule Hermetic.FuzzTest do
 
   defp allowed?(:ping), do: true
   defp allowed?(:pong), do: true
-  defp allowed?(:ready), do: true
+  defp allowed?({:ready, nil}), do: true
   defp allowed?({:refused, _}), do: true
   defp allowed?({:welcome, _, _, _, _}), do: true
   defp allowed?({:reply, _, _}), do: true
@@ -292,7 +292,7 @@ defmodule Hermetic.FuzzTest do
         s = open(port)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello()))
         {:ok, welcome} = :gen_tcp.recv(s, 0, 1_000)
-        assert {:welcome, 1, theirs, _, _} = :erlang.binary_to_term(welcome)
+        assert {:welcome, _, theirs, _, _} = :erlang.binary_to_term(welcome)
         assert :erlang.binary_to_term(theirs) == %{site: "here"}
 
         # Nothing it sends can be the proof: it does not hold the secret.
@@ -306,7 +306,7 @@ defmodule Hermetic.FuzzTest do
 
   defp ready_never_came(s) do
     case :gen_tcp.recv(s, 0, 50) do
-      {:ok, frame} -> :erlang.binary_to_term(frame) != :ready
+      {:ok, frame} -> :erlang.binary_to_term(frame) != {:ready, nil}
       {:error, _} -> true
     end
   end
@@ -325,7 +325,7 @@ defmodule Hermetic.FuzzTest do
         {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
         {:ok, ready} = :gen_tcp.recv(s, 0, 1_000)
-        assert :ready = :erlang.binary_to_term(ready)
+        assert {:ready, nil} = :erlang.binary_to_term(ready)
 
         spray(s, frames)
         :gen_tcp.close(s)
