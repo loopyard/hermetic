@@ -35,7 +35,13 @@ defmodule Hermetic.Test.Server do
   def grant("nope.example"), do: :refused
   def grant(host), do: {:granted, byte_size(host)}
   def grant(host, _region), do: {:granted, byte_size(host) * 10}
-  def slow(ms), do: (Process.sleep(ms) && :done) || :done
+
+  def slow(ms) do
+    if pid = :persistent_term.get({__MODULE__, :test}, nil), do: send(pid, {:slow_started, ms})
+    Process.sleep(ms)
+    :done
+  end
+
   def boom, do: raise("boom")
   def lie, do: {:something, :else}
   def whoami(peer), do: {:you, peer.hello[:region]}

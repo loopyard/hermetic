@@ -142,7 +142,7 @@ defmodule HermeticTest do
       peer = connect(port)
 
       task = Task.async(fn -> Hermetic.call(peer, {:slow, 300}) end)
-      Process.sleep(50)
+      assert_receive {:slow_started, 300}, 1_000
       assert {:error, :busy} = Hermetic.call(peer, {:slow, 0})
       assert {:ok, :done} = Task.await(task)
     end
@@ -272,8 +272,14 @@ defmodule HermeticTest do
       end)
 
       peer = connect(port, heartbeat: 50, dead_after: 300)
-      Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, :down}, 1_000
+
+      # Already down by the time it is watched, on a slow machine, or told soon after.
+      if Hermetic.monitor(peer) == :up, do: assert_receive({:hermetic, ^peer, :down}, 1_000)
+
+      # And while it dials a server that never says welcome, it still answers at once.
+      assert eventually(fn -> Hermetic.info(peer).status == :down end)
+      {micros, {:error, :disconnected}} = :timer.tc(fn -> Hermetic.call(peer, {:grant, "a"}) end)
+      assert micros < 100_000
     end
 
     test "calls waiting when the connection drops are told at once" do
@@ -281,7 +287,7 @@ defmodule HermeticTest do
       peer = connect(port)
 
       task = Task.async(fn -> Hermetic.call(peer, {:slow, 2_000}, 5_000) end)
-      Process.sleep(50)
+      assert_receive {:slow_started, 2_000}, 1_000
       stop_supervised!(id)
       assert {:error, :disconnected} = Task.await(task, 1_000)
     end
@@ -291,11 +297,16 @@ defmodule HermeticTest do
 
       first = connect(port, hello: %{id: "node-1"})
       Hermetic.monitor(first)
-      # The first is reconnecting all the time now; stop it doing so.
-      second = connect(port, hello: %{id: "node-1"}, backoff: {10_000, 10_000})
-      assert_receive {:hermetic, ^first, :down}, 1_000
-      assert Hermetic.whereis(listener, "node-1") |> is_pid()
+      second = connect(port, hello: %{id: "node-1"})
+
+      # The first is told, and stays out: no swapping back and forth.
+      assert_receive {:hermetic, ^first, :replaced}, 1_000
+      Process.sleep(300)
+      assert Hermetic.info(first).status == :replaced
       assert Hermetic.info(second).status == :up
+      assert {:error, :disconnected} = Hermetic.call(first, {:grant, "a"})
+      assert {:ok, {:granted, 1}} = Hermetic.call(second, {:grant, "a"})
+      assert Hermetic.whereis(listener, "node-1") |> is_pid()
     end
   end
 

@@ -1,0 +1,118 @@
+defmodule Hermetic.FaultsTest do
+  @moduledoc "Layer 6: the network cutting, stalling, going silent and lagging, at chosen moments."
+  use ExUnit.Case, async: false
+
+  alias Hermetic.Test.{V1, ServerRouter, ClientRouter, Proxy}
+
+  @timing [heartbeat: 100, dead_after: 600, backoff: {20, 100}]
+
+  setup do
+    :persistent_term.put({Hermetic.Test.Server, :test}, self())
+    :persistent_term.put({Hermetic.Test.Client, :test}, self())
+
+    listener =
+      start_supervised!(
+        {Hermetic.Listener,
+         [contracts: [V1], router: ServerRouter, port: 0, authenticate: fn h -> {:ok, h[:id]} end] ++
+           @timing}
+      )
+
+    proxy = start_supervised!({Proxy, to: Hermetic.port(listener)})
+
+    peer =
+      start_supervised!(
+        {Hermetic.Peer,
+         [
+           contracts: [V1],
+           router: ClientRouter,
+           host: "127.0.0.1",
+           port: Proxy.port(proxy),
+           hello: %{id: "node"}
+         ] ++ @timing}
+      )
+
+    assert eventually(fn -> Hermetic.info(peer).status == :up end)
+    Hermetic.monitor(peer)
+    %{listener: listener, proxy: proxy, peer: peer}
+  end
+
+  defp eventually(fun, tries \\ 150) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
+  test "a cut in the middle of a call: the caller is told, and the next call works", ctx do
+    task = Task.async(fn -> Hermetic.call(ctx.peer, {:slow, 300}, 2_000) end)
+    assert_receive {:slow_started, 300}, 1_000
+    Proxy.cut(ctx.proxy)
+
+    assert {:error, :disconnected} = Task.await(task)
+    assert_receive {:hermetic, _, :down}, 1_000
+    assert_receive {:hermetic, _, :up}, 2_000
+    assert {:ok, {:granted, 1}} = Hermetic.call(ctx.peer, {:grant, "a"})
+  end
+
+  test "a link that goes silent but stays open is noticed, and recovered from", ctx do
+    Proxy.mode(ctx.proxy, :blackhole)
+    assert_receive {:hermetic, _, :down}, 2_000
+
+    Proxy.mode(ctx.proxy, :pass)
+    assert_receive {:hermetic, _, :up}, 2_000
+    assert {:ok, {:granted, 1}} = Hermetic.call(ctx.peer, {:grant, "a"})
+  end
+
+  test "a stall longer than a call's timeout: a timeout, the late answer ignored, the link kept",
+       ctx do
+    Proxy.mode(ctx.proxy, :stall)
+    assert {:error, :timeout} = Hermetic.call(ctx.peer, {:grant, "a"}, 100)
+    Proxy.mode(ctx.proxy, :pass)
+
+    assert {:ok, {:granted, 2}} = Hermetic.call(ctx.peer, {:grant, "ab"})
+    refute_received {:hermetic, _, :down}
+  end
+
+  test "a stall shorter than dead_after loses nothing and keeps order", ctx do
+    Proxy.mode(ctx.proxy, :stall)
+    for n <- 1..20, do: :ok = Hermetic.cast(ctx.peer, {:note, "#{n}"})
+    Process.sleep(200)
+    Proxy.mode(ctx.proxy, :pass)
+
+    got = for _ <- 1..20, do: receive(do: ({:note, t} -> t), after: (1_000 -> :missing))
+    assert got == Enum.map(1..20, &to_string/1)
+  end
+
+  test "latency on every frame: answers are right and in order", ctx do
+    Proxy.delay(ctx.proxy, 50)
+
+    answers =
+      1..10
+      |> Enum.map(fn n ->
+        Task.async(fn -> Hermetic.call(ctx.peer, {:grant, String.duplicate("x", n)}) end)
+      end)
+      |> Enum.map(&Task.await/1)
+
+    assert answers == Enum.map(1..10, &{:ok, {:granted, &1}})
+  end
+
+  test "the server cut off mid-revoke: the client reconnects and the server can revoke again",
+       ctx do
+    Proxy.cut(ctx.proxy)
+    assert_receive {:hermetic, _, :up}, 2_000
+
+    # The old connection's process may still be named for a moment; wait for the new one.
+    assert eventually(fn -> up?(Hermetic.whereis(ctx.listener, "node")) end)
+    assert :ok = Hermetic.cast(Hermetic.whereis(ctx.listener, "node"), {:revoke, "a"})
+    assert_receive {:revoked, "a"}, 1_000
+  end
+
+  defp up?(nil), do: false
+
+  defp up?(pid) do
+    Hermetic.info(pid).status == :up
+  catch
+    :exit, _ -> false
+  end
+end
