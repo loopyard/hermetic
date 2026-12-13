@@ -129,9 +129,12 @@ defmodule Hermetic.SecurityTest do
       their = List.duplicate([], 130_000) |> List.duplicate(7)
       assert byte_size(:erlang.term_to_binary(their)) > 65_536
 
+      # The server closes as soon as it reads the length, so the write may
+      # be cut short, and the close may come as a reset.
       s = Wire.open(port)
-      :ok = Wire.send_term(s, {:hello, 1, :demo, their, :crypto.strong_rand_bytes(32)})
-      assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
+      _ = Wire.send_term(s, {:hello, 1, :demo, their, :crypto.strong_rand_bytes(32)})
+      assert {:error, reason} = :gen_tcp.recv(s, 0, 2_000)
+      assert reason in [:closed, :econnreset]
       assert eventually(fn -> server_peers(listener) == [] end)
     end
   end

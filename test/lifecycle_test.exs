@@ -153,16 +153,17 @@ defmodule Hermetic.LifecycleTest do
     Hermetic.monitor(client)
     assert_receive {:hermetic, ^client, :up}
 
-    :ok = Hermetic.cast(client, :die)
-    Process.sleep(100)
-
-    # The inbox died with :killed, which the peer ignores. The next cast
-    # finds Process.info(dead_inbox, ...) == nil and the server peer crashes
-    # with a MatchError instead of handling it or closing cleanly.
     ref = Process.monitor(server)
-    :ok = Hermetic.cast(client, {:note, "after"})
+    :ok = Hermetic.cast(client, :die)
 
-    refute_receive {:DOWN, ^ref, :process, ^server, {{:badmatch, nil}, _}}, 500
+    # Without its inbox the connection can't go on: the server peer ends
+    # it cleanly (not with a crash), and the client comes back by itself.
+    assert_receive {:DOWN, ^ref, :process, ^server, reason}, 1_000
+    assert reason in [:normal, :shutdown]
+    assert_receive {:hermetic, ^client, :down}, 1_000
+    assert_receive {:hermetic, ^client, :up}, 2_000
+
+    :ok = Hermetic.cast(client, {:note, "after"})
     assert_receive {:noted, "after"}, 500
   end
 
