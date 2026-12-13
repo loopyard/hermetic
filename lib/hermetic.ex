@@ -64,7 +64,8 @@ defmodule Hermetic do
 
     * `contracts:` the versions this side speaks
     * `transport:` `:ssl` between machines; `:local` between programs on
-      one machine, with `path:` the socket file; `:tcp` on loopback, or
+      one machine, with `path:` the socket file; `:memory` between peers
+      in one BEAM, with `address:` any term; `:tcp` on loopback, or
       elsewhere with `unencrypted: :network_encrypts` (a network that
       encrypts already). See `Hermetic.Transport`.
     * `host:`, `port:`, `socket:` (options for the transport, such as TLS
@@ -163,7 +164,9 @@ defmodule Hermetic do
 
   @doc """
   What a peer knows of itself: status, id, version, their hello, calls
-  waiting. A peer that is not running is `%{status: :down}`; one too busy
+  waiting, and `link:`, what carries it (`:memory`, `:local`, `:tcp`,
+  `:ssl`), so an application can show which peers share its BEAM, its
+  machine, or neither. A peer that is not running is `%{status: :down}`; one too busy
   to answer within 5 seconds is `%{status: :unresponsive}`.
   """
   @spec info(peer()) :: map()

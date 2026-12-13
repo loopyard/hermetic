@@ -128,9 +128,9 @@ defmodule Hermetic.Listener do
 
   @impl true
   def terminate(_reason, state) do
-    path = with {:ok, path} when is_binary(path) <- Transport.port(state.listen), do: path
+    path = if state.listen.kind == :local, do: Transport.port(state.listen)
     Transport.close(state.listen)
-    if is_binary(path), do: File.rm(path)
+    with {:ok, path} <- path, do: File.rm(path)
     :ok
   end
 end

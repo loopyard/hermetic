@@ -15,6 +15,7 @@ defmodule Hermetic.MixProject do
   # Run "mix help compile.app" to learn about applications.
   def application do
     [
+      mod: {Hermetic.Application, []},
       extra_applications: [:logger, :ssl, :crypto]
     ]
   end

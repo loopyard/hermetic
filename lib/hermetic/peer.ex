@@ -155,6 +155,7 @@ defmodule Hermetic.Peer do
       kind = Keyword.get(opts, :transport, :tcp)
 
       case kind do
+        :memory -> Keyword.fetch!(opts, :address)
         :local -> Keyword.fetch!(opts, :path)
         _ -> Keyword.fetch!(opts, :host) && Keyword.fetch!(opts, :port)
       end
@@ -528,6 +529,7 @@ defmodule Hermetic.Peer do
     info = %{
       status: state.status,
       role: state.role,
+      link: Keyword.get(state.opts, :transport, :tcp),
       id: state.id,
       version: state.contract && state.contract.__hermetic__(:version),
       hello: state.their_hello,

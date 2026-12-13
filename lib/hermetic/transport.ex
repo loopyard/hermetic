@@ -27,7 +27,9 @@ defmodule Hermetic.Transport do
 
   ## Which one
 
-  On one machine, `:local`: a socket file at `path:`, in a folder only
+  In one BEAM, `:memory` (`Hermetic.Transport.Memory`): the whole stack
+  without a socket, trusting the BEAM both sides share. On one machine,
+  `:local`: a socket file at `path:`, in a folder only
   its owner can open. The operating system is what keeps it private, so
   nothing is encrypted, and a listener refuses a folder that anyone else
   could reach. Off the machine, `:ssl`: always, LAN included. Plain
@@ -36,15 +38,23 @@ defmodule Hermetic.Transport do
   encrypts it already (WireGuard; Fly's private network).
   """
 
+  alias Hermetic.Transport.Memory
+
   @max_frame 1_048_576
   @max_hello 65_536
 
   defstruct [:kind, :socket]
 
   @doc """
-  Dial: `path:` on this machine for `:local`, else `host:port`. `opts`
-  are passed to the socket.
+  Dial: `address:` in this BEAM for `:memory`, `path:` on this machine for
+  `:local`, else `host:port`. `opts` are passed to the socket.
   """
+  def connect(:memory, _host, _port, opts, timeout) do
+    with {:ok, socket} <-
+           Memory.connect(Keyword.fetch!(opts, :address), [packet_size: max_frame(opts)], timeout),
+         do: {:ok, %__MODULE__{kind: :memory, socket: socket}}
+  end
+
   def connect(:local, _host, _port, opts, timeout) do
     path = Keyword.fetch!(opts, :path)
     base = [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++ writes(opts)
@@ -105,6 +115,11 @@ defmodule Hermetic.Transport do
   (a socket file left there by a listener that is gone is replaced; one
   that something still answers on is not); else on `port` (0 for any).
   """
+  def listen(:memory, _port, opts) do
+    with {:ok, listen} <- Memory.listen(Keyword.fetch!(opts, :address), opts),
+         do: {:ok, %__MODULE__{kind: :memory, socket: {listen, max_frame(opts)}}}
+  end
+
   def listen(:local, _port, opts) do
     path = Keyword.fetch!(opts, :path)
 
@@ -161,13 +176,19 @@ defmodule Hermetic.Transport do
          do: {:ok, %__MODULE__{kind: kind, socket: socket}}
   end
 
+  def accept(%__MODULE__{kind: :memory, socket: {listen, size}}, timeout) do
+    with {:ok, socket} <- Memory.accept(listen, size, timeout),
+         do: {:ok, %__MODULE__{kind: :memory, socket: socket}}
+  end
+
   def accept(%__MODULE__{kind: :ssl, socket: listen}, timeout) do
     with {:ok, socket} <- :ssl.transport_accept(listen, timeout),
          do: {:ok, %__MODULE__{kind: :ssl, socket: socket}}
   end
 
   @doc "Finish accepting a connection: for TLS, its handshake. Nothing for TCP."
-  def handshake(%__MODULE__{kind: kind} = t, _timeout) when kind in [:tcp, :local], do: {:ok, t}
+  def handshake(%__MODULE__{kind: kind} = t, _timeout) when kind in [:tcp, :local, :memory],
+    do: {:ok, t}
 
   def handshake(%__MODULE__{kind: :ssl, socket: socket} = t, timeout) do
     case :ssl.handshake(socket, timeout) do
@@ -190,7 +211,7 @@ defmodule Hermetic.Transport do
   exported from the TLS session (RFC 5705), which a relay in the middle
   can't share; over TCP or a Unix socket, nothing.
   """
-  def binding(%__MODULE__{kind: kind}) when kind in [:tcp, :local], do: <<>>
+  def binding(%__MODULE__{kind: kind}) when kind in [:tcp, :local, :memory], do: <<>>
 
   def binding(%__MODULE__{kind: :ssl, socket: s}) do
     {:ok, [material]} = :ssl.export_key_materials(s, ["EXPORTER-hermetic"], [:no_context], [32])
@@ -200,6 +221,7 @@ defmodule Hermetic.Transport do
   defp setopts(%__MODULE__{kind: kind, socket: s}, opts) when kind in [:tcp, :local],
     do: :inet.setopts(s, opts)
 
+  defp setopts(%__MODULE__{kind: :memory, socket: s}, opts), do: Memory.setopts(s, opts)
   defp setopts(%__MODULE__{kind: :ssl, socket: s}, opts), do: :ssl.setopts(s, opts)
 
   @doc "Whether a listening socket is still open."
@@ -211,27 +233,39 @@ defmodule Hermetic.Transport do
   def port(%__MODULE__{kind: :local, socket: s}),
     do: with({:ok, {:local, path}} <- :inet.sockname(s), do: {:ok, to_string(path)})
 
+  def port(%__MODULE__{kind: :memory, socket: {listen, _}}), do: Memory.address(listen)
+
   def port(%__MODULE__{kind: :ssl, socket: s}),
     do: with({:ok, {_, port}} <- :ssl.sockname(s), do: {:ok, port})
 
+  def send(%__MODULE__{kind: :memory, socket: s}, data), do: Memory.send(s, data)
   def send(%__MODULE__{kind: kind, socket: s}, data), do: mod(kind).send(s, data)
+  def recv(%__MODULE__{kind: :memory, socket: s}, timeout), do: Memory.recv(s, timeout)
   def recv(%__MODULE__{kind: kind, socket: s}, timeout), do: mod(kind).recv(s, 0, timeout)
+  def close(%__MODULE__{kind: :memory, socket: {listen, _}}), do: Memory.close_listen(listen)
+  def close(%__MODULE__{kind: :memory, socket: s}), do: Memory.close(s)
   def close(%__MODULE__{kind: kind, socket: s}), do: mod(kind).close(s)
 
   def next(%__MODULE__{kind: kind, socket: s}) when kind in [:tcp, :local],
     do: :inet.setopts(s, active: :once)
 
   def next(%__MODULE__{kind: :ssl, socket: s}), do: :ssl.setopts(s, active: :once)
+  def next(%__MODULE__{kind: :memory, socket: s}), do: Memory.setopts(s, active: :once)
+
+  def give(%__MODULE__{kind: :memory, socket: s}, pid), do: Memory.controlling_process(s, pid)
   def give(%__MODULE__{kind: kind, socket: s}, pid), do: mod(kind).controlling_process(s, pid)
 
   @doc "What a frame, a close or an error on `transport` looks like as a message."
-  def classify(%__MODULE__{socket: s}, {tag, s, data}) when tag in [:tcp, :ssl], do: {:data, data}
+  def classify(%__MODULE__{socket: s}, {tag, s, data}) when tag in [:tcp, :ssl, :hermetic_memory],
+    do: {:data, data}
 
-  def classify(%__MODULE__{socket: s}, {tag, s}) when tag in [:tcp_closed, :ssl_closed],
-    do: :closed
+  def classify(%__MODULE__{socket: s}, {tag, s})
+      when tag in [:tcp_closed, :ssl_closed, :hermetic_memory_closed],
+      do: :closed
 
-  def classify(%__MODULE__{socket: s}, {tag, s, reason}) when tag in [:tcp_error, :ssl_error],
-    do: {:error, reason}
+  def classify(%__MODULE__{socket: s}, {tag, s, reason})
+      when tag in [:tcp_error, :ssl_error, :hermetic_memory_error],
+      do: {:error, reason}
 
   def classify(_, _), do: :other
 
@@ -273,10 +307,14 @@ defmodule Hermetic.Transport do
     end
   end
 
-  def private!(kind, _where, _opts, _role) when kind in [:local, :ssl], do: :ok
+  def private!(kind, _where, _opts, _role) when kind in [:memory, :local, :ssl], do: :ok
 
   def private!(kind, _where, _opts, _role),
-    do: raise(ArgumentError, "transport must be :local, :ssl or :tcp, got #{inspect(kind)}")
+    do:
+      raise(
+        ArgumentError,
+        "transport must be :memory, :local, :ssl or :tcp, got #{inspect(kind)}"
+      )
 
   defp unencrypted(role, where) do
     verb = if role == :server, do: "listen on", else: "dial"

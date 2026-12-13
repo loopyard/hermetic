@@ -124,7 +124,9 @@ The contract, the checks and `call`/`cast`/`monitor` are the same whatever carri
 - **Two programs on one machine:** `transport: :local, path: "..."`, a Unix socket. Not encrypted; the operating system keeps it private, so the listener refuses a folder anyone but its owner can open, and the socket file is the owner's alone.
 - **Two machines, LAN included:** `transport: :ssl`. Always encrypted.
 - **Plain `:tcp`:** loopback only, which is where a TCP listener binds unless told otherwise. Off loopback it's refused unless you say `unencrypted: :network_encrypts`, a claim that the network encrypts already (WireGuard; Fly's private network). Nobody ends up sending plaintext across a network by accident.
-- **One program:** don't use Hermetic. Call the function.
+- **One program:** call the function. If you want the contract's boundary anyway (a part that may move to its own machine, or tests without sockets), `transport: :memory, address: ...` runs the whole stack in one BEAM. That trusts the BEAM: nothing stops either side reaching around the contract.
+
+[docs/stack.md](docs/stack.md) has the layers, and which link to pick by what you trust.
 
 ## Encryption, and where it runs today
 
