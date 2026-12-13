@@ -150,8 +150,12 @@ defmodule Hermetic.Peer do
       spawn_monitor(fn ->
         case handshake(opts, contracts, hello) do
           {:ok, t, version, their} ->
-            :ok = Transport.give(t, me)
-            send(me, {:connected, self(), t, version, their})
+            # The peer may have stopped while this dialed; then the socket
+            # has nowhere to go.
+            case Transport.give(t, me) do
+              :ok -> send(me, {:connected, self(), t, version, their})
+              {:error, _} -> Transport.close(t)
+            end
 
           {:error, reason} ->
             send(me, {:not_connected, self(), reason})

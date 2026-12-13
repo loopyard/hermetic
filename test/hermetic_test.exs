@@ -67,7 +67,7 @@ defmodule HermeticTest do
 
     hello =
       if tuple_size(hello) == 4,
-        do: Tuple.append(hello, :crypto.strong_rand_bytes(32)),
+        do: Tuple.insert_at(hello, 4, :crypto.strong_rand_bytes(32)),
         else: hello
 
     :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
