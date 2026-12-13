@@ -1,0 +1,544 @@
+defmodule Hermetic.Peer do
+  @moduledoc """
+  One end of one connection: the process you `call`, `cast` and `monitor`.
+
+  A client peer dials, says hello, and when the connection drops dials
+  again, waiting longer each time with some randomness, for as long as it
+  runs. A server peer is started by `Hermetic.Listener` for each
+  connection it accepts, and ends when the connection does.
+
+  ## On the wire
+
+      client -> server   {:hello, contract_name, [versions], hello}
+      server -> client   {:welcome, version, hello} | {:refused, reason}
+      either way         {:call, ref, message}
+                         {:reply, ref, reply} | {:fail, ref, reason}
+                         {:cast, message}
+                         :ping | :pong
+
+  Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
+  or not an envelope, ends the connection: a peer that sends one is broken
+  or hostile. A call the contract does not allow is answered
+  `{:fail, ref, :refused}`; a cast it does not allow is dropped and logged.
+
+  Calls are answered each in its own process, at most `max_calls` (100)
+  at once; past that `:busy`. Casts are handled one at a time, in order.
+  Each side pings every `heartbeat` (15 s); nothing heard for
+  `dead_after` (45 s) and the connection is dead.
+  """
+  use GenServer
+  require Logger
+
+  alias Hermetic.{Codec, Router, Transport}
+
+  @connect_ms 5_000
+  @hello_ms 5_000
+
+  # ---- starting ----
+
+  @doc false
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+
+  @doc false
+  def start_server(opts), do: GenServer.start_link(__MODULE__, Keyword.put(opts, :role, :server))
+
+  @doc false
+  def child_spec(opts),
+    do: %{id: Keyword.get(opts, :id, __MODULE__), start: {__MODULE__, :start_link, [opts]}, restart: :transient}
+
+  @impl true
+  def init(opts) do
+    contracts = opts |> Keyword.fetch!(:contracts) |> List.wrap()
+    names = contracts |> Enum.map(& &1.__hermetic__(:name)) |> Enum.uniq()
+
+    unless length(names) == 1,
+      do: raise(ArgumentError, "contracts must all have the same name, got #{inspect(names)}")
+
+    hello = Keyword.get(opts, :hello, %{})
+    unless plain?(hello), do: raise(ArgumentError, "hello must be plain data")
+
+    state = %{
+      role: Keyword.get(opts, :role, :client),
+      name: hd(names),
+      contracts: Map.new(contracts, &{&1.__hermetic__(:version), &1}),
+      contract: nil,
+      router: Keyword.get(opts, :router),
+      hello: hello,
+      their_hello: nil,
+      id: nil,
+      transport: nil,
+      status: :down,
+      pending: %{},
+      next_ref: 0,
+      running: %{},
+      watchers: %{},
+      inbox: nil,
+      last_heard: now(),
+      attempt: 0,
+      opts: opts
+    }
+
+    if state.router do
+      unless state.router.__hermetic_role__() == state.role,
+        do: raise(ArgumentError, "#{inspect(state.router)} is for the #{state.router.__hermetic_role__()}")
+    end
+
+    Process.flag(:trap_exit, true)
+    schedule_heartbeat(state)
+
+    case state.role do
+      :client -> {:ok, state, {:continue, :connect}}
+      :server -> {:ok, state, {:continue, :welcome}}
+    end
+  end
+
+  # ---- the handshake ----
+
+  @impl true
+  def handle_continue(:connect, state), do: {:noreply, connect(state)}
+
+  def handle_continue(:welcome, state) do
+    receive do
+      {:hermetic_go, transport} -> {:noreply, welcome(%{state | transport: transport})}
+    after
+      @hello_ms -> {:stop, :normal, state}
+    end
+  end
+
+  defp connect(state) do
+    opts = state.opts
+    kind = Keyword.get(opts, :transport, :tcp)
+    timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
+
+    hello = {:hello, state.name, Map.keys(state.contracts), state.hello}
+
+    result =
+      with {:ok, t} <- Transport.connect(kind, Keyword.fetch!(opts, :host), Keyword.fetch!(opts, :port), opts, timeout),
+           :ok <- Transport.send(t, Codec.encode(hello)),
+           {:ok, frame} <- Transport.recv(t, timeout),
+           {:ok, answer} <- Codec.decode(frame) do
+        case answer do
+          {:welcome, version, their} when is_map_key(state.contracts, version) ->
+            if plain?(their), do: {:ok, t, version, their}, else: refuse(t, :bad_hello)
+
+          {:refused, reason} when is_atom(reason) ->
+            Transport.close(t)
+            {:error, {:refused, reason}}
+
+          _ ->
+            refuse(t, :not_a_welcome)
+        end
+      end
+
+    case result do
+      {:ok, t, version, their} ->
+        up(%{state | transport: t, contract: state.contracts[version], their_hello: their, attempt: 0})
+
+      {:error, reason} ->
+        Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")
+        retry(state)
+    end
+  end
+
+  defp refuse(t, reason) do
+    Transport.close(t)
+    {:error, reason}
+  end
+
+  defp retry(state) do
+    {min, max} = Keyword.get(state.opts, :backoff, {100, 30_000})
+    wait = min(max, min * Integer.pow(2, min(state.attempt, 20)))
+    wait = div(wait, 2) + :rand.uniform(max(div(wait, 2), 1))
+    Process.send_after(self(), :connect, wait)
+    %{state | attempt: state.attempt + 1}
+  end
+
+  defp welcome(state) do
+    t = state.transport
+
+    result =
+      with {:ok, frame} <- Transport.recv(t, @hello_ms),
+           {:ok, {:hello, name, versions, their}} when is_list(versions) <- Codec.decode(frame),
+           true <- name == state.name || {:error, :wrong_contract},
+           true <- plain?(their) || {:error, :bad_hello},
+           {:ok, version} <- common(state.contracts, versions),
+           {:ok, id} <- authenticate(state.opts, their),
+           :ok <- register(state.opts, id) do
+        :ok = Transport.send(t, Codec.encode({:welcome, version, state.hello}))
+        {:ok, version, their, id}
+      end
+
+    case result do
+      {:ok, version, their, id} ->
+        up(%{state | contract: state.contracts[version], their_hello: their, id: id})
+
+      {:error, reason} when is_atom(reason) ->
+        Transport.send(t, Codec.encode({:refused, reason}))
+        Transport.close(t)
+        exit_soon(%{state | transport: nil})
+
+      _ ->
+        Transport.close(t)
+        exit_soon(%{state | transport: nil})
+    end
+  end
+
+  defp exit_soon(state) do
+    send(self(), :stop)
+    state
+  end
+
+  defp common(contracts, versions) do
+    case versions |> Enum.filter(&is_map_key(contracts, &1)) |> Enum.max(fn -> nil end) do
+      nil -> {:error, :no_common_version}
+      v -> {:ok, v}
+    end
+  end
+
+  defp authenticate(opts, hello) do
+    case Keyword.get(opts, :authenticate) do
+      nil -> {:ok, make_ref()}
+      fun -> fun.(hello)
+    end
+    |> case do
+      {:ok, id} -> {:ok, id}
+      _ -> {:error, :not_allowed}
+    end
+  end
+
+  defp register(opts, id) do
+    case Keyword.get(opts, :listener) do
+      nil -> :ok
+      listener -> GenServer.call(listener, {:register, id, self()})
+    end
+  end
+
+  defp up(state) do
+    :ok = Transport.next(state.transport)
+    {:ok, inbox} = Task.start_link(fn -> inbox(state.router) end)
+    state = %{state | status: :up, last_heard: now(), inbox: inbox}
+    tell(state, :up)
+    state
+  end
+
+  defp down(state, reason) do
+    if state.transport, do: Transport.close(state.transport)
+    if state.inbox, do: Process.exit(state.inbox, :kill)
+
+    for {_ref, {from, _entry, timer}} <- state.pending do
+      Process.cancel_timer(timer)
+      GenServer.reply(from, {:error, :disconnected})
+    end
+
+    if state.status == :up do
+      Logger.debug("hermetic: #{state.name}: connection ended: #{inspect(reason)}")
+      tell(state, :down)
+    end
+
+    state = %{state | status: :down, transport: nil, pending: %{}, inbox: nil}
+
+    case state.role do
+      :client -> retry(state)
+      :server -> exit_soon(state)
+    end
+  end
+
+  # ---- the API, from this side ----
+
+  @impl true
+  def handle_call({:monitor, pid}, _from, state) do
+    ref = Process.monitor(pid)
+    {:reply, state.status, %{state | watchers: Map.put(state.watchers, pid, ref)}}
+  end
+
+  def handle_call(:info, _from, state) do
+    info = %{
+      status: state.status,
+      role: state.role,
+      id: state.id,
+      version: state.contract && state.contract.__hermetic__(:version),
+      hello: state.their_hello,
+      pending: map_size(state.pending),
+      running: map_size(state.running),
+      quiet_ms: now() - state.last_heard
+    }
+
+    {:reply, info, state}
+  end
+
+  def handle_call(_request, _from, %{status: status} = state) when status != :up,
+    do: {:reply, {:error, :disconnected}, state}
+
+  def handle_call({:call, message, timeout}, from, state) do
+    case Codec.message(state.contract, :call, state.role, message) do
+      {:ok, entry} ->
+        ref = state.next_ref
+        send_frame(state, {:call, ref, message})
+        timer = Process.send_after(self(), {:call_timeout, ref}, timeout)
+        {:noreply, %{state | next_ref: ref + 1, pending: Map.put(state.pending, ref, {from, entry, timer})}}
+
+      {:error, reason} ->
+        {:reply, {:error, {:invalid, reason}}, state}
+    end
+  end
+
+  def handle_call({:cast, message}, _from, state) do
+    case Codec.message(state.contract, :cast, state.role, message) do
+      {:ok, _} ->
+        send_frame(state, {:cast, message})
+        {:reply, :ok, state}
+
+      {:error, reason} ->
+        {:reply, {:error, {:invalid, reason}}, state}
+    end
+  end
+
+  # ---- what arrives ----
+
+  @impl true
+  def handle_info(:connect, %{status: :down, role: :client} = state), do: {:noreply, connect(state)}
+  def handle_info(:connect, state), do: {:noreply, state}
+
+  def handle_info(:stop, state), do: {:stop, :normal, state}
+
+  def handle_info(:replaced, state) do
+    Logger.debug("hermetic: #{state.name}: replaced by a newer connection from #{inspect(state.id)}")
+    {:noreply, down(state, :replaced)}
+  end
+
+  def handle_info({:call_timeout, ref}, state) do
+    case Map.pop(state.pending, ref) do
+      {{from, _entry, _timer}, pending} ->
+        GenServer.reply(from, {:error, :timeout})
+        {:noreply, %{state | pending: pending}}
+
+      {nil, _} ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(:heartbeat, state) do
+    schedule_heartbeat(state)
+
+    cond do
+      state.status != :up ->
+        {:noreply, state}
+
+      now() - state.last_heard > Keyword.get(state.opts, :dead_after, 45_000) ->
+        {:noreply, down(state, :silent)}
+
+      true ->
+        send_frame(state, :ping)
+        {:noreply, state}
+    end
+  end
+
+  def handle_info({:answer, task, frame}, state) do
+    if state.status == :up and is_map_key(state.running, task), do: send_frame(state, frame)
+    {:noreply, state}
+  end
+
+  def handle_info({:DOWN, mref, :process, pid, _}, state) do
+    cond do
+      Map.get(state.watchers, pid) == mref ->
+        {:noreply, %{state | watchers: Map.delete(state.watchers, pid)}}
+
+      true ->
+        {:noreply, %{state | running: Map.delete(state.running, pid)}}
+    end
+  end
+
+  def handle_info({:EXIT, pid, reason}, %{inbox: pid} = state) when pid != nil and reason not in [:normal, :killed],
+    do: {:noreply, down(state, {:inbox, reason})}
+
+  def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
+
+  def handle_info(message, %{transport: t} = state) when t != nil do
+    case Transport.classify(t, message) do
+      {:data, data} ->
+        state = %{state | last_heard: now()}
+
+        case Codec.decode(data) do
+          {:ok, envelope} ->
+            case arrived(envelope, state) do
+              {:ok, state} ->
+                :ok = Transport.next(t)
+                {:noreply, state}
+
+              {:close, reason, state} ->
+                {:noreply, down(state, reason)}
+            end
+
+          {:error, reason} ->
+            {:noreply, down(state, reason)}
+        end
+
+      :closed ->
+        {:noreply, down(state, :closed)}
+
+      {:error, reason} ->
+        {:noreply, down(state, reason)}
+
+      :other ->
+        {:noreply, state}
+    end
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  defp arrived(:ping, state) do
+    send_frame(state, :pong)
+    {:ok, state}
+  end
+
+  defp arrived(:pong, state), do: {:ok, state}
+
+  defp arrived({:call, ref, message}, state) when is_integer(ref) do
+    max_calls = Keyword.get(state.opts, :max_calls, 100)
+
+    case Codec.message(state.contract, :call, other(state), message) do
+      {:ok, entry} when state.router != nil and map_size(state.running) < max_calls ->
+        {:ok, %{state | running: Map.put(state.running, answer(state, ref, entry, message), true)}}
+
+      {:ok, _entry} when state.router == nil ->
+        send_frame(state, {:fail, ref, :no_route})
+        {:ok, state}
+
+      {:ok, _entry} ->
+        send_frame(state, {:fail, ref, :busy})
+        {:ok, state}
+
+      {:error, reason} ->
+        Logger.warning("hermetic: #{state.name}: refused a call: #{inspect(reason)}")
+        send_frame(state, {:fail, ref, :refused})
+        {:ok, state}
+    end
+  end
+
+  defp arrived({:cast, message}, state) do
+    case Codec.message(state.contract, :cast, other(state), message) do
+      {:ok, _entry} when state.router != nil ->
+        {name, args} = split(message)
+        send(state.inbox, {:cast, name, args, peer(state)})
+        {:ok, state}
+
+      {:ok, _entry} ->
+        {:ok, state}
+
+      {:error, reason} ->
+        Logger.warning("hermetic: #{state.name}: dropped a cast: #{inspect(reason)}")
+        {:ok, state}
+    end
+  end
+
+  defp arrived({kind, ref, reply}, state) when kind in [:reply, :fail] and is_integer(ref) do
+    case Map.pop(state.pending, ref) do
+      {{from, entry, timer}, pending} ->
+        Process.cancel_timer(timer)
+
+        answer =
+          case kind do
+            :reply ->
+              case Codec.reply(entry, reply) do
+                :ok -> {:ok, reply}
+                {:error, _} -> {:error, :bad_reply}
+              end
+
+            :fail when is_atom(reply) ->
+              {:error, reply}
+
+            :fail ->
+              {:error, :failed}
+          end
+
+        GenServer.reply(from, answer)
+        {:ok, %{state | pending: pending}}
+
+      {nil, _} ->
+        # Answered after it timed out here.
+        {:ok, state}
+    end
+  end
+
+  defp arrived(_envelope, state), do: {:close, :not_an_envelope, state}
+
+  # Answer one call in a process of its own; it sends the frame back here.
+  defp answer(state, ref, entry, message) do
+    me = self()
+    router = state.router
+    peer = peer(state)
+    {name, args} = split(message)
+
+    {pid, _mref} =
+      spawn_monitor(fn ->
+        frame =
+          try do
+            reply = Router.dispatch(router, name, args, peer)
+
+            case Codec.reply(entry, reply) do
+              :ok ->
+                {:reply, ref, reply}
+
+              {:error, reason} ->
+                Logger.error("hermetic: #{inspect(router)}: #{name} gave a reply the contract does not allow: #{inspect(reason)}")
+                {:fail, ref, :bad_reply}
+            end
+          rescue
+            error ->
+              Logger.error("hermetic: #{inspect(router)}: #{name} raised: " <> Exception.format(:error, error, __STACKTRACE__))
+              {:fail, ref, :raised}
+          catch
+            kind, reason ->
+              Logger.error("hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}")
+              {:fail, ref, :raised}
+          end
+
+        send(me, {:answer, self(), frame})
+      end)
+
+    pid
+  end
+
+  defp inbox(router) do
+    receive do
+      {:cast, name, args, peer} ->
+        try do
+          Router.dispatch(router, name, args, peer)
+        rescue
+          error -> Logger.error("hermetic: #{inspect(router)}: #{name} raised: " <> Exception.format(:error, error, __STACKTRACE__))
+        catch
+          kind, reason -> Logger.error("hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}")
+        end
+
+        inbox(router)
+    end
+  end
+
+  # ---- helpers ----
+
+  defp split(name) when is_atom(name), do: {name, []}
+  defp split(tuple), do: {elem(tuple, 0), tuple |> Tuple.to_list() |> tl()}
+
+  defp peer(state), do: %{id: state.id, hello: state.their_hello, pid: self()}
+
+  defp other(%{role: :client}), do: :server
+  defp other(%{role: :server}), do: :client
+
+  defp send_frame(%{transport: t}, envelope), do: Transport.send(t, Codec.encode(envelope))
+
+  defp tell(state, status) do
+    for {pid, _} <- state.watchers, do: send(pid, {:hermetic, self(), status})
+  end
+
+  defp schedule_heartbeat(state), do: Process.send_after(self(), :heartbeat, Keyword.get(state.opts, :heartbeat, 15_000))
+
+  defp now, do: System.monotonic_time(:millisecond)
+
+  @doc false
+  # Plain data only: what may come in a hello.
+  def plain?(v) when is_binary(v) or is_number(v) or is_atom(v), do: true
+  def plain?(v) when is_list(v), do: Enum.all?(v, &plain?/1)
+  def plain?(v) when is_map(v) and not is_struct(v), do: Enum.all?(v, fn {k, x} -> plain?(k) and plain?(x) end)
+  def plain?(v) when is_tuple(v), do: v |> Tuple.to_list() |> plain?()
+  def plain?(_), do: false
+end

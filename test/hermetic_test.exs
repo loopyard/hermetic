@@ -1,0 +1,353 @@
+defmodule HermeticTest do
+  use ExUnit.Case, async: false
+
+  alias Hermetic.Test.{V1, V2, ServerRouter, ClientRouter}
+
+  @fast [heartbeat: 50, dead_after: 300, backoff: {20, 100}]
+
+  setup do
+    :persistent_term.put({Hermetic.Test.Server, :test}, self())
+    :persistent_term.put({Hermetic.Test.Client, :test}, self())
+    :ok
+  end
+
+  defp listen(opts \\ []) do
+    opts = Keyword.merge([contracts: [V1], router: ServerRouter, port: 0] ++ @fast, opts)
+    id = make_ref()
+    listener = start_supervised!({Hermetic.Listener, opts}, id: id)
+    {listener, Hermetic.port(listener), id}
+  end
+
+  defp connect(port, opts \\ []) do
+    opts = Keyword.merge([contracts: [V1], router: ClientRouter, host: "127.0.0.1", port: port] ++ @fast, opts)
+    peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
+    assert eventually(fn -> Hermetic.info(peer).status == :up end)
+    peer
+  end
+
+  defp eventually(fun, tries \\ 100) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
+  # A client that speaks frames by hand, for saying what a real peer never would.
+  defp raw(port, hello \\ {:hello, :demo, [1], %{}}) do
+    {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+    :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
+    {:ok, answer} = :gen_tcp.recv(s, 0, 1_000)
+    {s, :erlang.binary_to_term(answer)}
+  end
+
+  defp ask(s, term) do
+    :ok = :gen_tcp.send(s, :erlang.term_to_binary(term))
+    answer(s)
+  end
+
+  defp answer(s) do
+    case :gen_tcp.recv(s, 0, 1_000) do
+      {:ok, frame} ->
+        case :erlang.binary_to_term(frame) do
+          :ping -> answer(s)
+          term -> term
+        end
+
+      error ->
+        error
+    end
+  end
+
+  describe "calls and casts" do
+    test "a call is answered with a reply the contract allows" do
+      {_, port, _} = listen()
+      peer = connect(port)
+
+      assert {:ok, {:granted, 9}} = Hermetic.call(peer, {:grant, "a.example"})
+      assert {:ok, :refused} = Hermetic.call(peer, {:grant, "nope.example"})
+    end
+
+    test "a cast reaches the other side, in either direction" do
+      {listener, port, _} = listen(authenticate: fn _ -> {:ok, :node_1} end)
+      peer = connect(port)
+
+      assert :ok = Hermetic.cast(peer, {:note, "hello"})
+      assert_receive {:note, "hello"}
+
+      server_side = Hermetic.whereis(listener, :node_1)
+      assert :ok = Hermetic.cast(server_side, {:revoke, "a.example"})
+      assert_receive {:revoked, "a.example"}
+    end
+
+    test "casts arrive in the order they were sent" do
+      {_, port, _} = listen()
+      peer = connect(port)
+      for n <- 1..50, do: Hermetic.cast(peer, {:note, "#{n}"})
+      got = for _ <- 1..50, do: (receive do: ({:note, text} -> text), after: (1_000 -> :missing))
+      assert got == Enum.map(1..50, &to_string/1)
+    end
+
+    test "a handler gets the peer it is answering when it asks for it" do
+      {_, port, _} = listen()
+      peer = connect(port, hello: %{region: "sjc"})
+      assert {:ok, {:you, "sjc"}} = Hermetic.call(peer, :whoami)
+    end
+
+    test "what this side would send that the contract does not allow is never sent" do
+      {_, port, _} = listen()
+      peer = connect(port)
+
+      assert {:error, {:invalid, {:no_such_message, :launch}}} = Hermetic.call(peer, {:launch, 1})
+      assert {:error, {:invalid, {:bad_field, :host}}} = Hermetic.call(peer, {:grant, 42})
+      assert {:error, {:invalid, {:bad_field, :host}}} = Hermetic.call(peer, {:grant, String.duplicate("x", 65)})
+      # Only the server may revoke.
+      assert {:error, {:invalid, {:not_from, :client, :revoke}}} = Hermetic.cast(peer, {:revoke, "a.example"})
+      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+    end
+
+    test "a handler that raises, or answers outside the contract, is an error to the caller" do
+      {_, port, _} = listen()
+      peer = connect(port)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :raised} = Hermetic.call(peer, :boom)
+        assert {:error, :bad_reply} = Hermetic.call(peer, :lie)
+      end)
+
+      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+    end
+
+    test "a call not answered in time is a timeout, and its late answer is ignored" do
+      {_, port, _} = listen()
+      peer = connect(port)
+
+      assert {:error, :timeout} = Hermetic.call(peer, {:slow, 300}, 50)
+      Process.sleep(400)
+      assert {:ok, :done} = Hermetic.call(peer, {:slow, 0})
+    end
+
+    test "past max_calls at once, the server says busy" do
+      {_, port, _} = listen(max_calls: 1)
+      peer = connect(port)
+
+      task = Task.async(fn -> Hermetic.call(peer, {:slow, 300}) end)
+      Process.sleep(50)
+      assert {:error, :busy} = Hermetic.call(peer, {:slow, 0})
+      assert {:ok, :done} = Task.await(task)
+    end
+  end
+
+  describe "the seal" do
+    test "a call the contract does not allow is refused, and the connection stays" do
+      {_, port, _} = listen()
+      {s, {:welcome, 1, _}} = raw(port)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:fail, 0, :refused} = ask(s, {:call, 0, {:launch, :missiles}})
+        assert {:fail, 1, :refused} = ask(s, {:call, 1, {:grant, self()}})
+        assert {:fail, 2, :refused} = ask(s, {:call, 2, {:grant, "a", "extra"}})
+        assert {:fail, 3, :refused} = ask(s, {:call, 3, {:grant, <<0xFF, 0xFE>>}})
+        # A message the server sends, not the client.
+        assert {:fail, 4, :refused} = ask(s, {:call, 4, {:revoke, "a"}})
+      end)
+
+      assert {:reply, 5, {:granted, 1}} = ask(s, {:call, 5, {:grant, "a"}})
+    end
+
+    test "a function, a process id or a reference never gets through as a field" do
+      {_, port, _} = listen()
+      {s, {:welcome, 1, _}} = raw(port)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        for evil <- [fn -> :ok end, self(), make_ref(), %{__struct__: URI}] do
+          assert {:fail, _, :refused} = ask(s, {:call, 9, {:grant, evil}})
+        end
+      end)
+    end
+
+    test "a frame that is not a term, or not an envelope, ends the connection" do
+      {_, port, _} = listen()
+
+      {s, _} = raw(port)
+      :ok = :gen_tcp.send(s, "this is not a term")
+      assert {:error, :closed} = answer(s)
+
+      {s, _} = raw(port)
+      :ok = :gen_tcp.send(s, :erlang.term_to_binary({:please, :run, "rm -rf /"}))
+      assert {:error, :closed} = answer(s)
+    end
+
+    test "a term naming an atom that does not exist is not decoded" do
+      {_, port, _} = listen()
+      {s, _} = raw(port)
+
+      # Built by hand: term_to_binary of an atom no node has ever seen.
+      name = "hermetic_never_an_atom_#{System.unique_integer([:positive])}"
+      frame = <<131, 104, 2, 119, 4, "cast", 119, byte_size(name)>> <> name
+      :ok = :gen_tcp.send(s, frame)
+      assert {:error, :closed} = answer(s)
+      assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
+    end
+
+    test "a frame over the size limit ends the connection" do
+      {_, port, _} = listen(max_frame: 1_000)
+      {s, _} = raw(port)
+      :ok = :gen_tcp.send(s, :erlang.term_to_binary({:cast, {:note, String.duplicate("x", 5_000)}}))
+      assert {:error, :closed} = answer(s)
+    end
+
+    test "a hello for another contract, or no common version, is refused" do
+      {_, port, _} = listen()
+      assert {_, {:refused, :wrong_contract}} = raw(port, {:hello, :other, [1], %{}})
+      assert {_, {:refused, :no_common_version}} = raw(port, {:hello, :demo, [7], %{}})
+    end
+
+    test "authenticate decides who may connect" do
+      {_, port, _} = listen(authenticate: fn hello -> if hello[:token] == "secret", do: {:ok, :a}, else: {:error, :no} end)
+
+      assert {_, {:refused, :not_allowed}} = raw(port, {:hello, :demo, [1], %{token: "wrong"}})
+      assert {_, {:welcome, 1, _}} = raw(port, {:hello, :demo, [1], %{token: "secret"}})
+    end
+  end
+
+  describe "versions" do
+    test "peers use the highest version both speak" do
+      {_, port, _} = listen(contracts: [V1, V2])
+
+      old = connect(port, contracts: [V1])
+      assert Hermetic.info(old).version == 1
+      assert {:ok, {:granted, 1}} = Hermetic.call(old, {:grant, "a"})
+
+      new = connect(port, contracts: [V1, V2])
+      assert Hermetic.info(new).version == 2
+      assert {:ok, {:granted, 10}} = Hermetic.call(new, {:grant, "a", "sjc"})
+      assert {:error, {:invalid, :wrong_number_of_fields}} = Hermetic.call(new, {:grant, "a"})
+    end
+  end
+
+  describe "the network" do
+    test "a client reconnects by itself, and its watchers are told" do
+      {listener, port, id} = listen()
+      peer = connect(port)
+      assert :up = Hermetic.monitor(peer)
+
+      stop_supervised!(id)
+      assert_receive {:hermetic, ^peer, :down}, 1_000
+      assert {:error, :disconnected} = Hermetic.call(peer, {:grant, "a"})
+
+      listen(port: port)
+      assert_receive {:hermetic, ^peer, :up}, 2_000
+      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+    end
+
+    test "a server that goes silent is dead after dead_after" do
+      {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(l)
+
+      spawn_link(fn ->
+        {:ok, s} = :gen_tcp.accept(l)
+        {:ok, _hello} = :gen_tcp.recv(s, 0)
+        :ok = :gen_tcp.send(s, :erlang.term_to_binary({:welcome, 1, %{}}))
+        # Then say nothing, ever, and keep the socket open.
+        Process.sleep(:infinity)
+      end)
+
+      peer = connect(port)
+      Hermetic.monitor(peer)
+      assert_receive {:hermetic, ^peer, :down}, 1_000
+    end
+
+    test "calls waiting when the connection drops are told at once" do
+      {listener, port, id} = listen()
+      peer = connect(port)
+
+      task = Task.async(fn -> Hermetic.call(peer, {:slow, 2_000}, 5_000) end)
+      Process.sleep(50)
+      stop_supervised!(id)
+      assert {:error, :disconnected} = Task.await(task, 1_000)
+    end
+
+    test "the newest connection under an id replaces the older" do
+      {listener, port, _} = listen(authenticate: fn hello -> {:ok, hello[:id]} end)
+
+      first = connect(port, hello: %{id: "node-1"})
+      Hermetic.monitor(first)
+      # The first is reconnecting all the time now; stop it doing so.
+      second = connect(port, hello: %{id: "node-1"}, backoff: {10_000, 10_000})
+      assert_receive {:hermetic, ^first, :down}, 1_000
+      assert Hermetic.whereis(listener, "node-1") |> is_pid()
+      assert Hermetic.info(second).status == :up
+    end
+  end
+
+  describe "routers are checked when they compile" do
+    test "a message the other side may send with no route" do
+      assert_raise CompileError, ~r/no route for note/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.Missing do
+          use Hermetic.Router, contract: Hermetic.Test.V1, role: :server
+          call :grant, Hermetic.Test.Server, :grant
+          call :slow, Hermetic.Test.Server, :slow
+          call :boom, Hermetic.Test.Server, :boom
+          call :lie, Hermetic.Test.Server, :lie
+          call :whoami, Hermetic.Test.Server, :whoami, peer: true
+        end
+        """)
+      end
+    end
+
+    test "a route for a message this side sends, or that does not exist" do
+      assert_raise CompileError, ~r/sent by the client/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.WrongSide do
+          use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
+          cast :revoke, Hermetic.Test.Client, :revoke
+          call :grant, Hermetic.Test.Server, :grant
+        end
+        """)
+      end
+
+      assert_raise CompileError, ~r/has no message launch/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.NoSuch do
+          use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
+          cast :revoke, Hermetic.Test.Client, :revoke
+          cast :launch, Hermetic.Test.Client, :revoke
+        end
+        """)
+      end
+    end
+
+    test "a route to a function that does not exist" do
+      assert_raise CompileError, ~r/revoke_all\/1, which does not exist/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.NoFunction do
+          use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
+          cast :revoke, Hermetic.Test.Client, :revoke_all
+        end
+        """)
+      end
+    end
+
+    test "a contract with a type Hermetic does not know, or a call with no replies" do
+      assert_raise CompileError, ~r/is not a type/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.BadType do
+          use Hermetic.Contract, name: :bad, version: 1
+          cast :run, [code: :function], from: :client
+        end
+        """)
+      end
+
+      assert_raise CompileError, ~r/needs reply/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.NoReply do
+          use Hermetic.Contract, name: :bad, version: 1
+          call :ask, [], from: :client
+        end
+        """)
+      end
+    end
+  end
+end

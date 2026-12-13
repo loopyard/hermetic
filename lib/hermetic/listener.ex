@@ -1,0 +1,111 @@
+defmodule Hermetic.Listener do
+  @moduledoc """
+  Accepts connections and starts a server peer for each. Keeps which peer
+  is which, by the id `authenticate:` gave it: when a peer with an id that
+  is already connected says hello, the older connection is closed. The
+  newest wins, so a hung old connection can never speak alongside its
+  replacement.
+  """
+  use GenServer
+  require Logger
+
+  alias Hermetic.{Peer, Transport}
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+
+  def child_spec(opts),
+    do: %{id: Keyword.get(opts, :id, __MODULE__), start: {__MODULE__, :start_link, [opts]}, type: :supervisor}
+
+  @doc "The port it listens on."
+  def port(listener), do: GenServer.call(listener, :port)
+
+  @doc "Connected peers: `[{id, pid}]`."
+  def peers(listener), do: GenServer.call(listener, :peers)
+
+  @doc "The peer connected under `id`, or nil."
+  def whereis(listener, id), do: GenServer.call(listener, {:whereis, id})
+
+  @impl true
+  def init(opts) do
+    Process.flag(:trap_exit, true)
+    kind = Keyword.get(opts, :transport, :tcp)
+
+    case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
+      {:ok, listen} ->
+        {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one, max_children: Keyword.get(opts, :max_peers, 1_000))
+        me = self()
+        acceptor = spawn_link(fn -> accept(listen, sup, me, opts) end)
+        {:ok, %{listen: listen, sup: sup, acceptor: acceptor, ids: %{}, pids: %{}}}
+
+      {:error, reason} ->
+        {:stop, reason}
+    end
+  end
+
+  defp accept(listen, sup, listener, opts) do
+    case Transport.accept(listen, :infinity) do
+      {:ok, t} ->
+        peer_opts = Keyword.merge(opts, listener: listener, role: :server)
+
+        case DynamicSupervisor.start_child(sup, %{
+               id: Peer,
+               start: {Peer, :start_server, [peer_opts]},
+               restart: :temporary
+             }) do
+          {:ok, pid} ->
+            :ok = Transport.give(t, pid)
+            send(pid, {:hermetic_go, t})
+
+          {:error, reason} ->
+            Logger.warning("hermetic: turned a connection away: #{inspect(reason)}")
+            Transport.close(t)
+        end
+
+        accept(listen, sup, listener, opts)
+
+      {:error, :closed} ->
+        :ok
+
+      {:error, _reason} ->
+        accept(listen, sup, listener, opts)
+    end
+  end
+
+  @impl true
+  def handle_call(:port, _from, state), do: {:reply, Transport.port(state.listen) |> elem(1), state}
+  def handle_call(:peers, _from, state), do: {:reply, Map.to_list(state.ids), state}
+  def handle_call({:whereis, id}, _from, state), do: {:reply, Map.get(state.ids, id), state}
+
+  def handle_call({:register, id, pid}, _from, state) do
+    case Map.get(state.ids, id) do
+      nil -> :ok
+      ^pid -> :ok
+      old -> send(old, :replaced)
+    end
+
+    Process.monitor(pid)
+    {:reply, :ok, %{state | ids: Map.put(state.ids, id, pid), pids: Map.put(state.pids, pid, id)}}
+  end
+
+  @impl true
+  def handle_info({:DOWN, _ref, :process, pid, _}, state) do
+    {id, pids} = Map.pop(state.pids, pid)
+
+    ids =
+      case Map.get(state.ids, id) do
+        ^pid -> Map.delete(state.ids, id)
+        _ -> state.ids
+      end
+
+    {:noreply, %{state | ids: ids, pids: pids}}
+  end
+
+  def handle_info({:EXIT, _pid, reason}, state) when reason not in [:normal, :shutdown], do: {:stop, reason, state}
+  def handle_info(_message, state), do: {:noreply, state}
+
+  @impl true
+  def terminate(_reason, state) do
+    Transport.close(state.listen)
+    :ok
+  end
+end
