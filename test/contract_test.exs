@@ -25,7 +25,11 @@ defmodule Hermetic.ContractTest do
           {"cast :a, [], from: :client\n  cast :a, [], from: :client", ~r/declared twice/},
           {"cast :a, []", ~r/needs from/},
           {"cast :a, [x: :pid], from: :client", ~r/is not a type/},
-          {"cast :a, [:x], from: :client", ~r/is not field: type/}
+          {"cast :a, [:x], from: :client", ~r/is not field: type/},
+          {"hello [a: :string], from: :client\n  hello [b: :string], from: :client",
+           ~r/two hellos from client/},
+          {"hello [a: :string], from: :anyone", ~r/hello needs from/},
+          {"hello [a: :pid], from: :server", ~r/is not a type/}
         ] do
       assert_raise CompileError, pattern, fn ->
         Code.compile_string("""

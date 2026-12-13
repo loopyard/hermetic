@@ -7,6 +7,8 @@ Erlang's messaging, for nodes that don't trust each other.
 defmodule Relay.Protocol do
   use Hermetic.Contract, name: :relay, version: 1
 
+  hello [node: {:string, max: 32}, region: {:optional, {:string, max: 16}}], from: :client
+
   call :grant, [host: {:string, max: 253}, key: {:binary, max: 64}],
     from: :client,
     reply: [granted: [until: :integer], refused: []]
@@ -24,20 +26,21 @@ defmodule Mothership.Router do
 end
 
 Hermetic.listen(contracts: [Relay.Protocol], router: Mothership.Router, port: 4100,
-  authenticate: &Tokens.check/1)
+  secret: secret, authenticate: fn hello -> {:ok, hello.node} end)
 ```
 
 ```elixir
 # The side that dials gets Erlang back: call, cast, monitor.
 {:ok, mothership} =
   Hermetic.connect(contracts: [Relay.Protocol], router: Relay.Router,
-    host: "mothership.example", port: 4100, hello: %{token: token, region: "sjc"})
+    host: "mothership.example", port: 4100, secret: secret,
+    hello: %{node: "relay-1", region: "sjc"})
 
 {:ok, {:granted, until}} = Hermetic.call(mothership, {:grant, host, key})
-Hermetic.monitor(mothership)   # {:hermetic, pid, :up | :down}
+Hermetic.monitor(mothership)   # {:hermetic, pid, :up}, then each change
 ```
 
-That's the whole thing. Your modules stay plain Elixir; they never see a socket, a frame, or a message the contract doesn't allow.
+That's the whole thing. Your modules stay plain Elixir; they never see a socket, a frame, or a message the contract doesn't allow. `elixir examples/licenses.exs` runs both sides in one script: calls, a revoke pushed down the client's own connection, and a server restart the client rides through. [docs/guide.md](docs/guide.md) walks through using it in two real applications, and [docs/security.md](docs/security.md) says what it protects against and what it doesn't.
 
 ## What we wanted
 
@@ -113,13 +116,33 @@ That's fine on a private network you trust to be private. Anywhere else, the wir
 
 - **A root of trust.** A private certificate authority per deployment, so peers trust each other's certificates and nobody else's, not the public web's.
 - **A certificate per node**, issued by that authority, with mutual TLS: the server checks the client as carefully as the client checks the server.
-- **Identity from the certificate.** Today a peer says who it is in its hello (`authenticate:` checks a token). With mutual TLS, who a peer is comes from the certificate it proved, which can't be replayed.
+- **Identity from the certificate.** Today both sides can prove a shared secret (`secret:`), without sending it, before anything else is said. That proves the other end holds the secret; it can't tell one client from another, since they all hold the same one. With mutual TLS, who a peer is comes from its own certificate.
 - **Rotation and revocation** without taking the fleet down.
 
 Hermetic could ship small tooling for this (make an authority, issue a node certificate, wire both into `connect/1` and `listen/1`), or lean on existing tools such as smallstep's `step-ca`. Not decided yet. Until then: plain TCP only inside a network that's already encrypted, and TLS with certificates you manage everywhere else.
 
+## Sharp edges
+
+Things that are true today and that you should know before relying on it.
+
+**Plain TCP is not encrypted.** The secret proves who answered when the connection opened. Someone who can read or rewrite traffic on the path can still read everything after, and take over a connection. Use plain TCP only inside a network that encrypts already (WireGuard, Fly's private network), and TLS everywhere else.
+
+**One secret is one identity.** Every client holding the secret is equally trusted, and names itself in its hello. Any of them can claim another's name and, since the newest connection wins, push it off. Per-node certificates will fix this; until then, treat everyone with the secret as the same principal.
+
+**A cast to a peer that is down is gone.** It answers `{:error, :disconnected}` and is not kept for later. Anything that must arrive needs a way to catch up: in our use, each relay asks for the state of everything it holds once a minute, so a missed revoke is caught within a minute. Acknowledged streams are planned.
+
+**Fields are positional.** A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run. The fingerprint stops the two sides disagreeing; it can't stop you swapping arguments on one side.
+
+**Both sides need the same contract, byte for byte.** Hermetic tells you at connect when they differ (`:contract_mismatch`); it can't help you keep them the same. Put the contract in a package both applications depend on. We tried two copies first and it's a trap.
+
+**A peer is one process.** Every call and cast to it, and every frame from it, goes through one GenServer. Handlers run elsewhere, but a busy link is bounded by that process. A listener accepts up to `max_peers` connections, including ones still in the five-second handshake, so a flood of idle connections can fill it.
+
+**A refused message is logged.** A peer that keeps sending messages the contract doesn't allow fills your logs as well as being refused.
+
+**One secret at a time.** Rotating it means every client and the server change together. In our use, a relay keeps working on what it was told while it can't connect, which covers the gap; that is our design, not Hermetic's.
+
 ## Status
 
-Early. Working today: contracts, routers with compile-time checks, call, cast, monitor, TCP and TLS, IPv6, heartbeats, reconnects, versions with fingerprints, identity on connect, telemetry. Next: acknowledged streams for messages that must not be lost, bounded queues with a policy per stream, a WebSocket transport, a contract lock file that fails the build when a published version changes, and a test kit that cuts, delays and drops connections on command.
+Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, versions with fingerprints that hold across OTP releases, limits on calls and queued casts, telemetry. Next: per-node certificates and tooling for them, acknowledged streams for messages that must not be lost, a WebSocket transport, a contract lock file that fails the build when a published version changes, and the fault proxy from the tests as something you can use in yours.
 
 Not yet published to Hex.

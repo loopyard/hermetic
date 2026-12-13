@@ -9,8 +9,10 @@ defmodule Hermetic.Peer do
 
   ## On the wire
 
-      client -> server   {:hello, contract_name, [{version, fingerprint}], hello}
-      server -> client   {:welcome, version, hello} | {:refused, reason}
+      client -> server   {:hello, contract_name, [{version, fingerprint}], hello, nonce}
+      server -> client   {:welcome, version, hello, nonce, proof} | {:refused, reason}
+      client -> server   {:proof, proof}
+      server -> client   :ready | {:refused, reason}
       either way         {:call, ref, message}
                          {:reply, ref, reply} | {:fail, ref, reason}
                          {:cast, message}
@@ -23,8 +25,18 @@ defmodule Hermetic.Peer do
   or hostile. A call the contract does not allow is answered
   `{:fail, ref, :refused}`; a cast it does not allow is dropped and logged.
 
+  With a `secret:`, each side proves it holds it: the server first, with
+  an HMAC over the handshake (both nonces, both hellos, the contract and
+  version), then the client, with another. The secret itself never
+  crosses the wire, a client never says anything to a server that could
+  not prove itself, and a recorded handshake is no use later. This proves
+  who is at the other end; it does not encrypt what follows. See
+  docs/security.md.
+
   Calls are answered each in its own process, at most `max_calls` (100)
-  at once; past that `:busy`. Casts are handled one at a time, in order.
+  at once; past that `:busy`. Casts are handled one at a time, in order;
+  more than `max_casts` (1,000) waiting and the connection is closed as
+  `:overloaded` rather than letting them pile up.
   Each side pings every `heartbeat` (15 s); nothing heard for
   `dead_after` (45 s) and the connection is dead.
   """
@@ -61,7 +73,12 @@ defmodule Hermetic.Peer do
       do: raise(ArgumentError, "contracts must all have the same name, got #{inspect(names)}")
 
     hello = Keyword.get(opts, :hello, %{})
-    unless plain?(hello), do: raise(ArgumentError, "hello must be plain data")
+    unless Codec.plain?(hello), do: raise(ArgumentError, "hello must be plain data")
+
+    secret = Keyword.get(opts, :secret)
+
+    unless secret == nil or (is_binary(secret) and byte_size(secret) >= 16),
+      do: raise(ArgumentError, "secret must be a binary of at least 16 bytes")
 
     state = %{
       role: Keyword.get(opts, :role, :client),
@@ -72,6 +89,7 @@ defmodule Hermetic.Peer do
       hello: hello,
       their_hello: nil,
       id: nil,
+      assigns: Keyword.get(opts, :assigns, %{}),
       transport: nil,
       status: :down,
       pending: %{},
@@ -125,14 +143,19 @@ defmodule Hermetic.Peer do
     opts = state.opts
     contracts = state.contracts
     versions = for {v, contract} <- contracts, do: {v, contract.__hermetic__(:fingerprint)}
-    hello = {:hello, state.name, versions, state.hello}
+    nonce = :crypto.strong_rand_bytes(32)
+    hello = {:hello, state.name, versions, state.hello, nonce}
 
     {pid, _ref} =
       spawn_monitor(fn ->
         case handshake(opts, contracts, hello) do
           {:ok, t, version, their} ->
-            :ok = Transport.give(t, me)
-            send(me, {:connected, self(), t, version, their})
+            # The peer may have stopped while this dialed; then the socket
+            # has nowhere to go.
+            case Transport.give(t, me) do
+              :ok -> send(me, {:connected, self(), t, version, their})
+              {:error, _} -> Transport.close(t)
+            end
 
           {:error, reason} ->
             send(me, {:not_connected, self(), reason})
@@ -148,22 +171,64 @@ defmodule Hermetic.Peer do
     host = Keyword.fetch!(opts, :host)
     port = Keyword.fetch!(opts, :port)
 
+    {:hello, name, _versions, mine, nonce} = hello
+    secret = Keyword.get(opts, :secret)
+
     with {:ok, t} <- Transport.connect(kind, host, port, opts, timeout),
          :ok <- Transport.send(t, Codec.encode(hello)),
          {:ok, frame} <- recv_or_close(t, timeout),
+         {:ok, answer} <- decode_or_close(t, frame),
+         {:ok, version, their, proof} <- welcomed(t, answer, contracts),
+         contract = contracts[version],
+         :ok <- Codec.hello(contract.__hermetic__(:hello).server, their) |> close_on_error(t),
+         transcript = transcript(name, contract, nonce, proof.nonce, mine, their),
+         :ok <- server_proven(t, secret, transcript, proof.mac),
+         :ok <- Transport.send(t, Codec.encode({:proof, mac(secret, :client, transcript)})),
+         {:ok, frame} <- recv_or_close(t, timeout),
          {:ok, answer} <- decode_or_close(t, frame) do
       case answer do
-        {:welcome, version, their} when is_map_key(contracts, version) ->
-          if plain?(their), do: {:ok, t, version, their}, else: refuse(t, :bad_hello)
-
-        {:refused, reason} when is_atom(reason) ->
-          refuse(t, {:refused, reason})
-
-        _ ->
-          refuse(t, :not_a_welcome)
+        :ready -> {:ok, t, version, their}
+        {:refused, reason} when is_atom(reason) -> refuse(t, {:refused, reason})
+        _ -> refuse(t, :not_ready)
       end
     end
   end
+
+  defp welcomed(t, answer, contracts) do
+    case answer do
+      {:welcome, version, their, nonce, mac}
+      when is_map_key(contracts, version) and is_binary(nonce) and byte_size(nonce) == 32 ->
+        {:ok, version, their, %{nonce: nonce, mac: mac}}
+
+      {:refused, reason} when is_atom(reason) ->
+        refuse(t, {:refused, reason})
+
+      _ ->
+        refuse(t, :not_a_welcome)
+    end
+  end
+
+  defp server_proven(_t, nil, _transcript, _mac), do: :ok
+
+  defp server_proven(t, secret, transcript, mac) do
+    if is_binary(mac) and :crypto.hash_equals(mac, mac(secret, :server, transcript)),
+      do: :ok,
+      else: refuse(t, :server_not_proven)
+  end
+
+  # What each side's proof covers: everything said in the handshake, so a
+  # proof cannot be replayed into another handshake or another contract.
+  defp transcript(name, contract, client_nonce, server_nonce, client_hello, server_hello) do
+    Hermetic.Canonical.encode(
+      {name, contract.__hermetic__(:version), contract.__hermetic__(:fingerprint), client_nonce,
+       server_nonce, client_hello, server_hello}
+    )
+  end
+
+  defp mac(nil, _side, _transcript), do: nil
+
+  defp mac(secret, side, transcript),
+    do: :crypto.mac(:hmac, :sha256, secret, ["hermetic ", Atom.to_string(side), 0, transcript])
 
   defp recv_or_close(t, timeout), do: Transport.recv(t, timeout) |> close_on_error(t)
   defp decode_or_close(t, frame), do: Codec.decode(frame) |> close_on_error(t)
@@ -191,21 +256,43 @@ defmodule Hermetic.Peer do
   defp welcome(state) do
     t = state.transport
 
+    secret = Keyword.get(state.opts, :secret)
+
     result =
       with {:ok, frame} <- Transport.recv(t, @hello_ms),
-           {:ok, {:hello, name, versions, their}} when is_list(versions) <- Codec.decode(frame),
+           {:ok, {:hello, name, versions, their, nonce}} <- Codec.decode(frame),
+           true <- (is_binary(nonce) and byte_size(nonce) == 32) || {:error, :not_a_hello},
            true <- name == state.name || {:error, :wrong_contract},
-           true <- plain?(their) || {:error, :bad_hello},
            {:ok, version} <- common(state.contracts, versions),
-           {:ok, id} <- authenticate(state.opts, their),
+           contract = state.contracts[version],
+           :ok <- Codec.hello(contract.__hermetic__(:hello).client, their),
+           mine = :crypto.strong_rand_bytes(32),
+           transcript = transcript(name, contract, nonce, mine, their, state.hello),
+           :ok <-
+             Transport.send(
+               t,
+               Codec.encode(
+                 {:welcome, version, state.hello, mine, mac(secret, :server, transcript)}
+               )
+             ),
+           {:ok, frame} <- Transport.recv(t, @hello_ms),
+           {:ok, {:proof, proof}} <- Codec.decode(frame),
+           :ok <- client_proven(secret, transcript, proof),
+           {:ok, id, assigns} <- authenticate(state.opts, their),
            :ok <- register(state.opts, id) do
-        :ok = Transport.send(t, Codec.encode({:welcome, version, state.hello}))
-        {:ok, version, their, id}
+        :ok = Transport.send(t, Codec.encode(:ready))
+        {:ok, version, their, id, assigns}
       end
 
     case result do
-      {:ok, version, their, id} ->
-        up(%{state | contract: state.contracts[version], their_hello: their, id: id})
+      {:ok, version, their, id, assigns} ->
+        up(%{
+          state
+          | contract: state.contracts[version],
+            their_hello: their,
+            id: id,
+            assigns: assigns
+        })
 
       {:error, reason} when is_atom(reason) ->
         Transport.send(t, Codec.encode({:refused, reason}))
@@ -228,6 +315,14 @@ defmodule Hermetic.Peer do
   # both name but with different fingerprints are two different contracts
   # under one number: if that is all there is, it is a mismatch.
   defp common(contracts, versions) do
+    if short?(versions, 32), do: versions(contracts, versions), else: {:error, :not_a_hello}
+  end
+
+  defp short?([], _left), do: true
+  defp short?([_ | rest], left) when left > 0, do: short?(rest, left - 1)
+  defp short?(_, _), do: false
+
+  defp versions(contracts, versions) do
     offered =
       for {v, fingerprint} <- versions,
           is_integer(v),
@@ -244,13 +339,22 @@ defmodule Hermetic.Peer do
     end
   end
 
+  defp client_proven(nil, _transcript, _proof), do: :ok
+
+  defp client_proven(secret, transcript, proof) do
+    if is_binary(proof) and :crypto.hash_equals(proof, mac(secret, :client, transcript)),
+      do: :ok,
+      else: {:error, :not_allowed}
+  end
+
   defp authenticate(opts, hello) do
     case Keyword.get(opts, :authenticate) do
       nil -> {:ok, make_ref()}
       fun -> fun.(hello)
     end
     |> case do
-      {:ok, id} -> {:ok, id}
+      {:ok, id} -> {:ok, id, %{}}
+      {:ok, id, assigns} -> {:ok, id, assigns}
       _ -> {:error, :not_allowed}
     end
   end
@@ -304,8 +408,13 @@ defmodule Hermetic.Peer do
 
   @impl true
   def handle_call({:monitor, pid}, _from, state) do
-    ref = Process.monitor(pid)
-    {:reply, state.status, %{state | watchers: Map.put(state.watchers, pid, ref)}}
+    watchers =
+      if is_map_key(state.watchers, pid),
+        do: state.watchers,
+        else: Map.put(state.watchers, pid, Process.monitor(pid))
+
+    send(pid, {:hermetic, self(), state.status})
+    {:reply, :ok, %{state | watchers: watchers}}
   end
 
   def handle_call(:info, _from, state) do
@@ -522,9 +631,16 @@ defmodule Hermetic.Peer do
   defp arrived({:cast, message}, state) do
     case Codec.message(state.contract, :cast, other(state), message) do
       {:ok, _entry} when state.router != nil ->
-        {name, args} = split(message)
-        send(state.inbox, {:cast, name, args, peer(state)})
-        {:ok, state}
+        {:message_queue_len, waiting} = Process.info(state.inbox, :message_queue_len)
+
+        if waiting >= Keyword.get(state.opts, :max_casts, 1_000) do
+          Logger.warning("hermetic: #{state.name}: casts are arriving faster than handled")
+          {:close, :overloaded, state}
+        else
+          {name, args} = split(message)
+          send(state.inbox, {:cast, name, args, peer(state)})
+          {:ok, state}
+        end
 
       {:ok, _entry} ->
         {:ok, state}
@@ -642,7 +758,8 @@ defmodule Hermetic.Peer do
   defp split(name) when is_atom(name), do: {name, []}
   defp split(tuple), do: {elem(tuple, 0), tuple |> Tuple.to_list() |> tl()}
 
-  defp peer(state), do: %{id: state.id, hello: state.their_hello, pid: self()}
+  defp peer(state),
+    do: %{id: state.id, hello: state.their_hello, assigns: state.assigns, pid: self()}
 
   defp other(%{role: :client}), do: :server
   defp other(%{role: :server}), do: :client
@@ -657,15 +774,4 @@ defmodule Hermetic.Peer do
     do: Process.send_after(self(), :heartbeat, Keyword.get(state.opts, :heartbeat, 15_000))
 
   defp now, do: System.monotonic_time(:millisecond)
-
-  @doc false
-  # Plain data only: what may come in a hello.
-  def plain?(v) when is_binary(v) or is_number(v) or is_atom(v), do: true
-  def plain?(v) when is_list(v), do: Enum.all?(v, &plain?/1)
-
-  def plain?(v) when is_map(v) and not is_struct(v),
-    do: Enum.all?(v, fn {k, x} -> plain?(k) and plain?(x) end)
-
-  def plain?(v) when is_tuple(v), do: v |> Tuple.to_list() |> plain?()
-  def plain?(_), do: false
 end

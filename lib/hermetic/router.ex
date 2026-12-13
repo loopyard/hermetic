@@ -91,6 +91,14 @@ defmodule Hermetic.Router do
           description: "#{inspect(env.module)}: no route for #{Enum.join(missing, ", ")}"
         )
 
+    twice = routes |> Enum.frequencies_by(&elem(&1, 1)) |> Enum.find(fn {_, n} -> n > 1 end)
+
+    if twice,
+      do:
+        raise(CompileError,
+          description: "#{inspect(env.module)}: #{elem(twice, 0)} is routed twice"
+        )
+
     table =
       Map.new(routes, fn {_kind, name, {mod, fun, opts}} ->
         {name, {mod, fun, Keyword.get(opts, :peer, false)}}

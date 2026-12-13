@@ -34,6 +34,20 @@ defmodule Hermetic.Contract do
   Process ids, references, ports and functions are never a type, so they
   never get through.
 
+  ## The hello
+
+  Each side says something when it connects (`hello:` in
+  `Hermetic.connect/1` and `Hermetic.listen/1`): who it is, where it runs.
+  A contract can describe it, and should:
+
+      hello [machine: {:string, max: 64}, region: {:optional, {:string, max: 32}}],
+        from: :client
+
+  A described hello is a map with only those keys (an optional one may be
+  left out), checked before `authenticate:` sees it. Undescribed, a hello
+  may be any plain data. Secrets do not belong in a hello: see `secret:`
+  in `Hermetic.listen/1`.
+
   ## Versions and fingerprints
 
   A contract module is one version. A new field is a new version, in a new
@@ -49,8 +63,9 @@ defmodule Hermetic.Contract do
 
   defmacro __using__(opts) do
     quote do
-      import Hermetic.Contract, only: [call: 2, call: 3, cast: 2, cast: 3]
+      import Hermetic.Contract, only: [call: 2, call: 3, cast: 2, cast: 3, hello: 2]
       Module.register_attribute(__MODULE__, :hermetic_messages, accumulate: true)
+      Module.register_attribute(__MODULE__, :hermetic_hellos, accumulate: true)
       @hermetic_name Keyword.fetch!(unquote(opts), :name)
       @hermetic_version Keyword.fetch!(unquote(opts), :version)
       @before_compile Hermetic.Contract
@@ -68,6 +83,13 @@ defmodule Hermetic.Contract do
   defmacro cast(name, fields, opts \\ []) do
     quote do
       @hermetic_messages {:cast, unquote(name), unquote(fields), unquote(opts)}
+    end
+  end
+
+  @doc "What one side says when it connects: `from: :client` or `from: :server`."
+  defmacro hello(fields, opts) do
+    quote do
+      @hermetic_hellos {unquote(Keyword.fetch!(opts, :from)), unquote(fields)}
     end
   end
 
@@ -96,7 +118,8 @@ defmodule Hermetic.Contract do
         )
 
     by_name = Map.new(messages, &{&1.name, &1})
-    fingerprint = fingerprint(name, version, messages)
+    hellos = hellos!(env.module, Module.get_attribute(env.module, :hermetic_hellos))
+    fingerprint = fingerprint(name, version, messages, hellos)
 
     quote do
       @doc false
@@ -104,6 +127,22 @@ defmodule Hermetic.Contract do
       def __hermetic__(:version), do: unquote(version)
       def __hermetic__(:messages), do: unquote(Macro.escape(by_name))
       def __hermetic__(:fingerprint), do: unquote(fingerprint)
+      def __hermetic__(:hello), do: unquote(Macro.escape(hellos))
+    end
+  end
+
+  defp hellos!(module, declared) do
+    for {from, _} <- declared, from not in @roles do
+      raise CompileError,
+        description: "#{inspect(module)}: hello needs from: :client or from: :server"
+    end
+
+    for role <- @roles, into: %{} do
+      case for({^role, fields} <- declared, do: fields) do
+        [] -> {role, nil}
+        [fields] -> {role, fields!(module, :hello, fields)}
+        _ -> raise CompileError, description: "#{inspect(module)}: two hellos from #{role}"
+      end
     end
   end
 
@@ -113,10 +152,10 @@ defmodule Hermetic.Contract do
   type, size or reply have different fingerprints, and are refused at
   connect instead of failing strangely later.
   """
-  def fingerprint(name, version, messages) do
-    term = {name, version, Enum.sort_by(messages, & &1.name)}
+  def fingerprint(name, version, messages, hellos \\ %{client: nil, server: nil}) do
+    term = {name, version, Enum.sort_by(messages, & &1.name), hellos.client, hellos.server}
 
-    :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
+    :crypto.hash(:sha256, Hermetic.Canonical.encode(term))
     |> binary_part(0, 12)
     |> Base.url_encode64(padding: false)
   end

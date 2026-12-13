@@ -119,6 +119,8 @@ defmodule Hermetic.CodecTest do
       case Codec.decode(before <> <<byte>> <> rest) do
         {:ok, term} -> assert Codec.message(V1, :call, :client, elem_or(term)) |> is_tuple()
         {:error, :not_a_term} -> :ok
+        # A corrupted second byte can say "compressed": refused unread.
+        {:error, :compressed} -> :ok
       end
 
       assert :erlang.system_info(:atom_count) == atoms
