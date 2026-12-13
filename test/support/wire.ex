@@ -10,14 +10,12 @@ defmodule Hermetic.Test.Wire do
     s
   end
 
-  @doc "What a client offers for `contracts`: `[{version, fingerprint}]`."
-  def offer(contracts),
-    do:
-      for(c <- List.wrap(contracts), do: {c.__hermetic__(:version), c.__hermetic__(:fingerprint)})
+  @doc "A contract's fingerprint, as a client sends it."
+  def print(contract), do: contract.__hermetic__(:fingerprint)
 
   @doc "The client's first frame."
-  def hello(name, offer, nonce \\ :crypto.strong_rand_bytes(32)),
-    do: {:hello, 1, name, offer, nonce}
+  def hello(name, print, nonce \\ :crypto.strong_rand_bytes(32)),
+    do: {:hello, 2, name, print, nonce}
 
   def send_term(s, term), do: :gen_tcp.send(s, :erlang.term_to_binary(term))
 
@@ -27,28 +25,33 @@ defmodule Hermetic.Test.Wire do
 
   @doc """
   A client by hand, holding no secret: says hello, and when welcomed
-  sends `hello` with its proof (nil unless `proof:` says otherwise).
-  Gives the socket and what the server said last: `:ready`, or
+  sends `hello` (and `shape:`, nil by default) with its proof (nil unless
+  `proof:` says otherwise). Gives the socket and what the server said
+  last: `{:ready, shape}` (its shape decoded, its proof dropped), or
   `{:refused, reason}` at either step.
 
-  Options: `contract:` (whose name and version to offer), `name:`,
-  `offer:`, `first:` (a whole first frame instead), `hello:`, `proof:`.
+  Options: `contract:` (whose name and fingerprint to send), `name:`,
+  `print:`, `first:` (a whole first frame instead), `hello:`, `shape:`,
+  `proof:`.
   """
   def handshake(port, opts) do
     contract = Keyword.get(opts, :contract)
     name = Keyword.get_lazy(opts, :name, fn -> contract.__hermetic__(:name) end)
-    offer = Keyword.get_lazy(opts, :offer, fn -> offer(contract) end)
-    first = Keyword.get(opts, :first, hello(name, offer))
+    print = Keyword.get_lazy(opts, :print, fn -> print(contract) end)
+    first = Keyword.get(opts, :first, hello(name, print))
 
     s = open(port)
     :ok = send_term(s, first)
 
     case recv_term(s) do
-      {:ok, {:welcome, _version, _hello, _nonce, _mac}} ->
-        bytes = :erlang.term_to_binary(Keyword.get(opts, :hello, %{}))
+      {:ok, {:welcome, _print, _hello, _nonce, _mac}} ->
+        bytes =
+          :erlang.term_to_binary({Keyword.get(opts, :hello, %{}), Keyword.get(opts, :shape)})
+
         :ok = send_term(s, {:proof, Keyword.get(opts, :proof), bytes})
 
         case recv_term(s) do
+          {:ok, {:ready, shape, _mac}} -> {s, {:ready, :erlang.binary_to_term(shape)}}
           {:ok, answer} -> {s, answer}
           error -> {s, error}
         end
@@ -58,15 +61,21 @@ defmodule Hermetic.Test.Wire do
     end
   end
 
-  @doc "As a server by hand: read the client's hello, welcome it, read its proof."
-  def welcome(s, version \\ 1, hello \\ %{}) do
-    {:ok, {:hello, 1, _name, _offer, _nonce}} = recv_term(s, :infinity)
+  @doc """
+  As a server by hand: read the client's hello, welcome it with the same
+  fingerprint, read its proof. The test sends `ready/1` after.
+  """
+  def welcome(s, hello \\ %{}) do
+    {:ok, {:hello, 2, _name, print, _nonce}} = recv_term(s, :infinity)
 
     welcome =
-      {:welcome, version, :erlang.term_to_binary(hello), :crypto.strong_rand_bytes(32), nil}
+      {:welcome, print, :erlang.term_to_binary(hello), :crypto.strong_rand_bytes(32), nil}
 
     :ok = send_term(s, welcome)
-    {:ok, {:proof, _mac, _hello}} = recv_term(s, :infinity)
+    {:ok, {:proof, _mac, _bytes}} = recv_term(s, :infinity)
     :ok
   end
+
+  @doc "A server's `:ready`, unproven: with `shape` when fingerprints differ."
+  def ready(shape \\ nil), do: {:ready, :erlang.term_to_binary(shape), nil}
 end

@@ -19,7 +19,7 @@ defmodule HermeticTest do
     end
 
     opts =
-      Keyword.merge([contracts: [V1], router: ServerRouter, port: 0] ++ @fast, opts)
+      Keyword.merge([contract: V1, router: ServerRouter, port: 0] ++ @fast, opts)
       |> Keyword.put(:authenticate, authenticate)
 
     id = make_ref()
@@ -31,7 +31,7 @@ defmodule HermeticTest do
     opts =
       Keyword.merge(
         [
-          contracts: [V1],
+          contract: V1,
           router: ClientRouter,
           host: "127.0.0.1",
           port: port,
@@ -165,7 +165,7 @@ defmodule HermeticTest do
   describe "the seal" do
     test "a call the contract does not allow is refused, and the connection stays" do
       {_, port, _} = listen()
-      {s, :ready} = raw(port)
+      {s, {:ready, nil}} = raw(port)
 
       ExUnit.CaptureLog.capture_log(fn ->
         assert {:fail, 0, :refused} = ask(s, {:call, 0, {:launch, :missiles}})
@@ -181,7 +181,7 @@ defmodule HermeticTest do
 
     test "a function, a process id or a reference never gets through as a field" do
       {_, port, _} = listen()
-      {s, :ready} = raw(port)
+      {s, {:ready, nil}} = raw(port)
 
       ExUnit.CaptureLog.capture_log(fn ->
         for evil <- [fn -> :ok end, self(), make_ref(), %{__struct__: URI}] do
@@ -224,12 +224,10 @@ defmodule HermeticTest do
       assert {:error, :closed} = answer(s)
     end
 
-    test "a hello for another contract, or no common version, is refused" do
+    test "a hello that isn't one is refused" do
       {_, port, _} = listen()
-      assert {_, {:refused, :wrong_contract}} = raw(port, name: :other, offer: [1])
-      assert {_, {:refused, :no_common_version}} = raw(port, offer: [{7, "x"}])
-      # An offer that isn't [{version, fingerprint}] isn't a hello at all.
-      assert {_, {:refused, :not_a_hello}} = raw(port, offer: [1])
+      assert {_, {:refused, :not_a_hello}} = raw(port, print: 123)
+      assert {_, {:refused, :handshake}} = raw(port, first: {:hello, 1, "demo", [], <<0::256>>})
     end
 
     test "authenticate decides who may connect" do
@@ -243,27 +241,83 @@ defmodule HermeticTest do
       assert {_, {:refused, :not_allowed}} =
                raw(port, hello: %{token: "wrong"})
 
-      assert {_, :ready} =
+      assert {_, {:ready, nil}} =
                raw(port, hello: %{token: "secret"})
     end
   end
 
-  describe "versions" do
-    test "two different contracts under one version number refuse each other at connect" do
+  describe "shapes" do
+    test "the same shape: the fingerprints match, and nothing more is said" do
       {_, port, _} = listen()
+      assert {_, {:ready, nil}} = raw(port)
+      peer = connect(port)
+      assert %{shared: :all, contract: V1} = Hermetic.info(peer)
+    end
 
-      assert {_, {:refused, :contract_mismatch}} =
-               raw(port, offer: [{1, "not the same"}])
+    test "a grown contract: each side speaks what both describe alike" do
+      {listener, port, _} = listen()
+      grown = connect(port, contract: V2, router: nil)
+      assert eventually(fn -> Hermetic.info(grown).status == :up end)
 
+      shared = Hermetic.info(grown).shared
+      assert :whoami in shared and :note in shared and :revoke in shared
+      refute :grant in shared
+
+      # What the other side doesn't share is never sent.
+      assert {:error, :not_shared} = Hermetic.call(grown, {:grant, "a", "sjc"})
+      assert {:ok, {:you, _}} = Hermetic.call(grown, :whoami)
+
+      [{_, server}] = Hermetic.peers(listener)
+      assert Hermetic.info(server).shared == shared
+      assert :ok = Hermetic.cast(server, {:revoke, "a"})
+    end
+
+    test "a message sent anyway that isn't shared is refused" do
+      {_, port, _} = listen()
+      assert {s, {:ready, shape}} = raw(port, contract: V2, shape: V2.__hermetic__(:shape))
+      assert shape == V1.__hermetic__(:shape)
+      assert {:fail, 0, :refused} = ask(s, {:call, 0, {:grant, "a"}})
+      assert {:reply, 1, {:you, _}} = ask(s, {:call, 1, :whoami})
+    end
+
+    test "another name, other pins, or nothing in common is refused" do
+      {_, port, _} = listen()
+      shape = V1.__hermetic__(:shape)
+      assert {_, {:refused, :wrong_contract}} = raw(port, name: "other")
+
+      for theirs <- [
+            Map.put(shape, "pins", [{{"amount"}, {"cents"}}]),
+            Map.put(shape, "messages", %{}),
+            nil
+          ] do
+        assert {_, {:refused, :contract_mismatch}} = raw(port, print: "different", shape: theirs)
+      end
+    end
+
+    test "a contract is its name, pins and shape, and the fingerprint is the shape's" do
       assert V1.__hermetic__(:fingerprint) != V2.__hermetic__(:fingerprint)
-      # The fingerprint is the same every time it is computed.
+
       assert V1.__hermetic__(:fingerprint) ==
-               Hermetic.Contract.fingerprint(
-                 :demo,
-                 1,
-                 Map.values(V1.__hermetic__(:messages)),
-                 V1.__hermetic__(:hello)
-               )
+               Hermetic.Contract.fingerprint(V1.__hermetic__(:shape))
+
+      [{named, _}] =
+        Code.compile_string("""
+        defmodule HermeticTest.Named do
+          use Hermetic.Contract, pins: [amount: :cents]
+          cast :note, [text: :string], from: :client
+        end
+        """)
+
+      assert named.__hermetic__(:name) == "HermeticTest.Named"
+      assert named.__hermetic__(:pins) == [amount: :cents]
+
+      assert_raise CompileError, ~r/has no version/, fn ->
+        Code.compile_string("""
+        defmodule HermeticTest.Versioned do
+          use Hermetic.Contract, version: 2
+        end
+        """)
+      end
     end
 
     test "a name with only an IPv6 address, and a listener bound to one address" do
@@ -271,19 +325,6 @@ defmodule HermeticTest do
       peer = connect(port, host: "::1")
       assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
       assert {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} = Hermetic.Transport.resolve("::1")
-    end
-
-    test "peers use the highest version both speak" do
-      {_, port, _} = listen(contracts: [V1, V2])
-
-      old = connect(port, contracts: [V1])
-      assert Hermetic.info(old).version == 1
-      assert {:ok, {:granted, 1}} = Hermetic.call(old, {:grant, "a"})
-
-      new = connect(port, contracts: [V1, V2])
-      assert Hermetic.info(new).version == 2
-      assert {:ok, {:granted, 10}} = Hermetic.call(new, {:grant, "a", "sjc"})
-      assert {:error, {:invalid, :wrong_number_of_fields}} = Hermetic.call(new, {:grant, "a"})
     end
   end
 
@@ -303,7 +344,7 @@ defmodule HermeticTest do
 
       {_, port, _} = listen()
       peer = connect(port)
-      assert_receive {:event, [:hermetic, :connection, :up], _, %{role: :client, version: 1}}
+      assert_receive {:event, [:hermetic, :connection, :up], _, %{role: :client, shared: :all}}
 
       {:ok, _} = Hermetic.call(peer, {:grant, "a"})
 
@@ -344,7 +385,7 @@ defmodule HermeticTest do
       spawn_link(fn ->
         {:ok, s} = :gen_tcp.accept(l)
         :ok = Hermetic.Test.Wire.welcome(s)
-        :ok = :gen_tcp.send(s, :erlang.term_to_binary(:ready))
+        :ok = Hermetic.Test.Wire.send_term(s, Hermetic.Test.Wire.ready())
         # Then say nothing, ever, and keep the socket open.
         Process.sleep(:infinity)
       end)
@@ -352,7 +393,7 @@ defmodule HermeticTest do
       # Watched from before it connects, so a busy machine can't hide the
       # short time it is up between two looks.
       opts =
-        [contracts: [V1], router: ClientRouter, host: "127.0.0.1", port: port] ++
+        [contract: V1, router: ClientRouter, host: "127.0.0.1", port: port] ++
           Keyword.merge(@fast, heartbeat: 50, dead_after: 300)
 
       peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
@@ -462,7 +503,7 @@ defmodule HermeticTest do
       assert_raise CompileError, ~r/is not a type/, fn ->
         Code.compile_string("""
         defmodule HermeticTest.BadType do
-          use Hermetic.Contract, name: :bad, version: 1
+          use Hermetic.Contract, name: :bad
           cast :run, [code: :function], from: :client
         end
         """)
@@ -471,7 +512,7 @@ defmodule HermeticTest do
       assert_raise CompileError, ~r/needs reply/, fn ->
         Code.compile_string("""
         defmodule HermeticTest.NoReply do
-          use Hermetic.Contract, name: :bad, version: 1
+          use Hermetic.Contract, name: :bad
           call :ask, [], from: :client
         end
         """)

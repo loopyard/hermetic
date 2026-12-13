@@ -18,7 +18,7 @@ defmodule Hermetic.MemoryTest do
   defp listen(opts) do
     defaults = [
       transport: :memory,
-      contracts: [Greeting],
+      contract: Greeting,
       router: GreetingRouter,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -28,7 +28,7 @@ defmodule Hermetic.MemoryTest do
   end
 
   defp dial(opts) do
-    defaults = [transport: :memory, contracts: [Greeting], hello: %{id: "runner"}]
+    defaults = [transport: :memory, contract: Greeting, hello: %{id: "runner"}]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 

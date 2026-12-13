@@ -4,7 +4,8 @@ defmodule Hermetic.Telemetry do
 
     * `[:hermetic, :connection, :up | :down | :replaced]`: a peer
       connected or disconnected. Measurements: `%{}`. Metadata: `:name`
-      (the contract's), `:role`, `:id`, `:version`, `:reason` (for down).
+      (the contract's), `:role`, `:id`, `:shared` (`:all`, or the names of the
+      messages both sides share), `:reason` (for down).
     * `[:hermetic, :call, :stop]`: a call this side made was answered,
       failed, timed out or was cut off. Measurements: `:duration` (native
       time units). Metadata: `:name`, `:role`, `:message`, `:result`
@@ -56,7 +57,11 @@ defmodule Hermetic.Telemetry do
         name: state.name,
         role: state.role,
         id: state.id,
-        version: state.contract && state.contract.__hermetic__(:version)
+        shared:
+          case state.shared do
+            %MapSet{} = shared -> shared |> MapSet.to_list() |> Enum.sort()
+            other -> other
+          end
       },
       extra
     )

@@ -23,7 +23,7 @@ defmodule Hermetic.LocalTest do
 
   defp listen(opts) do
     defaults = [
-      contracts: [Greeting],
+      contract: Greeting,
       router: GreetingRouter,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -33,7 +33,7 @@ defmodule Hermetic.LocalTest do
   end
 
   defp dial(opts) do
-    defaults = [contracts: [Greeting], hello: %{id: "runner"}]
+    defaults = [contract: Greeting, hello: %{id: "runner"}]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -96,7 +96,7 @@ defmodule Hermetic.LocalTest do
 
   describe "plain TCP" do
     defp client(opts) do
-      Hermetic.Peer.init(Keyword.merge([contracts: [Greeting], hello: %{id: "x"}, port: 1], opts))
+      Hermetic.Peer.init(Keyword.merge([contract: Greeting, hello: %{id: "x"}, port: 1], opts))
     end
 
     test "is refused to anywhere but loopback, LAN included" do

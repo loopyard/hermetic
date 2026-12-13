@@ -10,8 +10,8 @@ defmodule Hermetic.Router do
 
   The function gets the message's fields as arguments, in contract order
   (`Grants.issue(host, key)`). With `peer: true` it also gets the peer
-  last (`Grants.issue(host, key, peer)`), a map with its `:id`, `:hello`
-  and `:pid`. A call's function returns one of the call's replies; a cast's
+  last (`Grants.issue(host, key, peer)`), a map with its `:id`, `:hello`,
+  `:assigns` and `:pid`. A call's function returns one of the call's replies; a cast's
   return is ignored.
 
   Checked when it compiles: every message the other side may send has a

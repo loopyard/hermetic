@@ -10,7 +10,7 @@ under it for one thing, and is tested on its own (see
 | router | which function answers which message | `Hermetic.Router` |
 | contract | what may cross: every message, field and reply, with sizes, and a fingerprint of all of it | `Hermetic.Contract` |
 | codec | bytes to terms and back, refusing anything the contract doesn't describe; never makes an atom | `Hermetic.Codec` |
-| handshake | which contract version, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Peer` |
+| handshake | whether the two contracts match and what they share, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Peer` |
 | link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` |
 
 The layers above the link are the same whatever the link is. A peer in
@@ -51,7 +51,7 @@ the folder's protection is gone. Use a `secret:`. Prefer `:local` where
 both sides can share a folder.
 
 **Across a network, LAN included: `transport: :ssl`.** You trust nothing
-between the two machines. TLS 1.3 encrypts, the certificate says who the
+between the two machines. TLS 1.3 (only: Hermetic refuses older) encrypts, the certificate says who the
 server is, and the handshake's proof is bound to the TLS session, so a
 relay in the middle can't pass it on.
 

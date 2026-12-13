@@ -2,10 +2,16 @@ defmodule Hermetic.Application do
   @moduledoc false
   use Application
 
-  # Where `transport: :memory` listeners are found by their address.
+  # Hermetic.Memory: where `transport: :memory` listeners are found by
+  # their address. Hermetic.Local: which socket files `transport: :local`
+  # listeners in this BEAM hold, by path, with the file's inode.
   @impl true
   def start(_type, _args) do
-    Supervisor.start_link([{Registry, keys: :unique, name: Hermetic.Memory}],
+    Supervisor.start_link(
+      [
+        {Registry, keys: :unique, name: Hermetic.Memory},
+        {Registry, keys: :duplicate, name: Hermetic.Local}
+      ],
       strategy: :one_for_one,
       name: Hermetic.Supervisor
     )

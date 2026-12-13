@@ -24,7 +24,7 @@ defmodule Hermetic.HardeningTest do
     test = self()
 
     defaults = [
-      contracts: [Greeting],
+      contract: Greeting,
       router: GreetingRouter,
       port: 0,
       hello: %{site: "here"},
@@ -36,7 +36,7 @@ defmodule Hermetic.HardeningTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contracts: [Greeting], host: "127.0.0.1", port: port, hello: %{id: "node-1"}]
+    defaults = [contract: Greeting, host: "127.0.0.1", port: port, hello: %{id: "node-1"}]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -50,7 +50,7 @@ defmodule Hermetic.HardeningTest do
     test "a compressed hello is refused and the connection closed, uninflated" do
       {_listener, port} = listen([])
       {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-      hello = {:hello, 1, :greeting, [{1, :binary.copy(<<0>>, 10_000_000)}], <<0::256>>}
+      hello = {:hello, 2, "greeting", :binary.copy(<<0>>, 10_000_000), <<0::256>>}
       :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello, compressed: 9))
       assert {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
       assert {:refused, :compressed} = :erlang.binary_to_term(frame)
@@ -84,7 +84,7 @@ defmodule Hermetic.HardeningTest do
       too_long = %{id: "far too long for sixteen bytes"}
 
       assert_raise ArgumentError, ~r/doesn't fit/, fn ->
-        Hermetic.Peer.init(contracts: [Greeting], host: "127.0.0.1", port: 1, hello: too_long)
+        Hermetic.Peer.init(contract: Greeting, host: "127.0.0.1", port: 1, hello: too_long)
       end
 
       {_listener, port} = listen(authenticate: fn _ -> flunk("authenticate saw a bad hello") end)
@@ -99,8 +99,10 @@ defmodule Hermetic.HardeningTest do
       messages = Map.values(Greeting.__hermetic__(:messages))
       hellos = Greeting.__hermetic__(:hello)
 
-      refute Hermetic.Contract.fingerprint(:greeting, 1, messages, hellos) ==
-               Hermetic.Contract.fingerprint(:greeting, 1, messages, %{hellos | server: nil})
+      shape = &Hermetic.Contract.shape("greeting", [], messages, &1)
+
+      refute Hermetic.Contract.fingerprint(shape.(hellos)) ==
+               Hermetic.Contract.fingerprint(shape.(%{hellos | server: nil}))
     end
   end
 
@@ -137,15 +139,18 @@ defmodule Hermetic.HardeningTest do
       handshake = fn proof_for ->
         s = Wire.open(port)
         nonce = :crypto.strong_rand_bytes(32)
-        offer = [{1, fingerprint}]
-        hello = :erlang.term_to_binary(%{id: "node-1"})
-        :ok = Wire.send_term(s, {:hello, 1, :greeting, offer, nonce})
+        hello = :erlang.term_to_binary({%{id: "node-1"}, nil})
+        :ok = Wire.send_term(s, {:hello, 2, "greeting", fingerprint, nonce})
 
         {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
         refute :binary.match(frame, @secret) != :nomatch
-        {:welcome, 1, theirs, server_nonce, server_mac} = :erlang.binary_to_term(frame)
+        {:welcome, ^fingerprint, theirs, server_nonce, server_mac} = :erlang.binary_to_term(frame)
 
-        transcript = Hermetic.Canonical.encode({:greeting, offer, 1, nonce, server_nonce, <<>>})
+        transcript =
+          Hermetic.Canonical.encode(
+            {"greeting", fingerprint, fingerprint, nonce, server_nonce, <<>>}
+          )
+
         framed = [<<byte_size(transcript)::32>>, transcript]
 
         assert server_mac ==
@@ -158,7 +163,7 @@ defmodule Hermetic.HardeningTest do
       end
 
       honest = &:crypto.mac(:hmac, :sha256, @secret, ["hermetic client", 0, &1])
-      assert {:ready, recorded} = handshake.(honest)
+      assert {{:ready, _shape, _proof}, recorded} = handshake.(honest)
       assert {{:refused, :not_allowed}, _} = handshake.(fn _ -> recorded end)
     end
   end
@@ -176,7 +181,7 @@ defmodule Hermetic.HardeningTest do
 
     test "a contract's fingerprint does not move" do
       # Pinned: a change here means peers built before and after it refuse each other.
-      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "M43hYd-6zuFPenlB"
+      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "mNq45kA0IcVLWY-Y"
     end
   end
 
@@ -204,14 +209,14 @@ defmodule Hermetic.HardeningTest do
     end
 
     test "broadcast reaches every connected peer" do
-      {listener, port} = listen(contracts: [V1], router: ServerRouter, hello: %{})
+      {listener, port} = listen(contract: V1, router: ServerRouter, hello: %{})
       test = self()
 
       for id <- ["a", "b"] do
         defmodule_router = Hermetic.Test.ClientRouter
 
         dial(port,
-          contracts: [V1],
+          contract: V1,
           router: defmodule_router,
           hello: %{id: id},
           assigns: %{test: test}

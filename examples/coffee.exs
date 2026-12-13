@@ -12,7 +12,7 @@ Mix.install([{:hermetic, path: Path.expand("..", __DIR__)}])
 defmodule Coffee.Protocol do
   # Both sides hold this, unchanged. In real life it lives in a package
   # both depend on, so there is only ever one copy.
-  use Hermetic.Contract, name: :coffee, version: 1
+  use Hermetic.Contract
 
   # Which shop is calling. Checked before headquarters looks at it.
   hello [shop: {:string, max: 32}], from: :client
@@ -72,7 +72,7 @@ secret = :crypto.strong_rand_bytes(32)
 open = fn ->
   {:ok, headquarters} =
     Hermetic.listen(
-      contracts: [Coffee.Protocol],
+      contract: Coffee.Protocol,
       router: Coffee.Headquarters,
       port: 4100,
       ip: "127.0.0.1",
@@ -88,7 +88,7 @@ headquarters = open.()
 
 {:ok, hq} =
   Hermetic.connect(
-    contracts: [Coffee.Protocol],
+    contract: Coffee.Protocol,
     router: Coffee.Shop,
     host: "127.0.0.1",
     port: 4100,

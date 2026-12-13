@@ -7,7 +7,7 @@ A chain of coffee shops. Each shop has a small computer in the back office, on t
 ```elixir
 # One contract, shared by both sides. This is the seal.
 defmodule Coffee.Protocol do
-  use Hermetic.Contract, name: :coffee, version: 1
+  use Hermetic.Contract
 
   hello [shop: {:string, max: 32}], from: :client
 
@@ -28,7 +28,8 @@ defmodule Coffee.Headquarters do
 end
 
 {:ok, headquarters} =
-  Hermetic.listen(contracts: [Coffee.Protocol], router: Coffee.Headquarters, port: 4100,
+  Hermetic.listen(contract: Coffee.Protocol, router: Coffee.Headquarters, port: 4100,
+    transport: :ssl, socket: [certfile: "hq.pem", keyfile: "hq.key"],
     secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
 
 Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
@@ -37,8 +38,9 @@ Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
 ```elixir
 # A shop dials, and gets Erlang back: call, cast, monitor.
 {:ok, hq} =
-  Hermetic.connect(contracts: [Coffee.Protocol], router: Coffee.Shop,
-    host: "hq.example", port: 4100, secret: secret, hello: %{shop: "Main Street"})
+  Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
+    host: "hq.example", port: 4100, transport: :ssl, socket: [cacertfile: "ca.pem"],
+    secret: secret, hello: %{shop: "Main Street"})
 
 case Hermetic.call(hq, {:charge, card, 450}) do
   {:ok, {:approved, balance}} -> receipt(balance)
@@ -69,7 +71,7 @@ And we wanted it impossible for one side to make the other do anything that wasn
 
 **HTTP with JSON, or with Erlang terms.** What we started with. It works for one question. Then you want the other side to tell you something, and need an endpoint over there, its address, retries, and a second secret check. Every new message is a new endpoint and another place to get trust wrong. JSON also throws away Elixir's types.
 
-**gRPC and Protocol Buffers.** Good contracts, good versioning rules, and we borrowed the discipline: fields never move or change meaning within a version. But it's a code generator, an HTTP/2 stack and a foreign type system, for two Elixir applications that already share a language.
+**gRPC and Protocol Buffers.** Good contracts, good versioning rules, and we borrowed the discipline: fields never move or change meaning. But it's a code generator, an HTTP/2 stack and a foreign type system, for two Elixir applications that already share a language.
 
 **MQTT (EMQX, VerneMQ) and NATS.** Real message brokers, made for flaky devices, with delivery levels that map neatly onto what we needed. They put a broker between the two sides, and the broker accepting a message isn't your application handling it, so you still need ids and acknowledgements at the ends. Right for thousands of devices; too much machinery for a link between two applications you write.
 
@@ -105,7 +107,7 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **A contract.** Messages, their fields and types in order, which side may send each, and the replies a call may get. Shared by both sides, and nothing but description: no code crosses the wire.
 
-**The seal.** Every frame is decoded with `[:safe]`, so no new atoms, then checked against the contract. A wrong type, an oversized field, an extra field, a process id, a reference or a function: refused before your code runs. A frame that isn't a term, or a message the contract doesn't describe, closes the connection. A peer can say things; it can't make you do things.
+**The seal.** Every frame is decoded with `[:safe]`, so no new atoms, then checked against the contract. A wrong type, an oversized field, an extra field, a process id, a reference or a function: refused before your code runs. A frame that isn't a term closes the connection. A message the contract doesn't describe is refused: a call is answered `{:error, :refused}`, a cast is dropped and logged, and the connection stays. A peer can say things; it can't make you do things.
 
 **A router.** Which function answers which message, checked when it compiles. A message the other side may send with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error, not a 3 a.m. page.
 
@@ -113,7 +115,7 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **A network that's allowed to fail.** Length-prefixed frames with a size cap, so there are never half messages or endless ones. Heartbeats both ways, so silence is noticed. Clients reconnect on their own with backoff and jitter. Calls waiting when a connection drops are told immediately. Handlers run in their own processes, with a limit, so one slow answer doesn't block the next. When two connections claim the same identity, the newest wins, so a hung old one can never speak alongside its replacement.
 
-**Versions.** A contract module is one version, and a version once used never changes. Peers say which versions they speak, and use the highest both share, so old and new nodes talk through a rollout. Each version travels with a fingerprint of everything it says, so two sides built from different copies of "version 3" refuse each other at connect instead of failing strangely later.
+**Contracts, not versions.** A contract is its name and its shape: every message, field, type and size. Two with the same shape are the same contract, wherever they were built. When peers' shapes differ they speak the messages both describe alike, and sending one the other side doesn't share fails at once, before anything is sent. So a contract grows while old nodes are still out there, with no version numbers to keep. [docs/evolving.md](docs/evolving.md) has how to change one safely.
 
 **Production.** IPv6 and names with only IPv6 addresses (Fly's private network), binding a listener to one address, and `:telemetry` events for connections, calls and refusals.
 
@@ -122,8 +124,8 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 The contract, the checks and `call`/`cast`/`monitor` are the same whatever carries them. What changes with distance is the transport, and what keeps it private:
 
 - **Two programs on one machine:** `transport: :local, path: "..."`, a Unix socket. Not encrypted; the operating system keeps it private, so the listener refuses a folder anyone but its owner can open, and the socket file is the owner's alone.
-- **Two machines, LAN included:** `transport: :ssl`. Always encrypted.
-- **Plain `:tcp`:** loopback only, which is where a TCP listener binds unless told otherwise. Off loopback it's refused unless you say `unencrypted: :network_encrypts`, a claim that the network encrypts already (WireGuard; Fly's private network). Nobody ends up sending plaintext across a network by accident.
+- **Two machines, LAN included:** `transport: :ssl`, TLS 1.3 only. Always encrypted.
+- **Plain `:tcp`:** loopback only, which is where a TCP listener binds unless `ip:` says otherwise (an address in `socket:` is refused, so the rule always sees it). Off loopback it's refused unless you say `unencrypted: :network_encrypts`, a claim that the network encrypts already (WireGuard; Fly's private network). Nobody ends up sending plaintext across a network by accident.
 - **One program:** call the function. If you want the contract's boundary anyway (a part that may move to its own machine, or tests without sockets), `transport: :memory, address: ...` runs the whole stack in one BEAM. That trusts the BEAM: nothing stops either side reaching around the contract.
 
 [docs/stack.md](docs/stack.md) has the layers, and which link to pick by what you trust.
@@ -151,18 +153,18 @@ Things that are true today and that you should know before relying on it.
 
 **A cast to a peer that is down is gone.** It answers `{:error, :disconnected}` and is not kept for later. Anything that must arrive needs a way to catch up: in our use, each relay asks for the state of everything it holds once a minute, so a missed revoke is caught within a minute. Acknowledged streams are planned.
 
-**Fields are positional.** A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run. The fingerprint stops the two sides disagreeing; it can't stop you swapping arguments on one side.
+**Fields are positional.** A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run. Matching shapes stops the two sides disagreeing; it can't stop you swapping arguments on one side.
 
-**Both sides need the same contract, byte for byte.** Hermetic tells you at connect when they differ (`:contract_mismatch`); it can't help you keep them the same. Put the contract in a package both applications depend on. We tried two copies first and it's a trap.
+**Contracts that differ speak only what they share.** Peers whose shapes differ connect and speak the messages both describe alike; a message only one side has fails with `{:error, :not_shared}`. Hermetic can't tell you a message you rely on stopped being shared until you send it, so test it ([docs/evolving.md](docs/evolving.md) has a lock-file test), and keep the contract in a package both applications depend on. We tried two copies first and it's a trap.
 
-**A peer is one process.** Every call and cast to it, and every frame from it, goes through one GenServer. Handlers run elsewhere, but a busy link is bounded by that process. A listener accepts up to `max_peers` connections, including ones still in the five-second handshake, so a flood of idle connections can fill it.
+**A peer is one process.** Every call and cast to it, and every frame from it, goes through one GenServer. Handlers run elsewhere, but a busy link is bounded by that process. A listener accepts up to `max_peers` connections, including ones still in the handshake, which takes up to 5 s a step (about 10 s over TCP, 15 s over TLS), so a flood of idle connections can fill it.
 
-**A refused message is logged.** A peer that keeps sending messages the contract doesn't allow fills your logs as well as being refused.
+**A refused message is logged.** A call or cast the contract doesn't allow is logged as a warning, so a peer that keeps sending them fills your logs as well as being refused. A refused hello goes only to `:telemetry`.
 
 **One secret at a time.** Rotating it means every client and the server change together. In our use, a relay keeps working on what it was told while it can't connect, which covers the gap; that is our design, not Hermetic's.
 
 ## Status
 
-Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, versions with fingerprints that hold across OTP releases, limits on calls and queued casts, telemetry. Next: per-node certificates and tooling for them, acknowledged streams for messages that must not be lost, a WebSocket transport, a contract lock file that fails the build when a published version changes, and the fault proxy from the tests as something you can use in yours.
+Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, contracts matched by shape, with fingerprints that hold across OTP releases, limits on calls and queued casts, telemetry. Next: per-node certificates and tooling for them, acknowledged streams for messages that must not be lost, a WebSocket transport, a lock file that fails the build when a published contract stops sharing a message, and the fault proxy from the tests as something you can use in yours.
 
 Not yet published to Hex.

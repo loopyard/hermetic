@@ -20,7 +20,7 @@ defmodule Hermetic.Listener do
       type: :supervisor
     }
 
-  @doc "The port it listens on."
+  @doc "Where it listens: its port; for `:local` its path, for `:memory` its address."
   def port(listener), do: GenServer.call(listener, :port)
 
   @doc "Connected peers: `[{id, pid}]`."
@@ -34,6 +34,7 @@ defmodule Hermetic.Listener do
     Process.flag(:trap_exit, true)
     kind = Keyword.get(opts, :transport, :tcp)
     Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
+    Peer.check!(Keyword.put(opts, :role, :server))
 
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
@@ -59,7 +60,7 @@ defmodule Hermetic.Listener do
 
         case DynamicSupervisor.start_child(sup, %{
                id: Peer,
-               start: {Peer, :start_server, [peer_opts]},
+               start: {Peer, :start_server, [fn -> peer_opts end]},
                restart: :temporary
              }) do
           {:ok, pid} ->
@@ -121,6 +122,12 @@ defmodule Hermetic.Listener do
     {:noreply, %{state | ids: ids, pids: pids}}
   end
 
+  # The acceptor ends only when the listening socket has gone, whatever
+  # the reason; a listener that can no longer accept stops, so whatever
+  # supervises it can start it again.
+  def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state),
+    do: {:stop, {:shutdown, {:not_accepting, reason}}, state}
+
   def handle_info({:EXIT, _pid, reason}, state) when reason not in [:normal, :shutdown],
     do: {:stop, reason, state}
 
@@ -128,9 +135,7 @@ defmodule Hermetic.Listener do
 
   @impl true
   def terminate(_reason, state) do
-    path = if state.listen.kind == :local, do: Transport.port(state.listen)
-    Transport.close(state.listen)
-    with {:ok, path} <- path, do: File.rm(path)
+    Transport.unlisten(state.listen)
     :ok
   end
 end

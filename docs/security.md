@@ -14,15 +14,15 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Make your code run.** Every frame is decoded with `[:safe]` (no atoms that don't already exist) and checked against the contract before any handler sees it: the message must be one the contract describes, from the side that may send it, with every field the right type and within its size. Process ids, references, ports and functions are never a contract type, so they never get through.
 
-**Get past the handshake without the secret.** With `secret:`, the server proves it holds the secret first, then the client. Each proof is an HMAC-SHA256, with a label for each side, over the handshake: the contract's name, every version the client offered and the one chosen, both random nonces, the sender's hello, and over TLS keying material exported from the TLS session. The secret never crosses the wire. A proof recorded from one handshake fails in the next, because the nonces differ. A version can't be trimmed from the offer to force an older one, because the offer is in both proofs.
+**Get past the handshake without the secret.** With `secret:`, the server proves it holds the secret first, then the client. Each proof is an HMAC-SHA256, with a label for each side, over the handshake: the contract's name and both sides' fingerprints, both random nonces, the sender's hello, and over TLS keying material exported from the TLS session. The secret never crosses the wire. A proof recorded from one handshake fails in the next, because the nonces differ. A fingerprint can't be swapped to make the two sides share less than they do, because both are in both proofs; the shapes that say what is shared are each under their sender's proof too (the client's with its proof, the server's with `:ready`), and with a secret, each goes only to a side that has proven itself (without one, to anyone who connects).
 
-**Learn who a client is by pretending to be its server.** A client's first message holds only the contract's name, the versions it speaks and a nonce. Its hello goes only to a server that has proven it holds the secret.
+**Learn who a client is by pretending to be its server.** A client's first message holds only the handshake's revision, the contract's name, its fingerprint and a nonce. Its hello goes only to a server that has proven it holds the secret.
 
-**Make a peer do work before it has proven anything.** Each hello travels as the bytes of its term, and its proof is checked over those bytes before they are decoded. Until the handshake is done, frames are capped at `max_hello` (64 KB). A secret is at least 32 bytes, and should be random (`:crypto.strong_rand_bytes(32)`): anyone can connect and get a welcome whose proof they could test guesses against offline, so a guessable secret is a broken one.
+**Make a peer do work before it has proven anything.** The handshake's frames from a side that hasn't proven itself are read as bytes, not decoded: a frame that isn't exactly the shape expected is refused unread. Each hello travels as the bytes of its term, and its proof is checked over those bytes before they are decoded. Until the handshake is done, frames are capped at `max_hello` (64 KB). A secret is at least 32 bytes, and should be random (`:crypto.strong_rand_bytes(32)`): anyone can connect and get a welcome whose proof they could test guesses against offline, so a guessable secret is a broken one.
 
-**Exhaust memory or CPU before saying who they are.** Compressed terms are refused before decoding, because `binary_to_term` inflates them regardless of `[:safe]`: a 194 KB frame became 200 MB in testing. Lists are walked with a bound, and improper lists are refused rather than raising. An integer is 64 bits unless the contract gives it a range, so a bignum of hundreds of kilobytes is refused, not computed on. A hello is checked against the contract before your `authenticate:` sees it; a contract that describes no hello takes only `%{}`. A peer that crashes never shows the secret: it's redacted from its state in crash reports and `:sys.get_status`.
+**Exhaust memory or CPU before saying who they are.** Compressed terms are refused before decoding, because `binary_to_term` inflates them regardless of `[:safe]`: a 194 KB frame became 200 MB in testing. Lists are walked with a bound, and improper lists are refused rather than raising. An integer is 64 bits unless the contract gives it a range, in `:plain` data too, so a bignum of hundreds of kilobytes is refused, not computed on. A hello is checked against the contract before your `authenticate:` sees it; a contract that describes no hello takes only `%{}`. A peer that crashes never shows the secret: it's redacted from its state in crash reports and `:sys.get_status`, and a listener hands it to its peers sealed in a function, so its supervisor's child specs don't show it either.
 
-**Hang a slot forever.** The handshake has a five-second limit at each step, the TLS handshake included.
+**Hang a slot forever.** The handshake has a five-second limit at each step, the TLS handshake included. Your `authenticate:` has none: a slow one holds the slot as long as it takes.
 
 **Stop the listener accepting.** Accepting a connection never waits on it: over TLS the TLS handshake runs in that connection's own process, so a connection that says nothing, or a port scan that connects and leaves, holds up no one else. The kernel queues up to `backlog` (1,024) connections waiting to be accepted.
 
@@ -32,7 +32,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Call anything not in the contract,** or send a reply that isn't one of the call's replies.
 
-**Run unbounded work.** At most `max_calls` (100) of its calls are handled at once; past that it's told `:busy`. Casts are handled one at a time; if more than `max_casts` (1,000) are waiting, the connection is closed as `:overloaded`. That bounds memory, but not tightly: up to `max_casts` frames of up to `max_frame` each can wait, so with large casts and a slow handler, lower one or both.
+**Run unbounded work.** At most `max_calls` (100) of its calls are handled at once; past that it's told `:busy`. When its connection ends, its handlers are stopped, so reconnecting doesn't start another `max_calls`. Casts are handled one at a time; if more than `max_casts` (1,000) are waiting, the connection is closed as `:overloaded`. That bounds memory, but not tightly: up to `max_casts` frames of up to `max_frame` each can wait, so with large casts and a slow handler, lower one or both.
 
 **Put words in Hermetic's mouth.** A failed call is one of the reasons Hermetic gives (`:refused`, `:busy`, `:no_route`, `:raised`, `:bad_reply`); anything else the other side sends is `:failed`. It can't make a call look as if it timed out or never left.
 
@@ -40,17 +40,19 @@ What Hermetic protects against, what it doesn't, and why.
 
 ## What it doesn't do
 
-**Encrypt plain TCP.** Over `transport: :tcp`, everything after the handshake is readable and changeable by someone on the path, who could also take over the connection. So Hermetic won't dial or listen with plain TCP off loopback unless told `unencrypted: :network_encrypts`, which should only ever be said of a network that does (WireGuard, Fly's private network). Between machines, LAN included, use `transport: :ssl` with certificates you verify. Between programs on one machine, `transport: :local`: a Unix socket the listener only opens in a folder no one but its owner can reach, so the operating system keeps it private.
+**Encrypt plain TCP.** Over `transport: :tcp`, everything, the handshake included, is readable and changeable by someone on the path, who could also take over the connection. So Hermetic won't dial or listen with plain TCP off loopback unless told `unencrypted: :network_encrypts`, which should only ever be said of a network that does (WireGuard, Fly's private network). Where a listener binds is said with `ip:`, which this rule checks; an address in `socket:` is refused. Between machines, LAN included, use `transport: :ssl` with certificates you verify. It speaks TLS 1.3 only: under TLS 1.2, OTP's TLS has no extended master secret, so the session binding below could be shared by two sessions. Between programs on one machine, `transport: :local`: a Unix socket the listener only opens in a folder no one but its owner can reach, so the operating system keeps it private.
 
 **Stop a relay over plain TCP.** A server a client is tricked into dialing can pass the handshake through to the real one, untouched, and then speak on the connection it opened: the proofs say who was there when it opened, nothing after. Over TLS this fails, because each proof covers the TLS session it was made on, and a relay has two. This is the same "someone on the path" as above, and the same answer: a network that encrypts, or TLS.
 
-**Tell clients apart.** Everyone with the secret is the same principal; the id comes from the hello and is the client's own claim. A client with the secret can claim another's id and replace its connection. Per-node certificates will fix this.
+**Tell clients apart.** Everyone with the secret is the same principal; the id comes from the hello and is the client's own claim. A client with the secret can claim another's id and replace its connection, and the client replaced doesn't reconnect: it stays down until your application restarts it. Per-node certificates will fix this.
 
 **Rate-limit connections.** `max_peers` (1,000) bounds how many there are, including ones mid-handshake, so a flood of connections that never finish their hello can fill it for a few seconds at a time. Put a firewall or a private network in front of it.
 
+**Keep the server's hello to itself.** The server proves itself first, so anyone who names the contract gets its welcome: its fingerprint and its hello. A wrong name is told `:wrong_contract`, so names can be guessed. Put nothing in a server's hello you'd mind a stranger reading.
+
 **Rotate secrets gracefully.** One secret per side, so changing it means changing both together.
 
-**Quiet a noisy peer's logs.** Every refused message is logged once.
+**Quiet a noisy peer's logs.** Every refused call and cast is logged as a warning. A refused hello goes only to `:telemetry`.
 
 ## Where it runs for us
 
