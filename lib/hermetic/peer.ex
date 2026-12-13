@@ -151,6 +151,18 @@ defmodule Hermetic.Peer do
           )
     end
 
+    if role == :client do
+      kind = Keyword.get(opts, :transport, :tcp)
+
+      case kind do
+        :memory -> Keyword.fetch!(opts, :address)
+        :local -> Keyword.fetch!(opts, :path)
+        _ -> Keyword.fetch!(opts, :host) && Keyword.fetch!(opts, :port)
+      end
+
+      Hermetic.Transport.private!(kind, opts[:host], opts, :client)
+    end
+
     Process.flag(:trap_exit, true)
     schedule_heartbeat(state)
 
@@ -216,8 +228,8 @@ defmodule Hermetic.Peer do
   defp handshake(opts, name, contracts, mine) do
     kind = Keyword.get(opts, :transport, :tcp)
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
-    host = Keyword.fetch!(opts, :host)
-    port = Keyword.fetch!(opts, :port)
+    host = Keyword.get(opts, :host)
+    port = Keyword.get(opts, :port)
     secret = Keyword.get(opts, :secret)
     offer = offer(contracts)
     nonce = :crypto.strong_rand_bytes(32)
@@ -517,6 +529,7 @@ defmodule Hermetic.Peer do
     info = %{
       status: state.status,
       role: state.role,
+      link: Keyword.get(state.opts, :transport, :tcp),
       id: state.id,
       version: state.contract && state.contract.__hermetic__(:version),
       hello: state.their_hello,

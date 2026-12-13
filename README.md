@@ -117,9 +117,20 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **Production.** IPv6 and names with only IPv6 addresses (Fly's private network), binding a listener to one address, and `:telemetry` events for connections, calls and refusals.
 
+## Which link for which distance
+
+The contract, the checks and `call`/`cast`/`monitor` are the same whatever carries them. What changes with distance is the transport, and what keeps it private:
+
+- **Two programs on one machine:** `transport: :local, path: "..."`, a Unix socket. Not encrypted; the operating system keeps it private, so the listener refuses a folder anyone but its owner can open, and the socket file is the owner's alone.
+- **Two machines, LAN included:** `transport: :ssl`. Always encrypted.
+- **Plain `:tcp`:** loopback only, which is where a TCP listener binds unless told otherwise. Off loopback it's refused unless you say `unencrypted: :network_encrypts`, a claim that the network encrypts already (WireGuard; Fly's private network). Nobody ends up sending plaintext across a network by accident.
+- **One program:** call the function. If you want the contract's boundary anyway (a part that may move to its own machine, or tests without sockets), `transport: :memory, address: ...` runs the whole stack in one BEAM. That trusts the BEAM: nothing stops either side reaching around the contract.
+
+[docs/stack.md](docs/stack.md) has the layers, and which link to pick by what you trust.
+
 ## Encryption, and where it runs today
 
-Hermetic's first use is between Loopyard's relays and its main server, inside Fly.io's private network. Fly encrypts that network with WireGuard between machines, so for now Hermetic runs over plain TCP there, and the network does the encrypting. Hermetic itself has not been layered with encryption in that setup.
+Hermetic's first use is between Loopyard's relays and its main server, inside Fly.io's private network. Fly encrypts that network with WireGuard between machines, so for now Hermetic runs over plain TCP there (`unencrypted: :network_encrypts`), and the network does the encrypting. Hermetic itself has not been layered with encryption in that setup.
 
 That's fine on a private network you trust to be private. Anywhere else, the wire needs its own encryption and each side needs to know who the other really is. The transport already speaks TLS (`transport: :ssl`, with options passed straight to Erlang's `:ssl`). What's missing is everything around it:
 
@@ -134,7 +145,7 @@ Hermetic could ship small tooling for this (make an authority, issue a node cert
 
 Things that are true today and that you should know before relying on it.
 
-**Plain TCP is not encrypted.** The secret proves who answered when the connection opened. Someone who can read or rewrite traffic on the path can still read everything after, and take over a connection. Use plain TCP only inside a network that encrypts already (WireGuard, Fly's private network), and TLS everywhere else.
+**Plain TCP is not encrypted.** The secret proves who answered when the connection opened. Someone who can read or rewrite traffic on the path can still read everything after, and take over a connection. That's why Hermetic refuses plain TCP off loopback unless you claim the network encrypts it (`unencrypted: :network_encrypts`), and why that claim should only ever be true: WireGuard, Fly's private network. Everywhere else, TLS.
 
 **One secret is one identity.** Every client holding the secret is equally trusted, and names itself in its hello. Any of them can claim another's name and, since the newest connection wins, push it off. Per-node certificates will fix this; until then, treat everyone with the secret as the same principal.
 

@@ -1,6 +1,8 @@
 defmodule Hermetic.Transport do
   @moduledoc """
-  The socket under a peer: TCP, or TLS (`:ssl`). Frames are
+  The socket under a peer: a Unix domain socket (`:local`) between two
+  programs on one machine, TLS (`:ssl`) between machines, or plain TCP
+  (`:tcp`) on loopback or a network that already encrypts. Frames are
   length-prefixed (`packet: 4`) and capped (`max_frame:`, default 1 MB),
   so a peer can never send half a message or an endless one.
 
@@ -21,15 +23,48 @@ defmodule Hermetic.Transport do
   otherwise, so a name with only an IPv6 address (Fly's `*.internal`)
   works without saying so. A listener binds to `ip:`, an address or a
   name for one (on Fly, `"fly-local-6pn"` for the private network only),
-  or to every address when there is none.
+  or, for plain TCP, to loopback when there is none (TLS: every address).
+
+  ## Which one
+
+  In one BEAM, `:memory` (`Hermetic.Transport.Memory`): the whole stack
+  without a socket, trusting the BEAM both sides share. On one machine,
+  `:local`: a socket file at `path:`, in a folder only
+  its owner can open. The operating system is what keeps it private, so
+  nothing is encrypted, and a listener refuses a folder that anyone else
+  could reach. Off the machine, `:ssl`: always, LAN included. Plain
+  `:tcp` to or from anything but loopback is refused unless you say
+  `unencrypted: :network_encrypts`, which is a claim that the network
+  encrypts it already (WireGuard; Fly's private network).
   """
+
+  alias Hermetic.Transport.Memory
 
   @max_frame 1_048_576
   @max_hello 65_536
 
   defstruct [:kind, :socket]
 
-  @doc "Dial `host:port`. `kind` is `:tcp` or `:ssl`; `opts` are passed to it."
+  @doc """
+  Dial: `address:` in this BEAM for `:memory`, `path:` on this machine for
+  `:local`, else `host:port`. `opts` are passed to the socket.
+  """
+  def connect(:memory, _host, _port, opts, timeout) do
+    with {:ok, socket} <-
+           Memory.connect(Keyword.fetch!(opts, :address), [packet_size: max_frame(opts)], timeout),
+         do: {:ok, %__MODULE__{kind: :memory, socket: socket}}
+  end
+
+  def connect(:local, _host, _port, opts, timeout) do
+    path = Keyword.fetch!(opts, :path)
+    base = [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++ writes(opts)
+
+    case :gen_tcp.connect({:local, path}, 0, base ++ socket_opts(opts), timeout) do
+      {:ok, socket} -> {:ok, %__MODULE__{kind: :local, socket: socket}}
+      {:error, _} = error -> error
+    end
+  end
+
   def connect(kind, host, port, opts, timeout) do
     base = [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++ writes(opts)
 
@@ -75,7 +110,43 @@ defmodule Hermetic.Transport do
 
   defp tls_name(_kind, _host, _opts), do: []
 
-  @doc "Listen on `port` (0 for any)."
+  @doc """
+  Listen: for `:local` at `path:`, in a folder only this user can open
+  (a socket file left there by a listener that is gone is replaced; one
+  that something still answers on is not); else on `port` (0 for any).
+  """
+  def listen(:memory, _port, opts) do
+    with {:ok, listen} <- Memory.listen(Keyword.fetch!(opts, :address), opts),
+         do: {:ok, %__MODULE__{kind: :memory, socket: {listen, max_frame(opts)}}}
+  end
+
+  def listen(:local, _port, opts) do
+    path = Keyword.fetch!(opts, :path)
+
+    base =
+      [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++
+        [backlog: Keyword.get(opts, :backlog, 1_024)] ++ writes(opts)
+
+    dir = Path.dirname(path)
+
+    with :ok <- private(dir),
+         :ok <- clear(path),
+         {:ok, socket} <-
+           :gen_tcp.listen(0, [ifaddr: {:local, path}] ++ base ++ socket_opts(opts)) do
+      # The socket file is ours; the folder must be too.
+      with :ok <- File.chmod(path, 0o600),
+           {:ok, %{uid: mine}} <- File.stat(path),
+           {:ok, %{uid: ^mine}} <- File.stat(dir) do
+        {:ok, %__MODULE__{kind: :local, socket: socket}}
+      else
+        _ ->
+          :gen_tcp.close(socket)
+          File.rm(path)
+          {:error, {:not_private, dir, "it belongs to another user"}}
+      end
+    end
+  end
+
   def listen(kind, port, opts) do
     base =
       [:binary, packet: 4, packet_size: max_frame(opts), active: false, reuseaddr: true] ++
@@ -83,6 +154,7 @@ defmodule Hermetic.Transport do
 
     bind =
       case Keyword.get(opts, :ip) do
+        nil when kind == :tcp -> {:ok, [ip: {127, 0, 0, 1}]}
         nil -> {:ok, []}
         ip -> with {:ok, address} <- resolve(ip), do: {:ok, [ip: address] ++ family(address)}
       end
@@ -99,9 +171,14 @@ defmodule Hermetic.Transport do
   Accept the next connection. For TLS this does not do the TLS handshake;
   the process given the connection does that, with `handshake/2`.
   """
-  def accept(%__MODULE__{kind: :tcp, socket: listen}, timeout) do
+  def accept(%__MODULE__{kind: kind, socket: listen}, timeout) when kind in [:tcp, :local] do
     with {:ok, socket} <- :gen_tcp.accept(listen, timeout),
-         do: {:ok, %__MODULE__{kind: :tcp, socket: socket}}
+         do: {:ok, %__MODULE__{kind: kind, socket: socket}}
+  end
+
+  def accept(%__MODULE__{kind: :memory, socket: {listen, size}}, timeout) do
+    with {:ok, socket} <- Memory.accept(listen, size, timeout),
+         do: {:ok, %__MODULE__{kind: :memory, socket: socket}}
   end
 
   def accept(%__MODULE__{kind: :ssl, socket: listen}, timeout) do
@@ -110,7 +187,8 @@ defmodule Hermetic.Transport do
   end
 
   @doc "Finish accepting a connection: for TLS, its handshake. Nothing for TCP."
-  def handshake(%__MODULE__{kind: :tcp} = t, _timeout), do: {:ok, t}
+  def handshake(%__MODULE__{kind: kind} = t, _timeout) when kind in [:tcp, :local, :memory],
+    do: {:ok, t}
 
   def handshake(%__MODULE__{kind: :ssl, socket: socket} = t, timeout) do
     case :ssl.handshake(socket, timeout) do
@@ -131,46 +209,152 @@ defmodule Hermetic.Transport do
   @doc """
   What ties a handshake to this connection: over TLS, keying material
   exported from the TLS session (RFC 5705), which a relay in the middle
-  can't share; over TCP, nothing.
+  can't share; over TCP or a Unix socket, nothing.
   """
-  def binding(%__MODULE__{kind: :tcp}), do: <<>>
+  def binding(%__MODULE__{kind: kind}) when kind in [:tcp, :local, :memory], do: <<>>
 
   def binding(%__MODULE__{kind: :ssl, socket: s}) do
     {:ok, [material]} = :ssl.export_key_materials(s, ["EXPORTER-hermetic"], [:no_context], [32])
     material
   end
 
-  defp setopts(%__MODULE__{kind: :tcp, socket: s}, opts), do: :inet.setopts(s, opts)
+  defp setopts(%__MODULE__{kind: kind, socket: s}, opts) when kind in [:tcp, :local],
+    do: :inet.setopts(s, opts)
+
+  defp setopts(%__MODULE__{kind: :memory, socket: s}, opts), do: Memory.setopts(s, opts)
   defp setopts(%__MODULE__{kind: :ssl, socket: s}, opts), do: :ssl.setopts(s, opts)
 
   @doc "Whether a listening socket is still open."
   def open?(t), do: match?({:ok, _}, port(t))
 
+  @doc "Where a listener is: its port, or for `:local` its path."
   def port(%__MODULE__{kind: :tcp, socket: s}), do: :inet.port(s)
+
+  def port(%__MODULE__{kind: :local, socket: s}),
+    do: with({:ok, {:local, path}} <- :inet.sockname(s), do: {:ok, to_string(path)})
+
+  def port(%__MODULE__{kind: :memory, socket: {listen, _}}), do: Memory.address(listen)
 
   def port(%__MODULE__{kind: :ssl, socket: s}),
     do: with({:ok, {_, port}} <- :ssl.sockname(s), do: {:ok, port})
 
+  def send(%__MODULE__{kind: :memory, socket: s}, data), do: Memory.send(s, data)
   def send(%__MODULE__{kind: kind, socket: s}, data), do: mod(kind).send(s, data)
+  def recv(%__MODULE__{kind: :memory, socket: s}, timeout), do: Memory.recv(s, timeout)
   def recv(%__MODULE__{kind: kind, socket: s}, timeout), do: mod(kind).recv(s, 0, timeout)
+  def close(%__MODULE__{kind: :memory, socket: {listen, _}}), do: Memory.close_listen(listen)
+  def close(%__MODULE__{kind: :memory, socket: s}), do: Memory.close(s)
   def close(%__MODULE__{kind: kind, socket: s}), do: mod(kind).close(s)
-  def next(%__MODULE__{kind: :tcp, socket: s}), do: :inet.setopts(s, active: :once)
+
+  def next(%__MODULE__{kind: kind, socket: s}) when kind in [:tcp, :local],
+    do: :inet.setopts(s, active: :once)
+
   def next(%__MODULE__{kind: :ssl, socket: s}), do: :ssl.setopts(s, active: :once)
+  def next(%__MODULE__{kind: :memory, socket: s}), do: Memory.setopts(s, active: :once)
+
+  def give(%__MODULE__{kind: :memory, socket: s}, pid), do: Memory.controlling_process(s, pid)
   def give(%__MODULE__{kind: kind, socket: s}, pid), do: mod(kind).controlling_process(s, pid)
 
   @doc "What a frame, a close or an error on `transport` looks like as a message."
-  def classify(%__MODULE__{socket: s}, {tag, s, data}) when tag in [:tcp, :ssl], do: {:data, data}
+  def classify(%__MODULE__{socket: s}, {tag, s, data}) when tag in [:tcp, :ssl, :hermetic_memory],
+    do: {:data, data}
 
-  def classify(%__MODULE__{socket: s}, {tag, s}) when tag in [:tcp_closed, :ssl_closed],
-    do: :closed
+  def classify(%__MODULE__{socket: s}, {tag, s})
+      when tag in [:tcp_closed, :ssl_closed, :hermetic_memory_closed],
+      do: :closed
 
-  def classify(%__MODULE__{socket: s}, {tag, s, reason}) when tag in [:tcp_error, :ssl_error],
-    do: {:error, reason}
+  def classify(%__MODULE__{socket: s}, {tag, s, reason})
+      when tag in [:tcp_error, :ssl_error, :hermetic_memory_error],
+      do: {:error, reason}
 
   def classify(_, _), do: :other
 
   defp mod(:tcp), do: :gen_tcp
+  defp mod(:local), do: :gen_tcp
   defp mod(:ssl), do: :ssl
+
+  @doc """
+  Whether plain TCP between these addresses would cross a network: it
+  doesn't when `host` (or a listener's `ip`) is loopback. Names other
+  than "localhost" count as crossing one, since a name can point anywhere.
+  """
+  def loopback?(nil), do: false
+  def loopback?("localhost"), do: true
+  def loopback?(~c"localhost"), do: true
+  def loopback?({127, _, _, _}), do: true
+  def loopback?({0, 0, 0, 0, 0, 0, 0, 1}), do: true
+  def loopback?(address) when is_tuple(address), do: false
+
+  def loopback?(host) when is_binary(host) or is_list(host) do
+    case :inet.parse_address(to_charlist(host)) do
+      {:ok, address} -> loopback?(address)
+      {:error, _} -> false
+    end
+  end
+
+  @doc """
+  Raise unless `opts` keep the link private: `:local` and `:ssl` do;
+  `:tcp` does on loopback, and elsewhere only with
+  `unencrypted: :network_encrypts`. `where` is the `host:` dialled, or a
+  listener's `ip:` (nil, for TCP, binds loopback).
+  """
+  def private!(:tcp, where, opts, role) do
+    cond do
+      Keyword.get(opts, :unencrypted) == :network_encrypts -> :ok
+      role == :server and where == nil -> :ok
+      loopback?(where) -> :ok
+      true -> raise ArgumentError, unencrypted(role, where)
+    end
+  end
+
+  def private!(kind, _where, _opts, _role) when kind in [:memory, :local, :ssl], do: :ok
+
+  def private!(kind, _where, _opts, _role),
+    do:
+      raise(
+        ArgumentError,
+        "transport must be :memory, :local, :ssl or :tcp, got #{inspect(kind)}"
+      )
+
+  defp unencrypted(role, where) do
+    verb = if role == :server, do: "listen on", else: "dial"
+
+    "plain TCP would #{verb} #{inspect(where)} unencrypted. Use transport: :ssl between " <>
+      "machines, LAN included, or :local between programs on one machine. If the network " <>
+      "itself encrypts (WireGuard, Fly's private network), say unencrypted: :network_encrypts."
+  end
+
+  # Only its owner may open the folder a socket is in: then only they can
+  # reach the socket, which is all that keeps it private.
+  defp private(dir) do
+    case File.stat(dir) do
+      {:ok, %File.Stat{type: :directory, mode: mode}} ->
+        if Bitwise.band(mode, 0o077) == 0,
+          do: :ok,
+          else: {:error, {:not_private, dir, "chmod 700 it: others may open it"}}
+
+      {:ok, _} ->
+        {:error, {:not_a_directory, dir}}
+
+      {:error, reason} ->
+        {:error, {reason, dir}}
+    end
+  end
+
+  defp clear(path) do
+    case :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 500) do
+      {:ok, socket} ->
+        :gen_tcp.close(socket)
+        {:error, {:in_use, path}}
+
+      {:error, _} ->
+        case File.rm(path) do
+          :ok -> :ok
+          {:error, :enoent} -> :ok
+          {:error, reason} -> {:error, {reason, path}}
+        end
+    end
+  end
 
   defp max_frame(opts), do: Keyword.get(opts, :max_frame, @max_frame)
 

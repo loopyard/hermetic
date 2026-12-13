@@ -24,6 +24,8 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **S4. Nothing a stranger sends stops the listener serving others.** Garbage at any step, idle connections, port scans, bursts. *(fuzz_test, listener_test)*
 
+**S5. Nothing crosses a network unencrypted by accident.** Plain TCP is loopback unless the network is said to encrypt it; between machines, TLS; between programs on one machine, a Unix socket only its owner can reach. *(local_test)*
+
 ## Failure is noticed, and told
 
 **F1. A connection that stops working is declared down within `dead_after`.** Whether the other side goes silent, stops reading, or the network drops it. *(hermetic_test "a server that goes silent…", faults_test "a link that goes silent…", lifecycle_test "a peer whose writes block…")*
