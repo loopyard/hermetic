@@ -1,0 +1,55 @@
+# What Hermetic promises
+
+Hermetic carries messages over a connection that will break. It doesn't hide that. Every promise below is about what you can know when it does, and each names the test that holds Hermetic to it. A promise with no test is marked **red**: it's the next thing to make true, test first.
+
+When code and this page disagree, one of them is wrong, and a test decides which.
+
+## Every call ends, in a way you can act on
+
+**C1. A call always ends.** It gets an answer, or an error, within its timeout plus a second. Never an exit, never a hang. *(hermetic_test "a call not answered in time…", lifecycle_test "…:infinity…", "a negative timeout…")*
+
+**C2. An answer is to its own call.** A reply never reaches any caller but the one that asked, across timeouts, reconnects and restarts. *(lifecycle_test "an answer from a handler started on the old connection…", faults_test "a stall longer than a call's timeout…")*
+
+**C3. A caller can tell "it didn't happen" from "it might have".** **Red.** Today both come back as `{:error, :disconnected}` or `{:error, :timeout}`. A call that never left this side can be retried safely; one that was sent and then lost may have run. The error has to say which.
+
+**C4. A handler that fails is an error to its caller, at once.** Raising, exiting, being killed by a linked process, or answering outside the contract. *(hermetic_test "a handler that raises…", lifecycle_test "a call whose handler is killed…")*
+
+## Nothing outside the contract crosses
+
+**S1. Only what the contract describes is sent or acted on.** A message, reply or hello that doesn't fit is refused before any handler sees it, on both sides. *(hermetic_test "what this side would send…", "a call the contract does not allow…", hardening_test hellos, codec_test properties)*
+
+**S2. The wire makes no atoms, runs no code, and can't make memory or CPU balloon.** No new atoms, no functions, pids or refs as data, no compressed frames, nothing over `max_frame` (`max_hello` before the handshake), no integer past 64 bits unless the contract says so, and nothing from an unproven peer decoded at all. *(codec_test, hardening_test "a compressed…", fuzz_test, security_test)*
+
+**S3. No one without the secret gets past the handshake, and a server that can't prove it is never spoken to.** It never learns the client's hello, can't make either side decode anything, can't trim the versions offered, and over TLS can't use a handshake it relays. *(hardening_test "a shared secret", security_test)* **Red:** a model of the handshake checked by a tool built for it (Tamarin or ProVerif), not only tests.
+
+**S4. Nothing a stranger sends stops the listener serving others.** Garbage at any step, idle connections, port scans, bursts. *(fuzz_test, listener_test)*
+
+## Failure is noticed, and told
+
+**F1. A connection that stops working is declared down within `dead_after`.** Whether the other side goes silent, stops reading, or the network drops it. *(hermetic_test "a server that goes silent…", faults_test "a link that goes silent…", lifecycle_test "a peer whose writes block…")*
+
+**F2. Every watcher hears every change, including the peer itself ending.** *(hardening_test "monitor tells how it is now…", lifecycle_test "watchers are told :down…")*
+
+**F3. A client comes back by itself,** waiting longer each time, until it's replaced. *(hermetic_test "a client reconnects by itself…", faults_test)*
+
+**F4. Calls waiting when a connection ends are answered at once, not at their timeout.** *(hermetic_test "calls waiting when the connection drops…")*
+
+## Under load, it degrades on purpose
+
+**L1. Casts arrive in order, one at a time, and a flood closes the connection rather than filling memory.** *(hermetic_test "casts arrive in the order…", hardening_test "casts arriving faster…")*
+
+**L2. At most `max_calls` run at once; past that, `:busy`.** *(hermetic_test "past max_calls…")*
+
+**L3. A listener serves a hundred clients connecting at once.** *(listener_test "a burst")* **Red:** a soak with thousands of connections, held open, with slow readers and cast floods, checking memory per connection stays bounded and honest calls keep their latency.
+
+**L5. A sender is told it's ahead before anything is lost, and after a drop it knows which casts weren't handled.** **Red.** Today a receiver that falls behind closes the connection, the casts queued in it are thrown away, and the sender, whose every `cast` said `:ok`, can't tell which. Casts get sequence numbers and the receiver acknowledges what it has handled; past a window, `cast` answers `{:error, :busy}` instead of `:ok`, and when a connection ends the sender is given back every cast not acknowledged, to resend or not. Later, resent automatically and de-duplicated by number: acknowledged streams.
+
+**L4. Nothing is left behind.** A connection that ends leaves no process, no registration and no socket. *(fuzz_test, lifecycle_test "stopping a peer normally…")*
+
+## Proven, not only tested
+
+**P1. The peer's life across reconnects is modelled and checked.** **Red.** A TLA+ model of a peer (dialing, up, down, replaced; calls pending and running) checked for C1, C2 and F4 under every interleaving. C2's bug would have been found here first.
+
+**P2. The races in the small pieces are explored exhaustively.** **Red.** Concuerror on the listener's register/replace and the peer's answer/DOWN ordering.
+
+**P3. Types.** **Red.** Every public function has a spec that Dialyzer and Elixir's type checker hold in CI.

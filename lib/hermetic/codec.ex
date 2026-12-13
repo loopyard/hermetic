@@ -16,6 +16,8 @@ defmodule Hermetic.Codec do
 
   @default_bytes 65_536
   @default_items 1_000
+  @min_int -Bitwise.bsl(1, 63)
+  @max_int Bitwise.bsl(1, 63) - 1
 
   @type entry :: %{
           kind: :call | :cast,
@@ -101,8 +103,11 @@ defmodule Hermetic.Codec do
   def valid?({:binary, opts}, v),
     do: is_binary(v) and byte_size(v) <= Keyword.get(opts, :max, @default_bytes)
 
+  # Without bounds an integer is one that fits in 64 bits, signed: a
+  # bignum of hundreds of kilobytes is cheap to send and dear to handle.
   def valid?({:integer, opts}, v) do
-    is_integer(v) and v >= Keyword.get(opts, :min, v) and v <= Keyword.get(opts, :max, v)
+    is_integer(v) and v >= Keyword.get(opts, :min, @min_int) and
+      v <= Keyword.get(opts, :max, @max_int)
   end
 
   def valid?({:float, _}, v), do: is_float(v)
@@ -156,10 +161,11 @@ defmodule Hermetic.Codec do
   @doc """
   Check a hello against what the contract says of it (`fields`, or nil
   when it says nothing). A described hello is a map with only those keys;
-  a field that is `{:optional, _}` may be left out.
+  a field that is `{:optional, _}` may be left out. A contract that
+  describes no hello takes only `%{}`.
   """
   @spec hello(list() | nil, term()) :: :ok | {:error, term()}
-  def hello(nil, hello), do: if(plain?(hello), do: :ok, else: {:error, :bad_hello})
+  def hello(nil, hello), do: if(hello == %{}, do: :ok, else: {:error, :bad_hello})
 
   def hello(fields, hello) when is_map(hello) and not is_struct(hello) do
     known = Map.new(fields)

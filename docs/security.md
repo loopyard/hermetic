@@ -4,7 +4,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 ## Who we assume is out there
 
-**Someone on the same network who doesn't hold the secret.** They can open connections, send any bytes, and pretend to be a server a client might dial. Hermetic is built to make them useless.
+**Someone on the same network who doesn't hold the secret.** They can open connections, send any bytes, and pretend to be a server a client might dial. Hermetic is built to make them useless, with one exception over plain TCP: see "What it doesn't do".
 
 **A client that holds the secret but is broken or compromised.** It can send anything the contract allows, as often as it likes. Hermetic limits what that costs you; it can't stop it from saying allowed things.
 
@@ -14,23 +14,35 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Make your code run.** Every frame is decoded with `[:safe]` (no atoms that don't already exist) and checked against the contract before any handler sees it: the message must be one the contract describes, from the side that may send it, with every field the right type and within its size. Process ids, references, ports and functions are never a contract type, so they never get through.
 
-**Get past the handshake without the secret.** With `secret:`, the server proves it holds the secret first, then the client. Each proof is an HMAC-SHA256 over everything said in the handshake: both random nonces, both hellos, the contract's name, version and fingerprint, with a label for each side. The secret never crosses the wire. A proof recorded from one handshake fails in the next, because the nonces differ. A client never sends anything to a server that couldn't prove itself, so a fake server learns nothing.
+**Get past the handshake without the secret.** With `secret:`, the server proves it holds the secret first, then the client. Each proof is an HMAC-SHA256, with a label for each side, over the handshake: the contract's name, every version the client offered and the one chosen, both random nonces, the sender's hello, and over TLS keying material exported from the TLS session. The secret never crosses the wire. A proof recorded from one handshake fails in the next, because the nonces differ. A version can't be trimmed from the offer to force an older one, because the offer is in both proofs.
 
-**Exhaust memory before saying who they are.** Frames have a size cap (1 MB by default, `max_frame:`). Compressed terms are refused before decoding, because `binary_to_term` inflates them regardless of `[:safe]`: a 194 KB frame became 200 MB in testing. Lists are walked with a bound, and improper lists and deeply nested hellos are refused rather than raising. A hello that the contract describes is checked before your `authenticate:` sees it.
+**Learn who a client is by pretending to be its server.** A client's first message holds only the contract's name, the versions it speaks and a nonce. Its hello goes only to a server that has proven it holds the secret.
 
-**Hang a slot forever.** The handshake has a five-second limit at each step.
+**Make a peer do work before it has proven anything.** Each hello travels as the bytes of its term, and its proof is checked over those bytes before they are decoded. Until the handshake is done, frames are capped at `max_hello` (64 KB). A secret is at least 32 bytes, and should be random (`:crypto.strong_rand_bytes(32)`): anyone can connect and get a welcome whose proof they could test guesses against offline, so a guessable secret is a broken one.
+
+**Exhaust memory or CPU before saying who they are.** Compressed terms are refused before decoding, because `binary_to_term` inflates them regardless of `[:safe]`: a 194 KB frame became 200 MB in testing. Lists are walked with a bound, and improper lists are refused rather than raising. An integer is 64 bits unless the contract gives it a range, so a bignum of hundreds of kilobytes is refused, not computed on. A hello is checked against the contract before your `authenticate:` sees it; a contract that describes no hello takes only `%{}`. A peer that crashes never shows the secret: it's redacted from its state in crash reports and `:sys.get_status`.
+
+**Hang a slot forever.** The handshake has a five-second limit at each step, the TLS handshake included.
+
+**Stop the listener accepting.** Accepting a connection never waits on it: over TLS the TLS handshake runs in that connection's own process, so a connection that says nothing, or a port scan that connects and leaves, holds up no one else. The kernel queues up to `backlog` (1,024) connections waiting to be accepted.
+
+**Wedge a peer by not reading.** A write that can't finish within `send_timeout` (`dead_after`, 45 s) closes the connection, so a peer that stops reading is declared gone, and its callers told, instead of holding the process in a write.
 
 ## What a client with the secret can't do
 
 **Call anything not in the contract,** or send a reply that isn't one of the call's replies.
 
-**Run unbounded work.** At most `max_calls` (100) of its calls are handled at once; past that it's told `:busy`. Casts are handled one at a time; if more than `max_casts` (1,000) are waiting, the connection is closed as `:overloaded` instead of letting them fill memory.
+**Run unbounded work.** At most `max_calls` (100) of its calls are handled at once; past that it's told `:busy`. Casts are handled one at a time; if more than `max_casts` (1,000) are waiting, the connection is closed as `:overloaded`. That bounds memory, but not tightly: up to `max_casts` frames of up to `max_frame` each can wait, so with large casts and a slow handler, lower one or both.
+
+**Put words in Hermetic's mouth.** A failed call is one of the reasons Hermetic gives (`:refused`, `:busy`, `:no_route`, `:raised`, `:bad_reply`); anything else the other side sends is `:failed`. It can't make a call look as if it timed out or never left.
 
 **Speak alongside its replacement.** When a second connection claims the same id, the older one is told it was replaced and closed.
 
 ## What it doesn't do
 
 **Encrypt.** Over `transport: :tcp`, everything after the handshake is readable and changeable by someone on the path, who could also take over the connection. Run plain TCP only inside a network that already encrypts (WireGuard, Fly's private network). Elsewhere, use `transport: :ssl` with certificates you verify.
+
+**Stop a relay over plain TCP.** A server a client is tricked into dialing can pass the handshake through to the real one, untouched, and then speak on the connection it opened: the proofs say who was there when it opened, nothing after. Over TLS this fails, because each proof covers the TLS session it was made on, and a relay has two. This is the same "someone on the path" as above, and the same answer: a network that encrypts, or TLS.
 
 **Tell clients apart.** Everyone with the secret is the same principal; the id comes from the hello and is the client's own claim. A client with the secret can claim another's id and replace its connection. Per-node certificates will fix this.
 

@@ -97,15 +97,38 @@ defmodule Hermetic.CodecTest do
     end
   end
 
-  property "any bytes at all decode to a term or are refused, never a crash, never a new atom" do
+  property "any bytes at all decode to a term or are refused, never a crash" do
     check all(bytes <- StreamData.binary(), max_runs: 1_000) do
-      atoms = :erlang.system_info(:atom_count)
-      assert match?({:ok, _}, Codec.decode(bytes)) or Codec.decode(bytes) == {:error, :not_a_term}
-      assert :erlang.system_info(:atom_count) == atoms
+      assert match?({:ok, _}, Codec.decode(bytes)) or
+               Codec.decode(bytes) in [{:error, :not_a_term}, {:error, :compressed}]
     end
   end
 
-  property "a real frame with bytes corrupted decodes or is refused, never a crash, never a new atom" do
+  # Checked by name, not by counting atoms: the count moves whenever any
+  # process in the VM loads code, which made counting flaky.
+  property "a frame naming an atom no one has made is refused, and the atom still isn't" do
+    check all(
+            name <- StreamData.binary(min_length: 1, max_length: 40),
+            name = "zz_codec_" <> Base.encode16(name),
+            wrap <- StreamData.member_of([:bare, :in_tuple, :in_list, :as_key]),
+            max_runs: 500
+          ) do
+      atom = <<118, byte_size(name)::16, name::binary>>
+
+      bytes =
+        case wrap do
+          :bare -> <<131>> <> atom
+          :in_tuple -> <<131, 104, 2, 119, 4, "call">> <> atom
+          :in_list -> <<131, 108, 1::32>> <> atom <> <<106>>
+          :as_key -> <<131, 116, 1::32>> <> atom <> <<97, 1>>
+        end
+
+      assert {:error, :not_a_term} = Codec.decode(bytes)
+      assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
+    end
+  end
+
+  property "a real frame with bytes corrupted decodes or is refused, never a crash" do
     check all(
             message <- Generators.message(V1, :grant),
             frame = Codec.encode({:call, 1, message}),
@@ -114,7 +137,6 @@ defmodule Hermetic.CodecTest do
             max_runs: 500
           ) do
       <<before::binary-size(^at), _::8, rest::binary>> = frame
-      atoms = :erlang.system_info(:atom_count)
 
       case Codec.decode(before <> <<byte>> <> rest) do
         {:ok, term} -> assert Codec.message(V1, :call, :client, elem_or(term)) |> is_tuple()
@@ -122,8 +144,6 @@ defmodule Hermetic.CodecTest do
         # A corrupted second byte can say "compressed": refused unread.
         {:error, :compressed} -> :ok
       end
-
-      assert :erlang.system_info(:atom_count) == atoms
     end
   end
 

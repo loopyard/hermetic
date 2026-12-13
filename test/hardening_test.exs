@@ -7,7 +7,7 @@ defmodule Hermetic.HardeningTest do
   use ExUnit.Case, async: false
 
   alias Hermetic.Codec
-  alias Hermetic.Test.{Greeting, GreetingRouter, V1, ServerRouter}
+  alias Hermetic.Test.{Greeting, GreetingRouter, V1, ServerRouter, Wire}
 
   @secret :crypto.strong_rand_bytes(32)
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
@@ -50,7 +50,7 @@ defmodule Hermetic.HardeningTest do
     test "a compressed hello is refused and the connection closed, uninflated" do
       {_listener, port} = listen([])
       {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-      hello = {:hello, :greeting, [], :binary.copy(<<0>>, 10_000_000), <<0::256>>}
+      hello = {:hello, 1, :greeting, [{1, :binary.copy(<<0>>, 10_000_000)}], <<0::256>>}
       :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello, compressed: 9))
       assert {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
       assert {:refused, :compressed} = :erlang.binary_to_term(frame)
@@ -80,10 +80,17 @@ defmodule Hermetic.HardeningTest do
       assert {:error, :bad_hello} = Codec.hello(Greeting.__hermetic__(:hello).client, id: "a")
     end
 
-    test "a client whose hello does not fit is refused" do
+    test "a hello that does not fit is never sent, and is refused if it comes" do
+      too_long = %{id: "far too long for sixteen bytes"}
+
+      assert_raise ArgumentError, ~r/doesn't fit/, fn ->
+        Hermetic.Peer.init(contracts: [Greeting], host: "127.0.0.1", port: 1, hello: too_long)
+      end
+
       {_listener, port} = listen(authenticate: fn _ -> flunk("authenticate saw a bad hello") end)
-      peer = dial(port, hello: %{id: "far too long for sixteen bytes"})
-      refute eventually(fn -> Hermetic.info(peer).status == :up end, 15)
+
+      assert {_, {:refused, :bad_hello}} =
+               Wire.handshake(port, contract: Greeting, hello: too_long)
     end
 
     test "is part of the fingerprint" do
@@ -125,28 +132,27 @@ defmodule Hermetic.HardeningTest do
       {_listener, port} = listen(secret: @secret)
       fingerprint = Greeting.__hermetic__(:fingerprint)
 
+      # The handshake written out from the docs, independently of the
+      # code: if they ever disagree, this fails.
       handshake = fn proof_for ->
-        {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+        s = Wire.open(port)
         nonce = :crypto.strong_rand_bytes(32)
-        hello = %{id: "node-1"}
-
-        :ok =
-          :gen_tcp.send(
-            s,
-            :erlang.term_to_binary({:hello, :greeting, [{1, fingerprint}], hello, nonce})
-          )
+        offer = [{1, fingerprint}]
+        hello = :erlang.term_to_binary(%{id: "node-1"})
+        :ok = Wire.send_term(s, {:hello, 1, :greeting, offer, nonce})
 
         {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
         refute :binary.match(frame, @secret) != :nomatch
-        {:welcome, 1, theirs, server_nonce, _mac} = :erlang.binary_to_term(frame)
+        {:welcome, 1, theirs, server_nonce, server_mac} = :erlang.binary_to_term(frame)
 
-        transcript =
-          Hermetic.Canonical.encode(
-            {:greeting, 1, fingerprint, nonce, server_nonce, hello, theirs}
-          )
+        transcript = Hermetic.Canonical.encode({:greeting, offer, 1, nonce, server_nonce, <<>>})
+        framed = [<<byte_size(transcript)::32>>, transcript]
 
-        proof = proof_for.(transcript)
-        :ok = :gen_tcp.send(s, :erlang.term_to_binary({:proof, proof}))
+        assert server_mac ==
+                 :crypto.mac(:hmac, :sha256, @secret, ["hermetic server", 0, framed, theirs])
+
+        proof = proof_for.([framed, hello])
+        :ok = Wire.send_term(s, {:proof, proof, hello})
         {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
         {:erlang.binary_to_term(frame), proof}
       end
@@ -170,7 +176,7 @@ defmodule Hermetic.HardeningTest do
 
     test "a contract's fingerprint does not move" do
       # Pinned: a change here means peers built before and after it refuse each other.
-      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "mYp2V3aQkL9N2GRE"
+      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "M43hYd-6zuFPenlB"
     end
   end
 

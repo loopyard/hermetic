@@ -2,45 +2,54 @@
 
 Erlang's messaging, for nodes that don't trust each other.
 
+A chain of coffee shops. Each shop has a small computer in the back office, on the shop's Wi-Fi, that runs the tills. Headquarters keeps the gift card balances and the menu. The shop asks headquarters to charge a card; headquarters tells every shop when a price changes.
+
 ```elixir
 # One contract, shared by both sides. This is the seal.
-defmodule Relay.Protocol do
-  use Hermetic.Contract, name: :relay, version: 1
+defmodule Coffee.Protocol do
+  use Hermetic.Contract, name: :coffee, version: 1
 
-  hello [node: {:string, max: 32}, region: {:optional, {:string, max: 16}}], from: :client
+  hello [shop: {:string, max: 32}], from: :client
 
-  call :grant, [host: {:string, max: 253}, key: {:binary, max: 64}],
+  call :charge, [card: {:string, max: 19}, cents: {:integer, min: 1, max: 50_000}],
     from: :client,
-    reply: [granted: [until: :integer], refused: []]
+    reply: [approved: [balance: :integer], declined: [reason: {:one_of, [:no_such_card, :not_enough]}]]
 
-  cast :revoke, [host: {:string, max: 253}], from: :server
+  cast :price, [item: {:string, max: 32}, cents: {:integer, min: 0, max: 10_000}], from: :server
 end
 ```
 
 ```elixir
-# The side that listens says which function answers what.
-defmodule Mothership.Router do
-  use Hermetic.Router, contract: Relay.Protocol, role: :server
+# Headquarters listens, and says which function answers what.
+defmodule Coffee.Headquarters do
+  use Hermetic.Router, contract: Coffee.Protocol, role: :server
 
-  call :grant, Grants, :issue        # Grants.issue(host, key)
+  call :charge, GiftCards, :charge     # GiftCards.charge(card, cents)
 end
 
-Hermetic.listen(contracts: [Relay.Protocol], router: Mothership.Router, port: 4100,
-  secret: secret, authenticate: fn hello -> {:ok, hello.node} end)
+{:ok, headquarters} =
+  Hermetic.listen(contracts: [Coffee.Protocol], router: Coffee.Headquarters, port: 4100,
+    secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
+
+Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
 ```
 
 ```elixir
-# The side that dials gets Erlang back: call, cast, monitor.
-{:ok, mothership} =
-  Hermetic.connect(contracts: [Relay.Protocol], router: Relay.Router,
-    host: "mothership.example", port: 4100, secret: secret,
-    hello: %{node: "relay-1", region: "sjc"})
+# A shop dials, and gets Erlang back: call, cast, monitor.
+{:ok, hq} =
+  Hermetic.connect(contracts: [Coffee.Protocol], router: Coffee.Shop,
+    host: "hq.example", port: 4100, secret: secret, hello: %{shop: "Main Street"})
 
-{:ok, {:granted, until}} = Hermetic.call(mothership, {:grant, host, key})
-Hermetic.monitor(mothership)   # {:hermetic, pid, :up}, then each change
+case Hermetic.call(hq, {:charge, card, 450}) do
+  {:ok, {:approved, balance}} -> receipt(balance)
+  {:ok, {:declined, reason}} -> decline(reason)
+  {:error, _} -> take_cash()   # the Wi-Fi is down, or headquarters is
+end
+
+Hermetic.monitor(hq)   # {:hermetic, pid, :up}, then each change
 ```
 
-That's the whole thing. Your modules stay plain Elixir; they never see a socket, a frame, or a message the contract doesn't allow. `elixir examples/licenses.exs` runs both sides in one script: calls, a revoke pushed down the client's own connection, and a server restart the client rides through. [docs/guide.md](docs/guide.md) walks through using it in two real applications, and [docs/security.md](docs/security.md) says what it protects against and what it doesn't.
+That's the whole thing. Your modules stay plain Elixir; they never see a socket, a frame, or a message the contract doesn't allow. `elixir examples/coffee.exs` runs both sides in one script: charges, a price change pushed to the shop, and headquarters restarting while the shop carries on. [docs/guide.md](docs/guide.md) walks through how Loopyard uses it between two real applications, and [docs/security.md](docs/security.md) says what it protects against and what it doesn't.
 
 ## What we wanted
 
