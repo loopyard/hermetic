@@ -6,6 +6,12 @@ defmodule Hermetic.Transport do
 
   Sockets run in `active: :once`: a peer reads one frame, then asks for
   the next, so a flood waits in the kernel instead of in its mailbox.
+
+  Names resolve to IPv4 when they have an IPv4 address and to IPv6
+  otherwise, so a name with only an IPv6 address (Fly's `*.internal`)
+  works without saying so. A listener binds to `ip:`, an address or a
+  name for one (on Fly, `"fly-local-6pn"` for the private network only),
+  or to every address when there is none.
   """
 
   @max_frame 1_048_576
@@ -15,21 +21,64 @@ defmodule Hermetic.Transport do
   @doc "Dial `host:port`. `kind` is `:tcp` or `:ssl`; `opts` are passed to it."
   def connect(kind, host, port, opts, timeout) do
     base = [:binary, packet: 4, packet_size: max_frame(opts), active: false]
-    host = if is_binary(host), do: String.to_charlist(host), else: host
 
-    case mod(kind).connect(host, port, base ++ socket_opts(opts), timeout) do
-      {:ok, socket} -> {:ok, %__MODULE__{kind: kind, socket: socket}}
-      {:error, _} = error -> error
+    with {:ok, address} <- resolve(host) do
+      case mod(kind).connect(
+             address,
+             port,
+             base ++ family(address) ++ tls_name(kind, host, opts) ++ socket_opts(opts),
+             timeout
+           ) do
+        {:ok, socket} -> {:ok, %__MODULE__{kind: kind, socket: socket}}
+        {:error, _} = error -> error
+      end
     end
   end
+
+  @doc "The address for `host`: IPv4 if it has one, else IPv6."
+  def resolve(host) when is_tuple(host), do: {:ok, host}
+
+  def resolve(host) when is_binary(host) or is_list(host) do
+    host = to_charlist(host)
+
+    case :inet.parse_address(host) do
+      {:ok, address} ->
+        {:ok, address}
+
+      {:error, _} ->
+        with {:error, _} <- :inet.getaddr(host, :inet), do: :inet.getaddr(host, :inet6)
+    end
+  end
+
+  defp family(address) when tuple_size(address) == 8, do: [:inet6]
+  defp family(_address), do: []
+
+  # TLS checks the certificate against the name dialled, not the address.
+  defp tls_name(:ssl, host, opts) when is_binary(host) do
+    cond do
+      Keyword.has_key?(socket_opts(opts), :server_name_indication) -> []
+      match?({:ok, _}, :inet.parse_address(to_charlist(host))) -> []
+      true -> [server_name_indication: String.to_charlist(host)]
+    end
+  end
+
+  defp tls_name(_kind, _host, _opts), do: []
 
   @doc "Listen on `port` (0 for any)."
   def listen(kind, port, opts) do
     base = [:binary, packet: 4, packet_size: max_frame(opts), active: false, reuseaddr: true]
 
-    case mod(kind).listen(port, base ++ socket_opts(opts)) do
-      {:ok, socket} -> {:ok, %__MODULE__{kind: kind, socket: socket}}
-      {:error, _} = error -> error
+    bind =
+      case Keyword.get(opts, :ip) do
+        nil -> {:ok, []}
+        ip -> with {:ok, address} <- resolve(ip), do: {:ok, [ip: address] ++ family(address)}
+      end
+
+    with {:ok, bind} <- bind do
+      case mod(kind).listen(port, base ++ bind ++ socket_opts(opts)) do
+        {:ok, socket} -> {:ok, %__MODULE__{kind: kind, socket: socket}}
+        {:error, _} = error -> error
+      end
     end
   end
 

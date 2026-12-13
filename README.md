@@ -101,10 +101,12 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **A network that's allowed to fail.** Length-prefixed frames with a size cap, so there are never half messages or endless ones. Heartbeats both ways, so silence is noticed. Clients reconnect on their own with backoff and jitter. Calls waiting when a connection drops are told immediately. Handlers run in their own processes, with a limit, so one slow answer doesn't block the next. When two connections claim the same identity, the newest wins, so a hung old one can never speak alongside its replacement.
 
-**Versions.** A contract module is one version, and a version once used never changes. Peers say which versions they speak, and use the highest both share, so old and new nodes talk through a rollout.
+**Versions.** A contract module is one version, and a version once used never changes. Peers say which versions they speak, and use the highest both share, so old and new nodes talk through a rollout. Each version travels with a fingerprint of everything it says, so two sides built from different copies of "version 3" refuse each other at connect instead of failing strangely later.
+
+**Production.** IPv6 and names with only IPv6 addresses (Fly's private network), binding a listener to one address, and `:telemetry` events for connections, calls and refusals.
 
 ## Status
 
-Early. Working today: contracts, routers with compile-time checks, call, cast, monitor, TCP and TLS, heartbeats, reconnects, versions, identity on connect. Next: acknowledged streams for messages that must not be lost, bounded queues with a policy per stream, a WebSocket transport, a contract lock file that fails the build when a published version changes, and a test kit that cuts, delays and drops connections on command.
+Early. Working today: contracts, routers with compile-time checks, call, cast, monitor, TCP and TLS, IPv6, heartbeats, reconnects, versions with fingerprints, identity on connect, telemetry. Next: acknowledged streams for messages that must not be lost, bounded queues with a policy per stream, a WebSocket transport, a contract lock file that fails the build when a published version changes, and a test kit that cuts, delays and drops connections on command.
 
 Not yet published to Hex.
