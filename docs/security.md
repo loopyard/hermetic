@@ -40,7 +40,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 ## What it doesn't do
 
-**Encrypt.** Over `transport: :tcp`, everything after the handshake is readable and changeable by someone on the path, who could also take over the connection. Run plain TCP only inside a network that already encrypts (WireGuard, Fly's private network). Elsewhere, use `transport: :ssl` with certificates you verify.
+**Encrypt plain TCP.** Over `transport: :tcp`, everything after the handshake is readable and changeable by someone on the path, who could also take over the connection. So Hermetic won't dial or listen with plain TCP off loopback unless told `unencrypted: :network_encrypts`, which should only ever be said of a network that does (WireGuard, Fly's private network). Between machines, LAN included, use `transport: :ssl` with certificates you verify. Between programs on one machine, `transport: :local`: a Unix socket the listener only opens in a folder no one but its owner can reach, so the operating system keeps it private.
 
 **Stop a relay over plain TCP.** A server a client is tricked into dialing can pass the handshake through to the real one, untouched, and then speak on the connection it opened: the proofs say who was there when it opened, nothing after. Over TLS this fails, because each proof covers the TLS session it was made on, and a relay has two. This is the same "someone on the path" as above, and the same answer: a network that encrypts, or TLS.
 

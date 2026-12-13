@@ -33,6 +33,7 @@ defmodule Hermetic.Listener do
   def init(opts) do
     Process.flag(:trap_exit, true)
     kind = Keyword.get(opts, :transport, :tcp)
+    Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
 
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
@@ -127,7 +128,9 @@ defmodule Hermetic.Listener do
 
   @impl true
   def terminate(_reason, state) do
+    path = with {:ok, path} when is_binary(path) <- Transport.port(state.listen), do: path
     Transport.close(state.listen)
+    if is_binary(path), do: File.rm(path)
     :ok
   end
 end

@@ -63,8 +63,12 @@ defmodule Hermetic do
   Options:
 
     * `contracts:` the versions this side speaks
-    * `host:`, `port:`, `transport:` (`:tcp` or `:ssl`), `socket:` (options
-      for it, such as TLS verification), `ip:` to bind
+    * `transport:` `:ssl` between machines; `:local` between programs on
+      one machine, with `path:` the socket file; `:tcp` on loopback, or
+      elsewhere with `unencrypted: :network_encrypts` (a network that
+      encrypts already). See `Hermetic.Transport`.
+    * `host:`, `port:`, `socket:` (options for the transport, such as TLS
+      verification), `ip:` to bind
     * `router:` for the messages the server sends
     * `hello:` what the server sees, as the contract describes it
       (`%{}`, the default, if it describes none)
