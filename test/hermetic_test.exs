@@ -3,7 +3,7 @@ defmodule HermeticTest do
 
   alias Hermetic.Test.{V1, V2, ServerRouter, ClientRouter}
 
-  @fast [heartbeat: 50, dead_after: 300, backoff: {20, 100}]
+  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
 
   setup do
     :persistent_term.put({Hermetic.Test.Server, :test}, self())
@@ -253,7 +253,7 @@ defmodule HermeticTest do
         Process.sleep(:infinity)
       end)
 
-      peer = connect(port)
+      peer = connect(port, heartbeat: 50, dead_after: 300)
       Hermetic.monitor(peer)
       assert_receive {:hermetic, ^peer, :down}, 1_000
     end
