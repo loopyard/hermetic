@@ -152,9 +152,9 @@ defmodule Hermetic.ShapesAttackTest do
   # ------------------------------------------------------------------
 
   describe "a large contract" do
-    test "its shape is larger than max_hello (premise of the next two)" do
-      assert byte_size(:erlang.term_to_binary(Big.__hermetic__(:shape))) > 65_536
-      assert byte_size(:erlang.term_to_binary(Small.__hermetic__(:shape))) < 65_536
+    test "its shape fits in max_hello: a digest for each message" do
+      # Was over 64 KB when a shape carried every definition in full.
+      assert byte_size(:erlang.term_to_binary(Big.__hermetic__(:shape))) < 48_000
       # Two builds of it that differ by one message share all the rest.
       assert {:ok, shared} = Contract.shared(Big, BigGrown.__hermetic__(:shape))
       assert MapSet.size(shared) == 600
@@ -162,8 +162,7 @@ defmodule Hermetic.ShapesAttackTest do
       # with replies), a few hundred messages are enough.
     end
 
-    @tag :red
-    test "RED: a grown client can't connect to the server it grew from" do
+    test "a grown client can't connect to the server it grew from" do
       # BUG. The client sends its whole shape inside the proof frame, and
       # the server reads that frame with packet_size = max_hello (64 KB).
       # With the same fingerprint the handshake never carries a shape, so
@@ -179,8 +178,7 @@ defmodule Hermetic.ShapesAttackTest do
              "a client one message ahead of its server never connected"
     end
 
-    @tag :red
-    test "RED: an old, small client can't connect to a large server; the server thinks it did" do
+    test "an old, small client can't connect to a large server; the server thinks it did" do
       # BUG. The same cap the other way: the server sends its shape with
       # :ready, and the client still reads with packet_size = max_hello.
       # Worse, the server has already run authenticate, registered the id
@@ -213,8 +211,7 @@ defmodule Hermetic.ShapesAttackTest do
   # ------------------------------------------------------------------
 
   describe "what counts as alike" do
-    @tag :red
-    test "RED: a message both call shared is refused by the side that receives it" do
+    test "a message both call shared is refused by the side that receives it" do
       # BUG. Contract.shared/2 keeps a message when
       # `Map.get(messages, name) == definition`. `==` says 1 == 1.0, so
       # `{:one_of, [1, 2]}` and `{:one_of, [1.0, 2.0]}` are "described
@@ -232,16 +229,14 @@ defmodule Hermetic.ShapesAttackTest do
 
       assert eventually(fn -> server_peers(listener) != [] end)
       [server] = server_peers(listener)
-      assert :pick in Hermetic.info(client).shared
-      assert :pick in Hermetic.info(server).shared
-
-      result = capture_log(fn -> send(self(), {:r, Hermetic.call(client, {:pick, 1})}) end)
-      assert_received {:r, answer}
-      assert answer in [{:ok, :ok}, {:error, :not_shared}], "got #{inspect(answer)}: #{result}"
+      # Fixed: shapes compare digests of the exact bytes, so 1 and 1.0
+      # differ, :pick is shared by neither, and it is never sent.
+      refute :pick in Hermetic.info(client).shared
+      refute :pick in Hermetic.info(server).shared
+      assert {:error, :not_shared} = Hermetic.call(client, {:pick, 1})
     end
 
-    @tag :red
-    test "RED: diff/2 says two contracts are the same that refuse each other" do
+    test "diff/2 says two contracts are the same that refuse each other" do
       # BUG (tooling). docs/evolving.md tells you to gate deploys on
       # `diff(published, Contract).same?` and `.changed == []`. diff/2
       # compares pins with ==; shared/2 matches them exactly (^). Pins
@@ -264,8 +259,7 @@ defmodule Hermetic.ShapesAttackTest do
       refute Contract.diff(one, other).same?, "diff says same?, the handshake refuses"
     end
 
-    @tag :red
-    test "RED: an atom and a one-element string tuple are the same in a shape" do
+    test "an atom and a one-element string tuple are the same in a shape" do
       # BUG. Contract.shape/4 writes an atom as {"name"} so a peer's shape
       # decodes without making atoms; but a value that is already a tuple
       # {"name"} is written the same way. {:one_of, [:paid]} and
@@ -281,17 +275,10 @@ defmodule Hermetic.ShapesAttackTest do
              "two different contracts have the same fingerprint"
     end
 
-    test "probe: the atom/tuple collision reaches the wire (shared: :all, refused)" do
+    test "the atom/tuple contracts share nothing on the wire, so they refuse each other" do
       {_listener, port} = listen(contract: Tuples, router: TuplesRouter)
       client = dial(port, contract: Atoms)
-      assert eventually(fn -> up?(client) end)
-      assert Hermetic.info(client).shared == :all
-
-      capture_log(fn ->
-        # Shown as the consequence of the red test above; this probe
-        # passes, recording what happens today.
-        assert {:error, :refused} = Hermetic.call(client, {:pick, :paid})
-      end)
+      refute eventually(fn -> up?(client) end, 25)
     end
   end
 
@@ -300,8 +287,7 @@ defmodule Hermetic.ShapesAttackTest do
   # ------------------------------------------------------------------
 
   describe "one in the middle, with a secret, over TCP" do
-    @tag :red
-    test "RED: can rewrite the server's shape so the client shares less than both do" do
+    test "can rewrite the server's shape so the client shares less than both do" do
       # BUG (claim vs. code). docs/security.md: "A fingerprint can't be
       # swapped to make the two sides share less than they do, because
       # both are in both proofs." The fingerprints are; the server's
@@ -333,9 +319,9 @@ defmodule Hermetic.ShapesAttackTest do
           pass.(c, up)
 
           {:ok, ready} = :gen_tcp.recv(up, 0, 5_000)
-          {:ready, shape} = :erlang.binary_to_term(ready)
-          shape = update_in(shape["messages"], &Map.take(&1, ["whoami"]))
-          :ok = Wire.send_term(c, {:ready, shape})
+          {:ready, bytes, mac} = :erlang.binary_to_term(ready)
+          shape = update_in(:erlang.binary_to_term(bytes)["messages"], &Map.take(&1, ["whoami"]))
+          :ok = Wire.send_term(c, {:ready, :erlang.term_to_binary(shape), mac})
 
           # Then pass everything through, both ways.
           :ok = :inet.setopts(c, active: true)
@@ -343,14 +329,12 @@ defmodule Hermetic.ShapesAttackTest do
           shuttle(c, up)
         end)
 
-      assert eventually(fn -> up?(client) end)
-      assert eventually(fn -> server_peers(listener) != [] end)
-      [server] = server_peers(listener)
-      _ = relay
+      _ = {relay, listener}
 
-      assert Hermetic.info(client).shared == Hermetic.info(server).shared,
-             "one in the middle made the client share #{inspect(Hermetic.info(client).shared)}, " <>
-               "the server #{inspect(Hermetic.info(server).shared)}"
+      # Fixed: :ready carries the server's proof over its shape, so the
+      # rewritten one is refused and the client never comes up on it.
+      refute eventually(fn -> up?(client) end, 25),
+             "one in the middle rewrote the server's shape and the client took it"
     end
   end
 
@@ -488,6 +472,7 @@ defmodule Hermetic.ShapesAttackTest do
 
         {:ok, {:proof, nil, bytes}} = Wire.recv_term(s, 2_000)
         assert {%{}, ^shape} = :erlang.binary_to_term(bytes)
+        ready = with {:ready, shape} <- ready, do: Wire.ready(shape)
         :ok = Wire.send_term(s, ready)
         assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000), inspect(ready)
         refute up?(client)
@@ -509,7 +494,7 @@ defmodule Hermetic.ShapesAttackTest do
 
       {:ok, {:proof, nil, bytes}} = Wire.recv_term(s, 2_000)
       assert {%{}, nil} = :erlang.binary_to_term(bytes)
-      :ok = Wire.send_term(s, {:ready, V1.__hermetic__(:shape)})
+      :ok = Wire.send_term(s, Wire.ready(V1.__hermetic__(:shape)))
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
       refute up?(client)
     end
@@ -589,10 +574,15 @@ defmodule Hermetic.ShapesAttackTest do
         :ok = Wire.send_term(s, {:proof, nil, payload})
 
         case Wire.recv_term(s) do
-          {:ok, {:ready, nil}} -> :ok
-          {:ok, {:ready, theirs}} -> assert theirs == mine
-          {:ok, {:refused, r}} -> assert is_atom(r)
-          {:error, _} -> :ok
+          {:ok, {:ready, bytes, _}} ->
+            theirs = :erlang.binary_to_term(bytes)
+            assert theirs == nil or theirs == mine
+
+          {:ok, {:refused, r}} ->
+            assert is_atom(r)
+
+          {:error, _} ->
+            :ok
         end
 
         Enum.each(then, &:gen_tcp.send(s, &1))
@@ -634,7 +624,7 @@ defmodule Hermetic.ShapesAttackTest do
                 frequency([
                   {4,
                    one_of([constant(nil), constant(mine), hostile_shape(mine)])
-                   |> map(&:erlang.term_to_binary({:ready, &1}))},
+                   |> map(&:erlang.term_to_binary(Wire.ready(&1)))},
                   {2, frame()}
                 ]),
               max_runs: @runs

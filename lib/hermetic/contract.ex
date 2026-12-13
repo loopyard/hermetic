@@ -54,8 +54,9 @@ defmodule Hermetic.Contract do
 
   A described hello is a map with only those keys (an optional one may be
   left out), checked before `authenticate:` sees it. A contract that
-  describes no hello takes only `%{}`. With a `secret:`, a hello is sent
-  only to a side that has proven it holds the secret, and decoded only
+  describes no hello takes only `%{}`. With a `secret:`, the server
+  proves itself first and its hello goes with that proof; the client's
+  hello goes only to a server that has proven itself. Each is decoded only
   once its sender has. Secrets do not belong in a hello: see `secret:` in
   `Hermetic.listen/1`.
 
@@ -171,7 +172,26 @@ defmodule Hermetic.Contract do
 
     by_name = Map.new(messages, &{&1.name, &1})
     hellos = hellos!(env.module, Module.get_attribute(env.module, :hermetic_hellos))
-    shape = shape(name, pins, messages, hellos)
+
+    shape =
+      try do
+        shape(name, pins, messages, hellos)
+      rescue
+        ArgumentError ->
+          reraise CompileError,
+                  [description: "#{inspect(env.module)}: pins must be plain data"],
+                  __STACKTRACE__
+      end
+
+    # A peer whose contract differs is sent this in the handshake, which
+    # caps frames at max_hello (64 KB) until both sides are proven.
+    if byte_size(:erlang.term_to_binary(shape)) > 48_000,
+      do:
+        raise(CompileError,
+          description:
+            "#{inspect(env.module)}: too many messages to negotiate in a handshake; " <>
+              "split it into contracts of a thousand messages or fewer"
+        )
 
     quote do
       @doc false
@@ -200,28 +220,23 @@ defmodule Hermetic.Contract do
   end
 
   @doc """
-  Everything a contract is, as plain data with no atoms in it (an atom is
-  written `{"name"}`), so a peer's can be decoded without making atoms
-  and compared with this side's as it is.
+  What a contract is, as a peer is sent it: its name, and a digest of its
+  pins, its hellos and each message. A digest is a hash of the exact
+  canonical bytes (`Hermetic.Canonical`), so `1` and `1.0`, or an atom and
+  a tuple, never pass for each other, and a contract of hundreds of
+  messages is still a few kilobytes.
   """
   def shape(name, pins, messages, hellos) do
     %{
       "name" => name,
-      "pins" => plain(pins),
-      "hello" => plain(hellos),
-      "messages" => Map.new(messages, &{Atom.to_string(&1.name), plain(Map.delete(&1, :name))})
+      "pins" => digest(pins),
+      "hello" => digest(hellos),
+      "messages" => Map.new(messages, &{Atom.to_string(&1.name), digest(Map.delete(&1, :name))})
     }
   end
 
-  defp plain(v) when is_boolean(v) or is_nil(v), do: v
-  defp plain(v) when is_atom(v), do: {Atom.to_string(v)}
-  defp plain(v) when is_list(v), do: Enum.map(v, &plain/1)
-
-  defp plain(v) when is_tuple(v),
-    do: v |> Tuple.to_list() |> Enum.map(&plain/1) |> List.to_tuple()
-
-  defp plain(v) when is_map(v), do: Map.new(v, fn {k, x} -> {plain(k), plain(x)} end)
-  defp plain(v), do: v
+  defp digest(term),
+    do: :crypto.hash(:sha256, Hermetic.Canonical.encode(term)) |> binary_part(0, 16)
 
   @doc """
   How two contracts (modules, or shapes as `__hermetic__(:shape)` gives
@@ -239,9 +254,10 @@ defmodule Hermetic.Contract do
     names = fn m -> m |> Map.keys() |> Enum.sort() end
 
     %{
-      same?: left["name"] == right["name"] and left["pins"] == right["pins"],
-      shared: for(n <- names.(l), Map.get(r, n) == l[n], do: n),
-      changed: for(n <- names.(l), Map.has_key?(r, n), r[n] != l[n], do: n),
+      same?: left["name"] === right["name"] and left["pins"] === right["pins"],
+      same_hello?: left["hello"] === right["hello"],
+      shared: for(n <- names.(l), Map.get(r, n) === l[n], do: n),
+      changed: for(n <- names.(l), Map.has_key?(r, n), r[n] !== l[n], do: n),
       only_left: for(n <- names.(l), not Map.has_key?(r, n), do: n),
       only_right: for(n <- names.(r), not Map.has_key?(l, n), do: n)
     }
@@ -271,7 +287,7 @@ defmodule Hermetic.Contract do
       %{"name" => ^my_name, "pins" => ^my_pins, "messages" => messages} when is_map(messages) ->
         shared =
           for {name, definition} <- my_messages,
-              Map.get(messages, name) == definition,
+              Map.get(messages, name) === definition,
               into: MapSet.new(),
               do: String.to_existing_atom(name)
 

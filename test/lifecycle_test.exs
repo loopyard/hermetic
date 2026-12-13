@@ -190,7 +190,7 @@ defmodule Hermetic.LifecycleTest do
     spawn_link(fn ->
       {:ok, s} = :gen_tcp.accept(l)
       :ok = Hermetic.Test.Wire.welcome(s)
-      :ok = :gen_tcp.send(s, :erlang.term_to_binary({:ready, nil}))
+      :ok = Hermetic.Test.Wire.send_term(s, Hermetic.Test.Wire.ready())
       Process.sleep(:infinity)
     end)
 

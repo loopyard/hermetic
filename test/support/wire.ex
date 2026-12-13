@@ -27,7 +27,8 @@ defmodule Hermetic.Test.Wire do
   A client by hand, holding no secret: says hello, and when welcomed
   sends `hello` (and `shape:`, nil by default) with its proof (nil unless
   `proof:` says otherwise). Gives the socket and what the server said
-  last: `{:ready, shape}`, or `{:refused, reason}` at either step.
+  last: `{:ready, shape}` (its shape decoded, its proof dropped), or
+  `{:refused, reason}` at either step.
 
   Options: `contract:` (whose name and fingerprint to send), `name:`,
   `print:`, `first:` (a whole first frame instead), `hello:`, `shape:`,
@@ -50,6 +51,7 @@ defmodule Hermetic.Test.Wire do
         :ok = send_term(s, {:proof, Keyword.get(opts, :proof), bytes})
 
         case recv_term(s) do
+          {:ok, {:ready, shape, _mac}} -> {s, {:ready, :erlang.binary_to_term(shape)}}
           {:ok, answer} -> {s, answer}
           error -> {s, error}
         end
@@ -61,7 +63,7 @@ defmodule Hermetic.Test.Wire do
 
   @doc """
   As a server by hand: read the client's hello, welcome it with the same
-  fingerprint, read its proof. The test says `{:ready, nil}` after.
+  fingerprint, read its proof. The test sends `ready/1` after.
   """
   def welcome(s, hello \\ %{}) do
     {:ok, {:hello, 2, _name, print, _nonce}} = recv_term(s, :infinity)
@@ -73,4 +75,7 @@ defmodule Hermetic.Test.Wire do
     {:ok, {:proof, _mac, _bytes}} = recv_term(s, :infinity)
     :ok
   end
+
+  @doc "A server's `:ready`, unproven: with `shape` when fingerprints differ."
+  def ready(shape \\ nil), do: {:ready, :erlang.term_to_binary(shape), nil}
 end

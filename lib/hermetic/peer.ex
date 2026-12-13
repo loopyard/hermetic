@@ -12,7 +12,7 @@ defmodule Hermetic.Peer do
       client -> server   {:hello, 2, contract_name, fingerprint, nonce}
       server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
       client -> server   {:proof, proof, bytes of {hello, shape | nil}}
-      server -> client   {:ready, shape | nil} | {:refused, reason}
+      server -> client   {:ready, bytes of shape | nil, proof} | {:refused, reason}
       either way         {:call, ref, message}
                          {:reply, ref, reply} | {:fail, ref, reason}
                          {:cast, message}
@@ -24,9 +24,10 @@ defmodule Hermetic.Peer do
   of its term, so its proof can be checked before it is decoded. Until the
   handshake is done, frames are capped at `max_hello` (64 KB).
 
-  When the fingerprints differ, each side sends its contract's shape, the
-  client with its proof and the server with `:ready`, each only to a side
-  that has proven itself, and both speak only the messages the two shapes
+  When the fingerprints differ, each side sends its contract's shape (a
+  digest of each message, `Hermetic.Contract.shape/4`), the client with
+  its proof and the server with `:ready` and a proof of its own, each only
+  to a side that has proven itself, and both speak only the messages the two shapes
   describe alike (`Hermetic.Contract.shared/2`).
 
   Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
@@ -257,12 +258,12 @@ defmodule Hermetic.Peer do
          {:ok, frame} <- recv_or_close(t, timeout),
          {:ok, answer} <- decode_or_close(t, frame) do
       case answer do
-        {:ready, nil} when same ->
-          {:ok, t, :all, their}
-
-        {:ready, shape} when not same ->
-          case Hermetic.Contract.shared(contract, shape) do
-            {:ok, shared} -> {:ok, t, shared, their}
+        {:ready, bytes, mac} when is_binary(bytes) ->
+          with :ok <- proven(secret, :ready, transcript, bytes, mac),
+               {:ok, shape} <- Codec.decode(bytes),
+               {:ok, shared} <- ready(contract, same, shape) do
+            {:ok, t, shared, their}
+          else
             {:error, reason} -> refuse(t, reason)
           end
 
@@ -274,6 +275,13 @@ defmodule Hermetic.Peer do
       end
     end
   end
+
+  defp ready(_contract, true, nil), do: {:ok, :all}
+
+  defp ready(contract, false, shape) when shape != nil,
+    do: Hermetic.Contract.shared(contract, shape)
+
+  defp ready(_contract, _same, _shape), do: {:error, :not_ready}
 
   defp welcomed(t, answer) do
     case answer do
@@ -323,7 +331,7 @@ defmodule Hermetic.Peer do
     if is_binary(mac) and byte_size(mac) == 32 and
          :crypto.hash_equals(mac, mac(secret, side, transcript, hello)),
        do: :ok,
-       else: {:error, if(side == :server, do: :server_not_proven, else: :not_allowed)}
+       else: {:error, if(side == :client, do: :not_allowed, else: :server_not_proven)}
   end
 
   # The other side's hello: decoded, then checked against the contract.
@@ -384,8 +392,9 @@ defmodule Hermetic.Peer do
            :ok <- Codec.hello(state.contract.__hermetic__(:hello)[:client], their),
            {:ok, id, assigns} <- authenticate(state.opts, their),
            :ok <- register(state.opts, id),
-           ready =
-             {:ready, if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))},
+           shape =
+             Codec.encode(if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))),
+           ready = {:ready, shape, mac(secret, :ready, transcript, shape)},
            :ok <- Transport.send(t, Codec.encode(ready)) do
         {:ok, shared, their, id, assigns}
       end

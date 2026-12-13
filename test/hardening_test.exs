@@ -163,7 +163,7 @@ defmodule Hermetic.HardeningTest do
       end
 
       honest = &:crypto.mac(:hmac, :sha256, @secret, ["hermetic client", 0, &1])
-      assert {{:ready, nil}, recorded} = handshake.(honest)
+      assert {{:ready, _shape, _proof}, recorded} = handshake.(honest)
       assert {{:refused, :not_allowed}, _} = handshake.(fn _ -> recorded end)
     end
   end
@@ -181,7 +181,7 @@ defmodule Hermetic.HardeningTest do
 
     test "a contract's fingerprint does not move" do
       # Pinned: a change here means peers built before and after it refuse each other.
-      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "LAL18GTf6Sj8orHN"
+      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "nN1hkovRYBvjkcE2"
     end
   end
 

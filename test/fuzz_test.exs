@@ -89,7 +89,7 @@ defmodule Hermetic.FuzzTest do
 
   defp allowed?(:ping), do: true
   defp allowed?(:pong), do: true
-  defp allowed?({:ready, nil}), do: true
+  defp allowed?({:ready, _shape, _proof}), do: true
   defp allowed?({:refused, _}), do: true
   defp allowed?({:welcome, _, _, _, _}), do: true
   defp allowed?({:reply, _, _}), do: true
@@ -306,7 +306,7 @@ defmodule Hermetic.FuzzTest do
 
   defp ready_never_came(s) do
     case :gen_tcp.recv(s, 0, 50) do
-      {:ok, frame} -> :erlang.binary_to_term(frame) != {:ready, nil}
+      {:ok, frame} -> not match?({:ready, _, _}, :erlang.binary_to_term(frame))
       {:error, _} -> true
     end
   end
@@ -325,7 +325,8 @@ defmodule Hermetic.FuzzTest do
         {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
         {:ok, ready} = :gen_tcp.recv(s, 0, 1_000)
-        assert {:ready, nil} = :erlang.binary_to_term(ready)
+        assert {:ready, shape, _} = :erlang.binary_to_term(ready)
+        assert :erlang.binary_to_term(shape) == nil
 
         spray(s, frames)
         :gen_tcp.close(s)
