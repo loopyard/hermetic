@@ -141,9 +141,8 @@ defmodule Hermetic.HardeningTest do
         {:welcome, 1, theirs, server_nonce, _mac} = :erlang.binary_to_term(frame)
 
         transcript =
-          :erlang.term_to_binary(
-            {:greeting, 1, fingerprint, nonce, server_nonce, hello, theirs},
-            [:deterministic]
+          Hermetic.Canonical.encode(
+            {:greeting, 1, fingerprint, nonce, server_nonce, hello, theirs}
           )
 
         proof = proof_for.(transcript)
@@ -155,6 +154,23 @@ defmodule Hermetic.HardeningTest do
       honest = &:crypto.mac(:hmac, :sha256, @secret, ["hermetic client", 0, &1])
       assert {:ready, recorded} = handshake.(honest)
       assert {{:refused, :not_allowed}, _} = handshake.(fn _ -> recorded end)
+    end
+  end
+
+  describe "the canonical encoding fingerprints and proofs hash" do
+    test "is fixed bytes, so two OTP releases always agree" do
+      # Written out by hand: if this changes, every fingerprint changes.
+      assert Hermetic.Canonical.encode({:a, 1, "x", [], %{b: 2.0}}) ==
+               <<?t, 5::32, ?a, 1::32, "a", ?i, 1::32, "1", ?b, 1::32, "x", ?l, 0::32, ?m, 1::32,
+                 ?a, 1::32, "b", ?f, 2.0::float-64>>
+
+      assert Hermetic.Canonical.encode(%{b: 1, a: 2}) == Hermetic.Canonical.encode(%{a: 2, b: 1})
+      assert_raise ArgumentError, fn -> Hermetic.Canonical.encode(self()) end
+    end
+
+    test "a contract's fingerprint does not move" do
+      # Pinned: a change here means peers built before and after it refuse each other.
+      assert Hermetic.Test.V1.__hermetic__(:fingerprint) == "mYp2V3aQkL9N2GRE"
     end
   end
 

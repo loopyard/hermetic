@@ -215,10 +215,9 @@ defmodule Hermetic.Peer do
   # What each side's proof covers: everything said in the handshake, so a
   # proof cannot be replayed into another handshake or another contract.
   defp transcript(name, contract, client_nonce, server_nonce, client_hello, server_hello) do
-    :erlang.term_to_binary(
+    Hermetic.Canonical.encode(
       {name, contract.__hermetic__(:version), contract.__hermetic__(:fingerprint), client_nonce,
-       server_nonce, client_hello, server_hello},
-      [:deterministic]
+       server_nonce, client_hello, server_hello}
     )
   end
 

@@ -155,7 +155,7 @@ defmodule Hermetic.Contract do
   def fingerprint(name, version, messages, hellos \\ %{client: nil, server: nil}) do
     term = {name, version, Enum.sort_by(messages, & &1.name), hellos.client, hellos.server}
 
-    :crypto.hash(:sha256, :erlang.term_to_binary(term, [:deterministic]))
+    :crypto.hash(:sha256, Hermetic.Canonical.encode(term))
     |> binary_part(0, 12)
     |> Base.url_encode64(padding: false)
   end
