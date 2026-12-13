@@ -16,6 +16,8 @@ defmodule Hermetic.Codec do
 
   @default_bytes 65_536
   @default_items 1_000
+  @default_plain 10_000
+  @plain_depth 16
   @min_int -Bitwise.bsl(1, 63)
   @max_int Bitwise.bsl(1, 63) - 1
 
@@ -128,7 +130,51 @@ defmodule Hermetic.Codec do
       end)
   end
 
+  def valid?({:map_of, key, value, opts}, v) when is_map(v) and not is_struct(v) do
+    map_size(v) <= Keyword.get(opts, :max, @default_items) and
+      Enum.all?(v, fn {k, x} -> valid?(key, k) and valid?(value, x) end)
+  end
+
+  def valid?({:tuple, types}, v) when is_tuple(v) and tuple_size(v) == length(types),
+    do: types |> Enum.zip(Tuple.to_list(v)) |> Enum.all?(fn {type, x} -> valid?(type, x) end)
+
+  def valid?({:plain, opts}, v),
+    do: json(v, Keyword.get(opts, :max, @default_plain), @plain_depth) != false
+
   def valid?(_type, _v), do: false
+
+  # Plain data as JSON has it, counted as it is walked: what is left of the
+  # `max` items it may hold, or false at the first thing it may not.
+  defp json(_v, left, _depth) when left <= 0, do: false
+  defp json(_v, _left, depth) when depth < 0, do: false
+
+  defp json(v, left, _depth) when is_binary(v),
+    do: if(String.valid?(v), do: left - 1, else: false)
+
+  defp json(v, left, _depth) when is_number(v) or is_boolean(v) or is_nil(v), do: left - 1
+  defp json([], left, _depth), do: left - 1
+
+  defp json([v | rest], left, depth) do
+    with left when left != false <- json(v, left, depth - 1),
+         do: if(is_list(rest), do: json(rest, left, depth), else: false)
+  end
+
+  defp json(v, left, depth) when is_map(v) and not is_struct(v) do
+    Enum.reduce_while(v, left - 1, fn
+      {k, x}, left when is_binary(k) ->
+        with left when left != false <- json(k, left, depth - 1),
+             left when left != false <- json(x, left, depth - 1) do
+          {:cont, left}
+        else
+          _ -> {:halt, false}
+        end
+
+      _, _ ->
+        {:halt, false}
+    end)
+  end
+
+  defp json(_v, _left, _depth), do: false
 
   defp items?([], _type, _left), do: true
 

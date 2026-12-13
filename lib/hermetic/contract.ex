@@ -29,6 +29,14 @@ defmodule Hermetic.Contract do
     * `{:one_of, [values]}`: one of these atoms, integers or strings
     * `{:list, type}` (`max:` items, default 1,000)
     * `{:map, [field: type]}`: a map with exactly these atom keys
+    * `{:map_of, key_type, value_type}`: a map of any keys of one type to
+      values of another (`max:` entries, default 1,000), as
+      `{:map_of, key, value, max: n}`
+    * `{:tuple, [types]}`: a tuple of these, in order
+    * `:plain`: data with no fixed shape, as JSON has: strings, numbers,
+      booleans, nil, and lists and string-keyed maps of them (`max:` items
+      in all, default 10,000; at most 16 deep). For reports and facts that
+      one side only shows or stores.
     * `{:optional, type}`: the type, or `nil`
 
   Process ids, references, ports and functions are never a type, so they
@@ -213,11 +221,28 @@ defmodule Hermetic.Contract do
     integer: [:min, :max],
     float: [],
     boolean: [],
-    list: [:max]
+    list: [:max],
+    map_of: [:max],
+    plain: [:max]
   }
 
   @doc false
   def type!(_module, _name, type) when type in @scalars, do: {type, []}
+  def type!(_module, _name, :plain), do: {:plain, []}
+
+  def type!(module, name, {:plain, opts}) when is_list(opts),
+    do: {:plain, options!(module, name, :plain, opts)}
+
+  def type!(module, name, {:map_of, key, value}),
+    do: type!(module, name, {:map_of, key, value, []})
+
+  def type!(module, name, {:map_of, key, value, opts}) when is_list(opts),
+    do:
+      {:map_of, type!(module, name, key), type!(module, name, value),
+       options!(module, name, :map_of, opts)}
+
+  def type!(module, name, {:tuple, types}) when is_list(types) and types != [],
+    do: {:tuple, Enum.map(types, &type!(module, name, &1))}
 
   def type!(module, name, {type, opts}) when type in @scalars and is_list(opts),
     do: {type, options!(module, name, type, opts)}
