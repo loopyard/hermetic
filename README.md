@@ -103,6 +103,19 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **Versions.** A contract module is one version, and a version once used never changes. Peers say which versions they speak, and use the highest both share, so old and new nodes talk through a rollout.
 
+## Encryption, and where it runs today
+
+Hermetic's first use is between Loopyard's relays and its main server, inside Fly.io's private network. Fly encrypts that network with WireGuard between machines, so for now Hermetic runs over plain TCP there, and the network does the encrypting. Hermetic itself has not been layered with encryption in that setup.
+
+That's fine on a private network you trust to be private. Anywhere else, the wire needs its own encryption and each side needs to know who the other really is. The transport already speaks TLS (`transport: :ssl`, with options passed straight to Erlang's `:ssl`). What's missing is everything around it:
+
+- **A root of trust.** A private certificate authority per deployment, so peers trust each other's certificates and nobody else's, not the public web's.
+- **A certificate per node**, issued by that authority, with mutual TLS: the server checks the client as carefully as the client checks the server.
+- **Identity from the certificate.** Today a peer says who it is in its hello (`authenticate:` checks a token). With mutual TLS, who a peer is comes from the certificate it proved, which can't be replayed.
+- **Rotation and revocation** without taking the fleet down.
+
+Hermetic could ship small tooling for this (make an authority, issue a node certificate, wire both into `connect/1` and `listen/1`), or lean on existing tools such as smallstep's `step-ca`. Not decided yet. Until then: plain TCP only inside a network that's already encrypted, and TLS with certificates you manage everywhere else.
+
 ## Status
 
 Early. Working today: contracts, routers with compile-time checks, call, cast, monitor, TCP and TLS, heartbeats, reconnects, versions, identity on connect. Next: acknowledged streams for messages that must not be lost, bounded queues with a policy per stream, a WebSocket transport, a contract lock file that fails the build when a published version changes, and a test kit that cuts, delays and drops connections on command.
