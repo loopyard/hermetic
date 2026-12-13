@@ -92,9 +92,11 @@ defmodule Hermetic do
 
   @doc """
   Be told when `peer` connects or disconnects: `{:hermetic, peer, :up}`
-  and `{:hermetic, peer, :down}`. Gives its status now.
+  and `{:hermetic, peer, :down}`, or `{:hermetic, peer, :replaced}` when
+  another connection took its identity (it then stops reconnecting).
+  Gives its status now.
   """
-  @spec monitor(peer()) :: :up | :down
+  @spec monitor(peer()) :: :up | :down | :replaced
   def monitor(peer), do: GenServer.call(peer, {:monitor, self()})
 
   @doc "What a peer knows of itself: status, id, version, their hello, calls waiting."

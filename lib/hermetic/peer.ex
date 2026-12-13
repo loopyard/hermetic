@@ -15,6 +15,8 @@ defmodule Hermetic.Peer do
                          {:reply, ref, reply} | {:fail, ref, reason}
                          {:cast, message}
                          :ping | :pong
+      server -> client   :replaced (another connection took this identity;
+                         the client stops reconnecting)
 
   Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
   or not an envelope, ends the connection: a peer that sends one is broken
@@ -79,6 +81,7 @@ defmodule Hermetic.Peer do
       inbox: nil,
       last_heard: now(),
       attempt: 0,
+      connector: nil,
       opts: opts
     }
 
@@ -113,53 +116,63 @@ defmodule Hermetic.Peer do
     end
   end
 
+  # Dialing and the handshake happen in a process of their own, so this
+  # peer answers `info`, `monitor` and `call` (with :disconnected) however
+  # long a dead network takes to fail. The socket is handed over when the
+  # welcome has come.
   defp connect(state) do
+    me = self()
     opts = state.opts
+    contracts = state.contracts
+    hello = {:hello, state.name, Map.keys(contracts), state.hello}
+
+    {pid, _ref} =
+      spawn_monitor(fn ->
+        case handshake(opts, contracts, hello) do
+          {:ok, t, version, their} ->
+            :ok = Transport.give(t, me)
+            send(me, {:connected, self(), t, version, their})
+
+          {:error, reason} ->
+            send(me, {:not_connected, self(), reason})
+        end
+      end)
+
+    %{state | connector: pid}
+  end
+
+  defp handshake(opts, contracts, hello) do
     kind = Keyword.get(opts, :transport, :tcp)
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
+    host = Keyword.fetch!(opts, :host)
+    port = Keyword.fetch!(opts, :port)
 
-    hello = {:hello, state.name, Map.keys(state.contracts), state.hello}
+    with {:ok, t} <- Transport.connect(kind, host, port, opts, timeout),
+         :ok <- Transport.send(t, Codec.encode(hello)),
+         {:ok, frame} <- recv_or_close(t, timeout),
+         {:ok, answer} <- decode_or_close(t, frame) do
+      case answer do
+        {:welcome, version, their} when is_map_key(contracts, version) ->
+          if plain?(their), do: {:ok, t, version, their}, else: refuse(t, :bad_hello)
 
-    result =
-      with {:ok, t} <-
-             Transport.connect(
-               kind,
-               Keyword.fetch!(opts, :host),
-               Keyword.fetch!(opts, :port),
-               opts,
-               timeout
-             ),
-           :ok <- Transport.send(t, Codec.encode(hello)),
-           {:ok, frame} <- Transport.recv(t, timeout),
-           {:ok, answer} <- Codec.decode(frame) do
-        case answer do
-          {:welcome, version, their} when is_map_key(state.contracts, version) ->
-            if plain?(their), do: {:ok, t, version, their}, else: refuse(t, :bad_hello)
+        {:refused, reason} when is_atom(reason) ->
+          refuse(t, {:refused, reason})
 
-          {:refused, reason} when is_atom(reason) ->
-            Transport.close(t)
-            {:error, {:refused, reason}}
-
-          _ ->
-            refuse(t, :not_a_welcome)
-        end
+        _ ->
+          refuse(t, :not_a_welcome)
       end
-
-    case result do
-      {:ok, t, version, their} ->
-        up(%{
-          state
-          | transport: t,
-            contract: state.contracts[version],
-            their_hello: their,
-            attempt: 0
-        })
-
-      {:error, reason} ->
-        Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")
-        retry(state)
     end
   end
+
+  defp recv_or_close(t, timeout), do: Transport.recv(t, timeout) |> close_on_error(t)
+  defp decode_or_close(t, frame), do: Codec.decode(frame) |> close_on_error(t)
+
+  defp close_on_error({:error, _} = error, t) do
+    Transport.close(t)
+    error
+  end
+
+  defp close_on_error(ok, _t), do: ok
 
   defp refuse(t, reason) do
     Transport.close(t)
@@ -251,16 +264,21 @@ defmodule Hermetic.Peer do
       GenServer.reply(from, {:error, :disconnected})
     end
 
+    # A client told it was replaced stops: another process holds its
+    # identity now, and fighting it back would only swap them forever.
+    status = if state.role == :client and reason == :replaced, do: :replaced, else: :down
+
     if state.status == :up do
       Logger.debug("hermetic: #{state.name}: connection ended: #{inspect(reason)}")
-      tell(state, :down)
+      tell(state, status)
     end
 
-    state = %{state | status: :down, transport: nil, pending: %{}, inbox: nil}
+    state = %{state | status: status, transport: nil, pending: %{}, inbox: nil}
 
-    case state.role do
-      :client -> retry(state)
-      :server -> exit_soon(state)
+    case {state.role, status} do
+      {:client, :replaced} -> state
+      {:client, :down} -> retry(state)
+      {:server, _} -> exit_soon(state)
     end
   end
 
@@ -319,8 +337,32 @@ defmodule Hermetic.Peer do
   # ---- what arrives ----
 
   @impl true
-  def handle_info(:connect, %{status: :down, role: :client} = state),
+  def handle_info(:connect, %{status: :down, role: :client, connector: nil} = state),
     do: {:noreply, connect(state)}
+
+  def handle_info({:connected, pid, t, version, their}, %{connector: pid} = state) do
+    state = %{state | connector: nil}
+
+    {:noreply,
+     up(%{
+       state
+       | transport: t,
+         contract: state.contracts[version],
+         their_hello: their,
+         attempt: 0
+     })}
+  end
+
+  def handle_info({:not_connected, pid, reason}, %{connector: pid} = state) do
+    Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")
+    {:noreply, retry(%{state | connector: nil})}
+  end
+
+  # From a connector this peer no longer waits for.
+  def handle_info({:connected, _pid, t, _version, _their}, state) do
+    Transport.close(t)
+    {:noreply, state}
+  end
 
   def handle_info(:connect, state), do: {:noreply, state}
 
@@ -331,6 +373,7 @@ defmodule Hermetic.Peer do
       "hermetic: #{state.name}: replaced by a newer connection from #{inspect(state.id)}"
     )
 
+    if state.status == :up, do: send_frame(state, :replaced)
     {:noreply, down(state, :replaced)}
   end
 
@@ -364,6 +407,12 @@ defmodule Hermetic.Peer do
   def handle_info({:answer, task, frame}, state) do
     if state.status == :up and is_map_key(state.running, task), do: send_frame(state, frame)
     {:noreply, state}
+  end
+
+  def handle_info({:DOWN, _mref, :process, pid, reason}, %{connector: pid} = state)
+      when reason != :normal do
+    Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")
+    {:noreply, retry(%{state | connector: nil})}
   end
 
   def handle_info({:DOWN, mref, :process, pid, _}, state) do
@@ -421,6 +470,7 @@ defmodule Hermetic.Peer do
   end
 
   defp arrived(:pong, state), do: {:ok, state}
+  defp arrived(:replaced, %{role: :client} = state), do: {:close, :replaced, state}
 
   defp arrived({:call, ref, message}, state) when is_integer(ref) do
     max_calls = Keyword.get(state.opts, :max_calls, 100)
