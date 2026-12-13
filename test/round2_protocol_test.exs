@@ -6,10 +6,10 @@ defmodule Hermetic.Round2ProtocolTest do
   in the middle of plain TCP or of TLS the client doesn't verify, a
   replayer, or a client that holds the secret.
 
-  Tests tagged `@tag :red` fail against af64406: each is code that
-  contradicts a documented claim, with the attack, impact, severity and
-  a suggested fix beside it. The tests under "held up" pass: they are
-  attacks that failed, kept so they stay failed.
+  The tests under "decoded before proof" and "over TLS 1.2" were red
+  against af64406, each code that contradicted a documented claim; they
+  now hold the fix. The tests under "held up" are attacks that failed,
+  kept so they stay failed.
   """
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
@@ -107,7 +107,8 @@ defmodule Hermetic.Round2ProtocolTest do
   # ------------------------------------------------------------------
 
   describe "decoded before proof" do
-    @tag :red
+    # Were red: fixed by reading the handshake frames as bytes
+    # (Hermetic.Frame) until the other side has proven itself.
     test "a server decodes a stranger's first frame, whole, before anything is proven" do
       # BUG (claim vs. code). docs/spec.md S2: "nothing from an unproven
       # peer decoded at all"; S3: a stranger "can't make either side
@@ -154,7 +155,6 @@ defmodule Hermetic.Round2ProtocolTest do
                "#{inspect(blown_up)} bytes before anything was proven"
     end
 
-    @tag :red
     test "a client decodes a fake server's whole welcome before the server has proven itself" do
       # BUG (claim vs. code), the client's side of the one above. S3: a
       # server that can't prove the secret "can't make either side decode
@@ -259,41 +259,13 @@ defmodule Hermetic.Round2ProtocolTest do
   # ------------------------------------------------------------------
 
   describe "over TLS 1.2" do
-    @tag :red
-    test "a stranger's hello crashes the server peer instead of being answered" do
-      # BUG. `Transport.binding/1` matches `{:ok, [material]}` from
-      # `:ssl.export_key_materials/4`. On a TLS 1.2 session OTP's ssl
-      # (11.7.3) gives `{:ok, material}`, a bare binary, so the match
-      # raises. Neither Hermetic nor the docs say TLS 1.3 only: both sides
-      # default to offering 1.3 and 1.2, and `socket:` may narrow it.
-      #
-      # Attack: a stranger with no secret offers only TLS 1.2 and sends a
-      # hello naming the contract. The server peer raises a MatchError in
-      # `welcome/1` (via `transcript/6`) and dies with an error-level
-      # crash report: one per connection, as fast as the stranger can
-      # connect. The listener survives (peers are :temporary), so S4
-      # holds, but this is a stranger making Hermetic raise, not refuse.
-      # A client configured for TLS 1.2 (or talking to a server that is)
-      # never connects: the server peer dies before it answers, and the
-      # client's connector computes its binding with the same match, so
-      # it would raise too. It retries forever.
-      #
-      # Impact: unbounded error-level crash reports from a stranger; TLS
-      # 1.2 peers can't interoperate at all. Severity LOW (log flood,
-      # availability for 1.2-only deployments).
-      #
-      # Fix: don't just accept `{:ok, material}`. OTP's ssl has no
-      # extended master secret (RFC 7627; there is no
-      # `extended_master_secret` anywhere in ssl-11.7.3), so a TLS 1.2
-      # exporter is PRF(master_secret, client_random <> server_random),
-      # not tied to the certificates or the handshake; with a client
-      # that doesn't verify certificates and RSA or bad-group DHE key
-      # exchange, triple-handshake style attacks make two sessions share
-      # it, and the relay protection docs/security.md promises "over TLS"
-      # would fail. Pin `versions: [:"tlsv1.3"]` in `Transport` for both
-      # sides (or check `:ssl.connection_information(s, [:protocol])`
-      # after the TLS handshake and refuse anything else with a reason),
-      # and say "TLS 1.3" in the docs.
+    # Was red: `Transport.binding/1` matched `{:ok, [material]}`, and on a
+    # TLS 1.2 session OTP gives a bare binary, so a stranger offering 1.2
+    # made the server peer raise. Accepting the bare binary would not do:
+    # OTP's ssl has no extended master secret, so a TLS 1.2 exporter is
+    # not tied to the handshake, and the relay protection would fail.
+    # Fixed by speaking TLS 1.3 only, on both sides.
+    test "a stranger offering only TLS 1.2 is turned away by TLS, and nothing raises" do
       server_tls = [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"]
 
       {_listener, port} =
@@ -309,7 +281,7 @@ defmodule Hermetic.Round2ProtocolTest do
 
       log =
         capture_log(fn ->
-          {:ok, s} =
+          result =
             :ssl.connect(~c"127.0.0.1", port, [
               :binary,
               packet: 4,
@@ -318,53 +290,31 @@ defmodule Hermetic.Round2ProtocolTest do
               versions: [:"tlsv1.2"]
             ])
 
-          hello = Wire.hello("greeting", Wire.print(Greeting))
-          :ok = :ssl.send(s, :erlang.term_to_binary(hello))
-          answer = :ssl.recv(s, 0, 2_000)
-          send(self(), {:answer, answer})
+          send(self(), {:result, result})
           Process.sleep(200)
         end)
 
-      assert_received {:answer, answer}
-
-      refute log =~ "MatchError",
-             "a stranger's TLS 1.2 hello made the server peer raise:\n" <>
-               String.slice(log, 0, 600)
-
-      assert {:ok, frame} = answer, "the server closed instead of answering: #{inspect(answer)}"
-      assert {:welcome, _, _, _, _} = :erlang.binary_to_term(frame)
+      assert_received {:result, {:error, {:tls_alert, {:protocol_version, _}}}}
+      refute log =~ "MatchError"
     end
 
-    @tag :red
-    test "a client that offers only TLS 1.2 never connects" do
-      # The same bug, from a legitimate client: see the test above.
-      server_tls = [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"]
-
-      {_listener, port} =
-        listen(
-          contract: Greeting,
-          router: GreetingRouter,
-          transport: :ssl,
-          socket: server_tls,
-          secret: @secret,
-          hello: %{site: "here"},
-          authenticate: fn h -> {:ok, h.id, %{tier: :free}} end
+    test "a client asking for TLS 1.2 is refused at start, with a reason" do
+      assert_raise ArgumentError, ~r/TLS 1.3 only/, fn ->
+        Hermetic.Transport.private!(
+          :ssl,
+          "example.com",
+          [socket: [verify: :verify_none, versions: [:"tlsv1.2"]]],
+          :client
         )
+      end
 
-      capture_log(fn ->
-        client =
-          dial(port,
-            contract: Greeting,
-            transport: :ssl,
-            socket: [verify: :verify_none, versions: [:"tlsv1.2"]],
-            secret: @secret,
-            hello: %{id: "node-1"}
-          )
-
-        send(self(), {:up, eventually(fn -> Hermetic.info(client).status == :up end, 50)})
-      end)
-
-      assert_received {:up, true}
+      assert :ok =
+               Hermetic.Transport.private!(
+                 :ssl,
+                 "example.com",
+                 [socket: [versions: [:"tlsv1.3"]]],
+                 :client
+               )
     end
   end
 end

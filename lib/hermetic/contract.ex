@@ -185,12 +185,15 @@ defmodule Hermetic.Contract do
 
     # A peer whose contract differs is sent this in the handshake, which
     # caps frames at max_hello (64 KB) until both sides are proven.
-    if byte_size(:erlang.term_to_binary(shape)) > 48_000,
+    size = byte_size(:erlang.term_to_binary(shape))
+
+    if size > 48_000,
       do:
         raise(CompileError,
           description:
-            "#{inspect(env.module)}: too many messages to negotiate in a handshake; " <>
-              "split it into contracts of a thousand messages or fewer"
+            "#{inspect(env.module)}: its shape is #{size} bytes, more than the 48,000 a " <>
+              "handshake carries (each message costs about 30 bytes plus its name); " <>
+              "split it into smaller contracts"
         )
 
     quote do
@@ -223,8 +226,8 @@ defmodule Hermetic.Contract do
   What a contract is, as a peer is sent it: its name, and a digest of its
   pins, its hellos and each message. A digest is a hash of the exact
   canonical bytes (`Hermetic.Canonical`), so `1` and `1.0`, or an atom and
-  a tuple, never pass for each other, and a contract of hundreds of
-  messages is still a few kilobytes.
+  a tuple, never pass for each other. Each message costs about 30 bytes
+  plus its name, under a cap of 48,000 bytes for the whole shape.
   """
   def shape(name, pins, messages, hellos) do
     %{

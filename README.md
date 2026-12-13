@@ -29,6 +29,7 @@ end
 
 {:ok, headquarters} =
   Hermetic.listen(contract: Coffee.Protocol, router: Coffee.Headquarters, port: 4100,
+    transport: :ssl, socket: [certfile: "hq.pem", keyfile: "hq.key"],
     secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
 
 Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
@@ -38,7 +39,8 @@ Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
 # A shop dials, and gets Erlang back: call, cast, monitor.
 {:ok, hq} =
   Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
-    host: "hq.example", port: 4100, secret: secret, hello: %{shop: "Main Street"})
+    host: "hq.example", port: 4100, transport: :ssl, socket: [cacertfile: "ca.pem"],
+    secret: secret, hello: %{shop: "Main Street"})
 
 case Hermetic.call(hq, {:charge, card, 450}) do
   {:ok, {:approved, balance}} -> receipt(balance)
@@ -105,7 +107,7 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **A contract.** Messages, their fields and types in order, which side may send each, and the replies a call may get. Shared by both sides, and nothing but description: no code crosses the wire.
 
-**The seal.** Every frame is decoded with `[:safe]`, so no new atoms, then checked against the contract. A wrong type, an oversized field, an extra field, a process id, a reference or a function: refused before your code runs. A frame that isn't a term, or a message the contract doesn't describe, closes the connection. A peer can say things; it can't make you do things.
+**The seal.** Every frame is decoded with `[:safe]`, so no new atoms, then checked against the contract. A wrong type, an oversized field, an extra field, a process id, a reference or a function: refused before your code runs. A frame that isn't a term closes the connection. A message the contract doesn't describe is refused: a call is answered `{:error, :refused}`, a cast is dropped and logged, and the connection stays. A peer can say things; it can't make you do things.
 
 **A router.** Which function answers which message, checked when it compiles. A message the other side may send with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error, not a 3 a.m. page.
 
@@ -122,8 +124,8 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 The contract, the checks and `call`/`cast`/`monitor` are the same whatever carries them. What changes with distance is the transport, and what keeps it private:
 
 - **Two programs on one machine:** `transport: :local, path: "..."`, a Unix socket. Not encrypted; the operating system keeps it private, so the listener refuses a folder anyone but its owner can open, and the socket file is the owner's alone.
-- **Two machines, LAN included:** `transport: :ssl`. Always encrypted.
-- **Plain `:tcp`:** loopback only, which is where a TCP listener binds unless told otherwise. Off loopback it's refused unless you say `unencrypted: :network_encrypts`, a claim that the network encrypts already (WireGuard; Fly's private network). Nobody ends up sending plaintext across a network by accident.
+- **Two machines, LAN included:** `transport: :ssl`, TLS 1.3 only. Always encrypted.
+- **Plain `:tcp`:** loopback only, which is where a TCP listener binds unless `ip:` says otherwise (an address in `socket:` is refused, so the rule always sees it). Off loopback it's refused unless you say `unencrypted: :network_encrypts`, a claim that the network encrypts already (WireGuard; Fly's private network). Nobody ends up sending plaintext across a network by accident.
 - **One program:** call the function. If you want the contract's boundary anyway (a part that may move to its own machine, or tests without sockets), `transport: :memory, address: ...` runs the whole stack in one BEAM. That trusts the BEAM: nothing stops either side reaching around the contract.
 
 [docs/stack.md](docs/stack.md) has the layers, and which link to pick by what you trust.
@@ -151,13 +153,13 @@ Things that are true today and that you should know before relying on it.
 
 **A cast to a peer that is down is gone.** It answers `{:error, :disconnected}` and is not kept for later. Anything that must arrive needs a way to catch up: in our use, each relay asks for the state of everything it holds once a minute, so a missed revoke is caught within a minute. Acknowledged streams are planned.
 
-**Fields are positional.** A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run. The fingerprint stops the two sides disagreeing; it can't stop you swapping arguments on one side.
+**Fields are positional.** A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run. Matching shapes stops the two sides disagreeing; it can't stop you swapping arguments on one side.
 
-**Both sides need the same contract, byte for byte.** Hermetic tells you at connect when they differ (`:contract_mismatch`); it can't help you keep them the same. Put the contract in a package both applications depend on. We tried two copies first and it's a trap.
+**Contracts that differ speak only what they share.** Peers whose shapes differ connect and speak the messages both describe alike; a message only one side has fails with `{:error, :not_shared}`. Hermetic can't tell you a message you rely on stopped being shared until you send it, so test it ([docs/evolving.md](docs/evolving.md) has a lock-file test), and keep the contract in a package both applications depend on. We tried two copies first and it's a trap.
 
-**A peer is one process.** Every call and cast to it, and every frame from it, goes through one GenServer. Handlers run elsewhere, but a busy link is bounded by that process. A listener accepts up to `max_peers` connections, including ones still in the five-second handshake, so a flood of idle connections can fill it.
+**A peer is one process.** Every call and cast to it, and every frame from it, goes through one GenServer. Handlers run elsewhere, but a busy link is bounded by that process. A listener accepts up to `max_peers` connections, including ones still in the handshake, which takes up to 5 s a step (about 10 s over TCP, 15 s over TLS), so a flood of idle connections can fill it.
 
-**A refused message is logged.** A peer that keeps sending messages the contract doesn't allow fills your logs as well as being refused.
+**A refused message is logged.** A call or cast the contract doesn't allow is logged as a warning, so a peer that keeps sending them fills your logs as well as being refused. A refused hello goes only to `:telemetry`.
 
 **One secret at a time.** Rotating it means every client and the server change together. In our use, a relay keeps working on what it was told while it can't connect, which covers the gap; that is our design, not Hermetic's.
 

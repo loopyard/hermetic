@@ -68,18 +68,45 @@ defmodule Hermetic.Transport do
   def connect(kind, host, port, opts, timeout) do
     base = [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++ writes(opts)
 
-    with {:ok, address} <- resolve(host) do
+    with {:ok, address} <- resolve(host),
+         {:ok, from} <- from(Keyword.get(opts, :ip)) do
       case mod(kind).connect(
              address,
              port,
-             base ++ family(address) ++ tls_name(kind, host, opts) ++ socket_opts(opts),
+             base ++
+               family(address) ++
+               from ++ tls(kind) ++ tls_name(kind, host, opts) ++ socket_opts(opts),
              timeout
            ) do
-        {:ok, socket} -> {:ok, %__MODULE__{kind: kind, socket: socket}}
+        {:ok, socket} -> tls13(%__MODULE__{kind: kind, socket: socket})
         {:error, _} = error -> error
       end
     end
   end
+
+  # The local address a client binds, if it names one.
+  defp from(nil), do: {:ok, []}
+  defp from(ip), do: with({:ok, address} <- resolve(ip), do: {:ok, [ip: address]})
+
+  # TLS 1.3 only. What ties a handshake to its TLS session (`binding/1`)
+  # is keying material exported from it, and under TLS 1.2 without the
+  # extended master secret, which OTP doesn't do, two sessions can be
+  # made to share that.
+  defp tls(:ssl), do: [versions: [:"tlsv1.3"]]
+  defp tls(_kind), do: []
+
+  defp tls13(%__MODULE__{kind: :ssl, socket: s} = t) do
+    case :ssl.connection_information(s, [:protocol]) do
+      {:ok, [protocol: :"tlsv1.3"]} ->
+        {:ok, t}
+
+      _ ->
+        :ssl.close(s)
+        {:error, :not_tls13}
+    end
+  end
+
+  defp tls13(t), do: {:ok, t}
 
   @doc "The address for `host`: IPv4 if it has one, else IPv6."
   def resolve(host) when is_tuple(host), do: {:ok, host}
@@ -160,7 +187,7 @@ defmodule Hermetic.Transport do
       end
 
     with {:ok, bind} <- bind do
-      case mod(kind).listen(port, base ++ bind ++ socket_opts(opts)) do
+      case mod(kind).listen(port, base ++ bind ++ tls(kind) ++ socket_opts(opts)) do
         {:ok, socket} -> {:ok, %__MODULE__{kind: kind, socket: socket}}
         {:error, _} = error -> error
       end
@@ -192,7 +219,7 @@ defmodule Hermetic.Transport do
 
   def handshake(%__MODULE__{kind: :ssl, socket: socket} = t, timeout) do
     case :ssl.handshake(socket, timeout) do
-      {:ok, socket} -> {:ok, %{t | socket: socket}}
+      {:ok, socket} -> tls13(%{t | socket: socket})
       {:error, _} = error -> error
     end
   end
@@ -298,7 +325,12 @@ defmodule Hermetic.Transport do
   `unencrypted: :network_encrypts`. `where` is the `host:` dialled, or a
   listener's `ip:` (nil, for TCP, binds loopback).
   """
-  def private!(:tcp, where, opts, role) do
+  def private!(kind, where, opts, role) do
+    socket!(kind, socket_opts(opts), role)
+    plain!(kind, where, opts, role)
+  end
+
+  defp plain!(:tcp, where, opts, role) do
     cond do
       Keyword.get(opts, :unencrypted) == :network_encrypts -> :ok
       role == :server and where == nil -> :ok
@@ -307,14 +339,36 @@ defmodule Hermetic.Transport do
     end
   end
 
-  def private!(kind, _where, _opts, _role) when kind in [:memory, :local, :ssl], do: :ok
+  defp plain!(kind, _where, _opts, _role) when kind in [:memory, :local, :ssl], do: :ok
 
-  def private!(kind, _where, _opts, _role),
+  defp plain!(kind, _where, _opts, _role),
     do:
       raise(
         ArgumentError,
         "transport must be :memory, :local, :ssl or :tcp, got #{inspect(kind)}"
       )
+
+  # Where a listener binds is said with ip:, which the plaintext rule
+  # checks, never in socket:, which it doesn't (and which the socket would
+  # take over ip:). TLS is 1.3, so socket: may not offer anything else.
+  defp socket!(kind, socket, role) do
+    if role == :server and kind in [:tcp, :ssl] and
+         (Keyword.has_key?(socket, :ip) or Keyword.has_key?(socket, :ifaddr)),
+       do:
+         raise(
+           ArgumentError,
+           "say where to listen with ip:, not in socket: (#{inspect(Keyword.take(socket, [:ip, :ifaddr]))})"
+         )
+
+    if kind == :ssl and Keyword.get(socket, :versions, [:"tlsv1.3"]) != [:"tlsv1.3"],
+      do:
+        raise(
+          ArgumentError,
+          "Hermetic speaks TLS 1.3 only; socket: asks for #{inspect(socket[:versions])}"
+        )
+
+    :ok
+  end
 
   defp unencrypted(role, where) do
     verb = if role == :server, do: "listen on", else: "dial"

@@ -19,8 +19,9 @@ only a longer integration test.
 | 7. concurrency | every order the processes involved can run in | Concuerror on the small pieces that race | minutes, not on every run |
 | 8. the delivery protocol | nothing lost, nothing done twice, across any drops and restarts | a TLA+ model, once acknowledged streams exist | separate, by hand |
 
-Layers 1 to 5 run on every `mix test`. 6 runs with them once it exists;
-7 and 8 run when what they cover changes.
+Layers 2 to 6 run on every `mix test`. Layer 1 runs with
+`mix compile --warnings-as-errors`; 7 and 8 run when what they cover
+changes.
 
 A flaky test is a failure: find which layer it belongs to before
 loosening anything. (The first one was a test asking a busy machine to

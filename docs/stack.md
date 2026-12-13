@@ -51,7 +51,7 @@ the folder's protection is gone. Use a `secret:`. Prefer `:local` where
 both sides can share a folder.
 
 **Across a network, LAN included: `transport: :ssl`.** You trust nothing
-between the two machines. TLS 1.3 encrypts, the certificate says who the
+between the two machines. TLS 1.3 (only: Hermetic refuses older) encrypts, the certificate says who the
 server is, and the handshake's proof is bound to the TLS session, so a
 relay in the middle can't pass it on.
 

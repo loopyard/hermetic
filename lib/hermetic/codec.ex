@@ -33,7 +33,11 @@ defmodule Hermetic.Codec do
   @spec encode(term()) :: binary()
   def encode(envelope), do: :erlang.term_to_binary(envelope)
 
-  @doc "Decode a frame into an envelope term: `{:ok, term}` or `{:error, :not_a_term}`."
+  @doc """
+  Decode a frame into an envelope term: `{:ok, term}`, or
+  `{:error, :not_a_term}`, or `{:error, :compressed}` for a compressed
+  term, which is never inflated.
+  """
   @spec decode(binary()) :: {:ok, term()} | {:error, :not_a_term | :compressed}
   def decode(<<131, 80, _::binary>>), do: {:error, :compressed}
 
@@ -151,7 +155,9 @@ defmodule Hermetic.Codec do
   defp json(v, left, _depth) when is_binary(v),
     do: if(String.valid?(v), do: left - 1, else: false)
 
-  defp json(v, left, _depth) when is_number(v) or is_boolean(v) or is_nil(v), do: left - 1
+  defp json(v, left, _depth) when is_integer(v) and v >= @min_int and v <= @max_int, do: left - 1
+  defp json(v, _left, _depth) when is_integer(v), do: false
+  defp json(v, left, _depth) when is_float(v) or is_boolean(v) or is_nil(v), do: left - 1
   defp json([], left, _depth), do: left - 1
 
   defp json([v | rest], left, depth) do
@@ -185,8 +191,8 @@ defmodule Hermetic.Codec do
 
   @doc """
   Whether `v` is plain data (binaries, numbers, atoms, and proper lists,
-  tuples and maps of them), at most `depth` deep. What a hello may hold
-  when the contract does not describe it.
+  tuples and maps of them), at most `depth` deep. What a contract's pins
+  may hold.
   """
   @spec plain?(term(), non_neg_integer()) :: boolean()
   def plain?(v, depth \\ 16)

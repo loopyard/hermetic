@@ -74,12 +74,16 @@ end
  router: Mothership.Router,
  port: 4900,
  ip: "fly-local-6pn",
+ unencrypted: :network_encrypts,
  secret: System.fetch_env!("RELAY_SECRET"),
  authenticate: fn hello -> {:ok, hello.node} end}
 ```
 
 `ip:` binds to one address; on Fly, `fly-local-6pn` is the private network
-only. `authenticate:` runs after the secret is proven and the hello
+only. That network encrypts between machines with WireGuard, so this runs
+plain TCP and says so with `unencrypted: :network_encrypts`; without the
+claim Hermetic refuses plain TCP off loopback. Anywhere else, use
+`transport: :ssl`. `authenticate:` runs after the secret is proven and the hello
 checked; the id it gives names the connection, and it may also give
 assigns (`{:ok, id, %{tier: :paid}}`) that handlers routed with `peer: true`
 receive as `peer.assigns`.
@@ -93,6 +97,7 @@ receive as `peer.assigns`.
  router: Relay.Router,
  host: "mothership.internal",
  port: 4900,
+ unencrypted: :network_encrypts,
  secret: System.fetch_env!("RELAY_SECRET"),
  hello: %{node: System.fetch_env!("FLY_MACHINE_ID"), region: System.get_env("FLY_REGION")}}
 ```
@@ -133,15 +138,23 @@ handlers through assigns rather than a global:
 ```elixir
 test "a revoke closes the server at once" do
   test = self()
+  secret = :crypto.strong_rand_bytes(32)
 
   listener =
     start_supervised!(
       {Hermetic.Listener,
-       contract: Relay.Protocol, router: FakeMothership.Router, port: 0,
+       contract: Relay.Protocol, router: FakeMothership.Router, port: 0, secret: secret,
        authenticate: fn hello -> {:ok, hello.node, %{test: test}} end}
     )
 
-  start_supervised!({Relay.Mothership, port: Hermetic.port(listener)})
+  # The client as the application starts it, pointed at the test's
+  # listener on loopback.
+  start_supervised!(
+    {Hermetic.Peer,
+     name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
+     host: "127.0.0.1", port: Hermetic.port(listener), secret: secret,
+     hello: %{node: "test", region: "sjc"}}
+  )
   # ...
   {:ok, 1} = Hermetic.broadcast(listener, {:revoke, key})
 end

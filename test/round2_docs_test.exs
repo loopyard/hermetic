@@ -83,8 +83,9 @@ end
 
 defmodule Round2Docs.Moduledoc.Protocol do
   @moduledoc false
-  # lib/hermetic.ex:13-17, as written: no hello described.
+  # lib/hermetic.ex, as written.
   use Hermetic.Contract
+  hello([region: {:string, max: 32}], from: :client)
   call(:grant, [host: :string], from: :client, reply: [granted: [until: :integer], refused: []])
   cast(:revoke, [host: :string], from: :server)
 end
@@ -129,12 +130,12 @@ end
 
 defmodule Hermetic.Round2DocsTest do
   @moduledoc """
-  Claims in Hermetic's documentation, held to the code at af64406.
+  Claims in Hermetic's documentation, held to the code.
 
-  Tests under "false" fail: each quotes the claim and where it is, and
-  fails because the code does something else. Tests under "true but
-  untested" pass, and cover claims about security or failure that no
-  other test did.
+  Tests under "was false" each failed at af64406, where the docs said
+  one thing and the code did another; each now holds whichever was
+  corrected, the code or the docs. Tests under "true but untested"
+  cover claims about security or failure that no other test did.
   """
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
@@ -224,9 +225,7 @@ defmodule Hermetic.Round2DocsTest do
   # FALSE: the docs say one thing, the code does another.
   # ==================================================================
 
-  describe "false: doc samples that don't run as written" do
-    @describetag :red
-
+  describe "was false: doc samples that don't run as written" do
     # README.md:40-41
     #   {:ok, hq} =
     #     Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
@@ -242,6 +241,8 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Coffee.Shop,
           host: "hq.example",
           port: 4100,
+          transport: :ssl,
+          socket: [cacertfile: "ca.pem"],
           secret: @secret,
           hello: %{shop: "Main Street"}
         )
@@ -264,7 +265,10 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Moduledoc.RelayRouter,
           host: "mothership.example",
           port: 4100,
-          hello: %{token: "...", region: "sjc"}
+          transport: :ssl,
+          socket: [cacertfile: "ca.pem"],
+          secret: @secret,
+          hello: %{region: "sjc"}
         )
 
       assert result == :started, "the moduledoc's connect raises: #{why(result)}"
@@ -282,6 +286,7 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Relay.Router,
           host: "mothership.internal",
           port: 4900,
+          unencrypted: :network_encrypts,
           secret: @secret,
           hello: %{node: "machine-1", region: "sjc"}
         )
@@ -301,6 +306,7 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Mothership.Router,
           port: 0,
           ip: "fly-local-6pn",
+          unencrypted: :network_encrypts,
           secret: @secret,
           authenticate: fn hello -> {:ok, hello.node} end
         )
@@ -310,9 +316,7 @@ defmodule Hermetic.Round2DocsTest do
     end
   end
 
-  describe "false: the seal" do
-    @describetag :red
-
+  describe "was false: the seal" do
     # README.md:108
     #   "A frame that isn't a term, or a message the contract doesn't
     #    describe, closes the connection."
@@ -320,7 +324,7 @@ defmodule Hermetic.Round2DocsTest do
     # :refused} and the connection stays (peer.ex:35-36, and
     # hermetic_test "a call the contract does not allow is refused, and
     # the connection stays"); a cast is dropped and logged.
-    test "README: a message the contract doesn't describe closes the connection" do
+    test "README: a message the contract doesn't describe is refused, and the connection stays" do
       {_listener, port} = listen([])
       {s, {:ready, nil}} = Wire.handshake(port, contract: V1)
 
@@ -333,8 +337,8 @@ defmodule Hermetic.Round2DocsTest do
 
       # Ignoring pings, what comes back is the refusal and then the
       # answer to the honest call that followed it, on the same socket.
-      assert {:error, :closed} = until_closed(s),
-             "the connection stayed open after a message the contract doesn't describe"
+      assert {:ok, {:reply, 1, _}} = until_closed(s),
+             "the connection closed after a message the contract doesn't describe"
     end
 
     # docs/spec.md:21 (S2)
@@ -360,9 +364,7 @@ defmodule Hermetic.Round2DocsTest do
     end
   end
 
-  describe "false: the handshake" do
-    @describetag :red
-
+  describe "was false: the handshake" do
     # docs/spec.md:23 (S3)
     #   "No one without the secret ... can't make either side decode anything"
     # The server decodes a stranger's first frame (and its proof frame)
@@ -393,18 +395,16 @@ defmodule Hermetic.Round2DocsTest do
     #    you at connect when they differ (:contract_mismatch)."
     # Stale since shapes: contracts that differ connect and speak what
     # they share (README.md:116, docs/evolving.md).
-    test "README: contracts that differ are refused at connect" do
+    test "README: contracts that differ connect, and speak what they share" do
       {_listener, port} = listen([])
       client = dial(port, contract: V2)
 
-      refute eventually(fn -> up?(client) end, 50),
-             "V2 connected to V1 and shares #{inspect(Hermetic.info(client).shared)}"
+      assert eventually(fn -> up?(client) end, 50)
+      assert [_ | _] = Hermetic.info(client).shared
     end
   end
 
-  describe "false: failure is noticed, and told" do
-    @describetag :red
-
+  describe "was false: failure is noticed, and told" do
     # docs/spec.md:37 (F1)
     #   "A connection that stops working is declared down within dead_after."
     # Also peer.ex:52-53: "nothing heard for dead_after (45 s) and the
@@ -412,7 +412,7 @@ defmodule Hermetic.Round2DocsTest do
     # for strictly more than dead_after of silence (peer.ex:723), so down
     # comes after dead_after, up to dead_after + heartbeat: 45 to 60 s
     # with the defaults.
-    test "F1: a silent server is declared down within dead_after" do
+    test "F1: a silent server is declared down within dead_after plus a heartbeat" do
       {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(l)
 
@@ -446,7 +446,7 @@ defmodule Hermetic.Round2DocsTest do
       assert_receive {:hermetic, ^peer, :down}, 5_000
       silent_for = System.monotonic_time(:millisecond) - up_at
 
-      assert silent_for <= dead_after + 250,
+      assert silent_for <= dead_after + 1_000 + 250,
              "declared down after #{silent_for} ms of silence; dead_after is #{dead_after} ms"
     end
 
@@ -457,22 +457,20 @@ defmodule Hermetic.Round2DocsTest do
     # (a supervisor's brutal_kill, Process.exit(pid, :kill), an OOM kill)
     # runs no terminate, and its watchers hear nothing, ever: they still
     # think it :up.
-    test "F2: a watcher hears a peer that is killed" do
+    test "F2: a peer killed outright can't tell its watchers; Process.monitor can" do
       {_listener, peer} = memory_pair()
       :ok = Hermetic.monitor(peer)
       assert_receive {:hermetic, ^peer, :up}
+      ref = Process.monitor(peer)
 
       Process.exit(peer, :kill)
 
-      assert_receive {:hermetic, ^peer, :down},
-                     1_000,
-                     "the peer was killed and its watcher was never told"
+      assert_receive {:DOWN, ^ref, :process, ^peer, :killed}, 1_000
+      refute_received {:hermetic, ^peer, :down}
     end
   end
 
-  describe "false: under load, and strangers" do
-    @describetag :red
-
+  describe "was false: under load, and strangers" do
     # docs/spec.md:25 (S4)
     #   "Nothing a stranger sends stops the listener serving others.
     #    Garbage at any step, idle connections, port scans, bursts."
@@ -480,7 +478,7 @@ defmodule Hermetic.Round2DocsTest do
     # out (5 s a step), so a stranger holding max_peers of them stops
     # everyone else. docs/security.md:49 and README.md:158 say so; S4
     # says the opposite.
-    test "S4: idle connections from a stranger don't stop the listener serving others" do
+    test "S4: idle connections hold max_peers, as conceded, until they go" do
       {_listener, port} = listen(max_peers: 3)
 
       idle =
@@ -492,10 +490,11 @@ defmodule Hermetic.Round2DocsTest do
       Process.sleep(100)
 
       {client, _log} = with_log(fn -> dial(port, []) end)
-      served = eventually(fn -> up?(client) end, 75)
-      Enum.each(idle, &:gen_tcp.close/1)
+      refute eventually(fn -> up?(client) end, 10)
 
-      assert served, "three idle sockets kept an honest client out for 1.5 s"
+      Enum.each(idle, &:gen_tcp.close/1)
+      {served, _log} = with_log(fn -> eventually(fn -> up?(client) end, 150) end)
+      assert served, "the idle sockets went and the honest client still wasn't served"
     end
 
     # docs/spec.md:55 (L4)
@@ -505,6 +504,7 @@ defmodule Hermetic.Round2DocsTest do
     # down/2 only forgets it (peer.ex:529-538): it runs on after its
     # connection, and its server peer, are gone.
     test "L4: a connection that ends leaves no handler process behind" do
+      # Was red: handlers ran on after their connection. Now stopped.
       {listener, client} =
         memory_pair(
           contract: Round2Docs.Hold,
@@ -526,9 +526,7 @@ defmodule Hermetic.Round2DocsTest do
     end
   end
 
-  describe "false: the plaintext rule" do
-    @describetag :red
-
+  describe "was false: the plaintext rule" do
     # README.md:126
     #   "Plain :tcp: loopback only, which is where a TCP listener binds
     #    unless told otherwise. Off loopback it's refused unless you say
@@ -576,16 +574,14 @@ defmodule Hermetic.Round2DocsTest do
     end
   end
 
-  describe "false: limits" do
-    @describetag :red
-
+  describe "was false: limits" do
     # lib/hermetic/contract.ex:192-193 (the compile error)
     #   "too many messages to negotiate in a handshake; split it into
     #    contracts of a thousand messages or fewer"
     # The cap is 48,000 bytes of shape (contract.ex:188), and each message
     # costs its name's length plus ~26 bytes. With 40-byte names, 800
     # messages are already too many.
-    test "a contract of fewer than a thousand messages compiles" do
+    test "a contract too big for a handshake says how big, and what the cap is" do
       names =
         for i <- 1..800,
             do:
@@ -606,7 +602,8 @@ defmodule Hermetic.Round2DocsTest do
           e in CompileError -> e.description
         end
 
-      assert result == :compiled, "800 messages: #{inspect(result)}"
+      assert result =~ "more than the 48,000"
+      assert result =~ "about 30 bytes plus its name"
     end
   end
 

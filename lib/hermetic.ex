@@ -12,6 +12,7 @@ defmodule Hermetic do
       # both sides
       defmodule Relay.Protocol do
         use Hermetic.Contract
+        hello [region: {:string, max: 32}], from: :client
         call :grant, [host: :string], from: :client, reply: [granted: [until: :integer], refused: []]
         cast :revoke, [host: :string], from: :server
       end
@@ -23,11 +24,13 @@ defmodule Hermetic do
       end
 
       Hermetic.listen(contract: Relay.Protocol, router: Mothership.Router, port: 4100,
-        authenticate: fn hello -> Tokens.check(hello) end)
+        transport: :ssl, socket: [certfile: "cert.pem", keyfile: "key.pem"],
+        secret: secret, authenticate: fn hello -> {:ok, hello.region} end)
 
       # the side that dials
       {:ok, mothership} = Hermetic.connect(contract: Relay.Protocol, router: Relay.Router,
-        host: "mothership.example", port: 4100, hello: %{token: "...", region: "sjc"})
+        host: "mothership.example", port: 4100, transport: :ssl,
+        socket: [cacertfile: "ca.pem"], secret: secret, hello: %{region: "sjc"})
 
       {:ok, {:granted, until}} = Hermetic.call(mothership, {:grant, "a.example"})
 
@@ -73,12 +76,13 @@ defmodule Hermetic do
       elsewhere with `unencrypted: :network_encrypts` (a network that
       encrypts already). See `Hermetic.Transport`.
     * `host:`, `port:`, `socket:` (options for the transport, such as TLS
-      verification), `ip:` to bind
+      verification; TLS is 1.3 only), `ip:` the local address to dial from
     * `router:` for the messages the server sends
     * `hello:` what the server sees, as the contract describes it
       (`%{}`, the default, if it describes none)
     * `secret:` a shared secret (32 random bytes or more) both sides prove they
-      hold; with it, a server that cannot prove it is never talked to
+      hold; with it, a server that cannot prove it is never sent this
+      side's hello or shape
     * `assigns:` anything, kept on this side and given to handlers routed
       with `peer: true` (`peer.assigns`)
     * `heartbeat:` (15 s), `dead_after:` (45 s, and longer than
@@ -94,7 +98,8 @@ defmodule Hermetic do
   @doc """
   Listen for clients.
 
-  Options: `contract:`, `router:`, `port:` (0 for any), `ip:`, `hello:`,
+  Options: `contract:`, `router:`, `port:` (0 for any), `ip:` (where to
+  listen; never in `socket:`), `hello:`,
   `secret:` (see `connect/1`), `authenticate:`, `max_peers:`, `backlog:`
   (connections the kernel queues before they are accepted, 1,024), and
   the timing and limit options of `connect/1`.
@@ -188,7 +193,7 @@ defmodule Hermetic do
   @doc "The peer connected to a listener under `id`, or nil."
   defdelegate whereis(listener, id), to: Listener
 
-  @doc "The port a listener is on."
+  @doc "Where a listener is: its port; for `:local` its path, for `:memory` its address."
   defdelegate port(listener), to: Listener
 
   defp safely(fun) do
