@@ -32,7 +32,10 @@ defmodule Hermetic.Transport do
   `:local`: a socket file at `path:`, in a folder only
   its owner can open. The operating system is what keeps it private, so
   nothing is encrypted, and a listener refuses a folder that anyone else
-  could reach. Off the machine, `:ssl`: always, LAN included. Plain
+  could reach. A listener replaces a socket file nothing answers on, and
+  nothing else: not a file of another kind, not one a listener in this
+  BEAM holds. (A listener in another program whose queue is full
+  answers like nothing at all, so keep `backlog:` generous.) Off the machine, `:ssl`: always, LAN included. Plain
   `:tcp` to or from anything but loopback is refused unless you say
   `unencrypted: :network_encrypts`, which is a claim that the network
   encrypts it already (WireGuard; Fly's private network).
@@ -51,7 +54,11 @@ defmodule Hermetic.Transport do
   """
   def connect(:memory, _host, _port, opts, timeout) do
     with {:ok, socket} <-
-           Memory.connect(Keyword.fetch!(opts, :address), [packet_size: max_frame(opts)], timeout),
+           Memory.connect(
+             Keyword.fetch!(opts, :address),
+             [packet_size: max_frame(opts)] ++ Keyword.take(writes(opts), [:send_timeout]),
+             timeout
+           ),
          do: {:ok, %__MODULE__{kind: :memory, socket: socket}}
   end
 
@@ -147,31 +154,16 @@ defmodule Hermetic.Transport do
          do: {:ok, %__MODULE__{kind: :memory, socket: {listen, max_frame(opts)}}}
   end
 
+  # One listener at a time, in this BEAM, works out whether a path is free
+  # and takes it: otherwise two starting at once can each find it free,
+  # and the second remove the first's socket file. A path a listener here
+  # holds (its socket file, by inode, is still there) is in use however
+  # busy that listener is; a connect alone can't tell a listener whose
+  # queue is full from a socket file nothing listens on.
   def listen(:local, _port, opts) do
     path = Keyword.fetch!(opts, :path)
-
-    base =
-      [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++
-        [backlog: Keyword.get(opts, :backlog, 1_024)] ++ writes(opts)
-
-    dir = Path.dirname(path)
-
-    with :ok <- private(dir),
-         :ok <- clear(path),
-         {:ok, socket} <-
-           :gen_tcp.listen(0, [ifaddr: {:local, path}] ++ base ++ socket_opts(opts)) do
-      # The socket file is ours; the folder must be too.
-      with :ok <- File.chmod(path, 0o600),
-           {:ok, %{uid: mine}} <- File.stat(path),
-           {:ok, %{uid: ^mine}} <- File.stat(dir) do
-        {:ok, %__MODULE__{kind: :local, socket: socket}}
-      else
-        _ ->
-          :gen_tcp.close(socket)
-          File.rm(path)
-          {:error, {:not_private, dir, "it belongs to another user"}}
-      end
-    end
+    key = Path.expand(path)
+    :global.trans({{__MODULE__, key}, self()}, fn -> claim(path, key, opts) end, [node()])
   end
 
   def listen(kind, port, opts) do
@@ -193,6 +185,63 @@ defmodule Hermetic.Transport do
       end
     end
   end
+
+  defp claim(path, key, opts) do
+    base =
+      [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++
+        [backlog: Keyword.get(opts, :backlog, 1_024)] ++ writes(opts)
+
+    dir = Path.dirname(path)
+
+    with :ok <- private(dir),
+         :ok <- held_here(path, key),
+         :ok <- clear(path),
+         {:ok, socket} <-
+           :gen_tcp.listen(0, [ifaddr: {:local, path}] ++ base ++ socket_opts(opts)) do
+      # The socket file is ours; the folder must be too.
+      with :ok <- File.chmod(path, 0o600),
+           {:ok, %{uid: mine, inode: inode}} <- File.lstat(path),
+           {:ok, %{uid: ^mine}} <- File.stat(dir) do
+        {:ok, _} = Registry.register(Hermetic.Local, key, inode)
+        {:ok, %__MODULE__{kind: :local, socket: socket}}
+      else
+        _ ->
+          :gen_tcp.close(socket)
+          File.rm(path)
+          {:error, {:not_private, dir, "it belongs to another user"}}
+      end
+    end
+  end
+
+  defp held_here(path, key) do
+    with {:ok, %{inode: inode}} <- File.lstat(path),
+         true <- Enum.any?(Registry.lookup(Hermetic.Local, key), &(elem(&1, 1) == inode)) do
+      {:error, {:in_use, path}}
+    else
+      _ -> :ok
+    end
+  end
+
+  @doc """
+  Stop listening. For `:local`, the socket file goes too, if it is still
+  this listener's: one that another listener has since put at the path
+  stays.
+  """
+  def unlisten(%__MODULE__{kind: :local, socket: s} = t) do
+    path = with {:ok, {:local, path}} <- :inet.sockname(s), do: to_string(path)
+    close(t)
+
+    with path when is_binary(path) <- path,
+         {:ok, %{inode: inode}} <- File.lstat(path),
+         true <- {self(), inode} in Registry.lookup(Hermetic.Local, Path.expand(path)) do
+      File.rm(path)
+    end
+
+    Registry.unregister(Hermetic.Local, Path.expand(to_string(path)))
+    :ok
+  end
+
+  def unlisten(t), do: close(t)
 
   @doc """
   Accept the next connection. For TLS this does not do the TLS handshake;
@@ -395,18 +444,33 @@ defmodule Hermetic.Transport do
     end
   end
 
+  # A socket file left by a listener that is gone is removed. Anything
+  # else at the path (a file, a folder, a socket something answers on) is
+  # left alone, and the listener doesn't start.
   defp clear(path) do
-    case :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 500) do
-      {:ok, socket} ->
-        :gen_tcp.close(socket)
-        {:error, {:in_use, path}}
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        :ok
 
-      {:error, _} ->
-        case File.rm(path) do
-          :ok -> :ok
-          {:error, :enoent} -> :ok
-          {:error, reason} -> {:error, {reason, path}}
+      {:ok, %File.Stat{type: :other}} ->
+        case :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 500) do
+          {:ok, socket} ->
+            :gen_tcp.close(socket)
+            {:error, {:in_use, path}}
+
+          {:error, _} ->
+            case File.rm(path) do
+              :ok -> :ok
+              {:error, :enoent} -> :ok
+              {:error, reason} -> {:error, {reason, path}}
+            end
         end
+
+      {:ok, _} ->
+        {:error, {:not_a_socket, path}}
+
+      {:error, reason} ->
+        {:error, {reason, path}}
     end
   end
 

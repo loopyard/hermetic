@@ -646,8 +646,10 @@ defmodule Hermetic.Peer do
   def handle_call({:cast, message}, _from, state) do
     case outgoing(state, :cast, message) do
       {:ok, _} ->
-        send_frame(state, {:cast, message})
-        {:reply, :ok, state}
+        case send_frame(state, {:cast, message}) do
+          :ok -> {:reply, :ok, state}
+          {:error, _} -> {:reply, {:error, :disconnected}, state}
+        end
 
       {:error, :not_shared} ->
         {:reply, {:error, :not_shared}, state}
@@ -948,6 +950,8 @@ defmodule Hermetic.Peer do
   defp arrived(_envelope, state), do: {:close, :not_an_envelope, state}
 
   # Answer one call in a process of its own; it sends the frame back here.
+  # Linked as well as monitored, so a peer killed outright, which runs no
+  # code on the way out, still takes its handlers with it.
   defp answer(state, ref, entry, message) do
     me = self()
     router = state.router
@@ -955,41 +959,44 @@ defmodule Hermetic.Peer do
     {name, args} = split(message)
 
     {pid, _mref} =
-      spawn_monitor(fn ->
-        frame =
-          try do
-            reply = Router.dispatch(router, name, args, peer)
+      :erlang.spawn_opt(
+        fn ->
+          frame =
+            try do
+              reply = Router.dispatch(router, name, args, peer)
 
-            case Codec.reply(entry, reply) do
-              :ok ->
-                {:reply, ref, reply}
+              case Codec.reply(entry, reply) do
+                :ok ->
+                  {:reply, ref, reply}
 
-              {:error, reason} ->
+                {:error, reason} ->
+                  Logger.error(
+                    "hermetic: #{inspect(router)}: #{name} gave a reply the contract does not allow: #{inspect(reason)}"
+                  )
+
+                  {:fail, ref, :bad_reply}
+              end
+            rescue
+              error ->
                 Logger.error(
-                  "hermetic: #{inspect(router)}: #{name} gave a reply the contract does not allow: #{inspect(reason)}"
+                  "hermetic: #{inspect(router)}: #{name} raised: " <>
+                    Exception.format(:error, error, __STACKTRACE__)
                 )
 
-                {:fail, ref, :bad_reply}
+                {:fail, ref, :raised}
+            catch
+              kind, reason ->
+                Logger.error(
+                  "hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}"
+                )
+
+                {:fail, ref, :raised}
             end
-          rescue
-            error ->
-              Logger.error(
-                "hermetic: #{inspect(router)}: #{name} raised: " <>
-                  Exception.format(:error, error, __STACKTRACE__)
-              )
 
-              {:fail, ref, :raised}
-          catch
-            kind, reason ->
-              Logger.error(
-                "hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}"
-              )
-
-              {:fail, ref, :raised}
-          end
-
-        send(me, {:answer, self(), frame})
-      end)
+          send(me, {:answer, self(), frame})
+        end,
+        [:link, :monitor]
+      )
 
     pid
   end

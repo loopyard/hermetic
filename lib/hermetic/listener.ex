@@ -122,6 +122,12 @@ defmodule Hermetic.Listener do
     {:noreply, %{state | ids: ids, pids: pids}}
   end
 
+  # The acceptor ends only when the listening socket has gone, whatever
+  # the reason; a listener that can no longer accept stops, so whatever
+  # supervises it can start it again.
+  def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state),
+    do: {:stop, {:shutdown, {:not_accepting, reason}}, state}
+
   def handle_info({:EXIT, _pid, reason}, state) when reason not in [:normal, :shutdown],
     do: {:stop, reason, state}
 
@@ -129,9 +135,7 @@ defmodule Hermetic.Listener do
 
   @impl true
   def terminate(_reason, state) do
-    path = if state.listen.kind == :local, do: Transport.port(state.listen)
-    Transport.close(state.listen)
-    with {:ok, path} <- path, do: File.rm(path)
+    Transport.unlisten(state.listen)
     :ok
   end
 end

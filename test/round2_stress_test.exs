@@ -55,8 +55,9 @@ defmodule Hermetic.Round2StressTest do
   @moduledoc """
   Round two of stress tests: the in-BEAM socket raced at its ends, the
   Unix socket's path, the peer's life around `shared`, the listener's
-  newest-wins, and churn. Tests tagged `:red` fail on af64406; each says
-  the scenario, the impact, a severity and a suggested fix. Timing-
+  newest-wins, and churn. Seventeen of these failed on af64406; each
+  says the scenario, the impact, a severity and the fix, and now holds
+  it. Timing-
   sensitive ones run their scenario many times in one test and report
   how many runs went wrong.
   """
@@ -141,7 +142,6 @@ defmodule Hermetic.Round2StressTest do
     # calls that tolerate a dead end (or send {:other, pid} as a message
     # and monitor), and if the dialer's end is gone, put the acceptor
     # back at the head of the queue instead of crashing.
-    @tag :red
     test "does not end the listen process" do
       at = address()
       {:ok, l} = Transport.listen(:memory, 0, address: at)
@@ -180,7 +180,6 @@ defmodule Hermetic.Round2StressTest do
     # Fix: the Listen fix above; and the Listener should treat its
     # acceptor ending for any reason as fatal ({:stop, ...}) so a
     # supervisor restarts it; close_listen should tolerate a dead pid.
-    @tag :red
     test "does not leave Hermetic.Listener a zombie that accepts nothing" do
       at = address()
       listener = listen(address: at)
@@ -208,7 +207,6 @@ defmodule Hermetic.Round2StressTest do
 
     # The same, with nothing suspended: dialers killed at random moments
     # during connect, as clients stopped by their supervisors would be.
-    @tag :red
     test "churn: dialers killed mid-connect never stop the listener serving" do
       {bad, _} =
         trials(20, fn _ ->
@@ -244,7 +242,6 @@ defmodule Hermetic.Round2StressTest do
     # Fix: on a call timeout, tell Listen to drop the dialer (a cancel
     # call keyed by `from`), or have pair/1 check the dialer is still
     # waiting (e.g. use a monitor/alias and a {:cancel, ref} message).
-    @tag :red
     test "a connect that timed out is not accepted later" do
       at = address()
       {:ok, l} = Transport.listen(:memory, 0, address: at)
@@ -275,7 +272,6 @@ defmodule Hermetic.Round2StressTest do
     # Severity: low for Hermetic (its Listener accepts with :infinity),
     # medium for anyone using the transport as the gen_tcp it imitates.
     # Fix: as above, cancel the queued accept on timeout.
-    @tag :red
     test "an accept that timed out does not swallow the next dialer" do
       at = address()
       {:ok, l} = Transport.listen(:memory, 0, address: at)
@@ -311,7 +307,6 @@ defmodule Hermetic.Round2StressTest do
     # deliver/1, when a frame is handed over (as gen_tcp does on read).
     # Alone, the server rarely wins the race; a burst of clients (as
     # after a server restart) makes it common.
-    @tag :red
     test "a frame over max_hello sent right after :ready reaches the client (memory)" do
       {rounds, lost} = big_after_ready(5, 100, :memory)
 
@@ -339,7 +334,6 @@ defmodule Hermetic.Round2StressTest do
     # it is the cap the server relies on before the client is proven.
     # Fix: as above (check the cap on delivery), or make the accepted end
     # with max_hello's cap rather than max_frame's.
-    @tag :red
     test "a first frame over max_hello is refused as too big, not decoded" do
       at = address()
       _listener = listen(address: at)
@@ -462,7 +456,6 @@ defmodule Hermetic.Round2StressTest do
     # Fix: in controlling_process/2 (run by the owner), set active: false,
     # receive any {:hermetic_memory*, socket, ...} messages and re-send
     # them to the new owner before the give, as inet does.
-    @tag :red
     test "moves frames already delivered to the old owner, as gen_tcp does" do
       %{client: c, server: s} = pair()
       :ok = Transport.next(s)
@@ -528,9 +521,10 @@ defmodule Hermetic.Round2StressTest do
     # socket buffer's worth), and make send a call that the receiving end
     # answers only when there is room, with send_timeout ->
     # {:error, :timeout} and the connection closed.
-    @tag :red
     test "sends are pushed back, not queued without bound" do
-      %{client: c, server: s} = pair()
+      # A send waits on a reader that has stopped, as over TCP, and past
+      # send_timeout the socket closes.
+      %{client: c, server: s} = pair(send_timeout: 200)
       frame = :binary.copy("x", 32_768)
 
       # 1,000 frames, 32 MB, to an end nobody reads.
@@ -645,13 +639,12 @@ defmodule Hermetic.Round2StressTest do
     # Severity: medium (data loss on misconfiguration).
     # Fix: in clear/1, File.lstat the path first and remove it only if
     # its type is :other (a socket); otherwise {:error, {:not_a_socket, path}}.
-    @tag :red
     test "a regular file at the path is not deleted" do
       path = Path.join(private_dir(), "notes.txt")
       File.write!(path, "precious")
 
       result =
-        Hermetic.Listener.start_link(
+        GenServer.start(Hermetic.Listener,
           transport: :local,
           path: path,
           contract: Contract,
@@ -681,7 +674,6 @@ defmodule Hermetic.Round2StressTest do
     # Fix: take a lock file (File.open with :exclusive on path <> ".lock")
     # around clear+bind, or bind to a temporary name and rename(2) into
     # place only when nothing answers.
-    @tag :red
     test "two listeners starting at one path: exactly one starts, and it is reachable" do
       {bad, examples} =
         trials(30, fn i ->
@@ -721,7 +713,6 @@ defmodule Hermetic.Round2StressTest do
     # for liveness, or flock through a port) and remove the socket only
     # when the lock is free; and in terminate, remove the path only if
     # its inode is still the one this listener bound.
-    @tag :red
     test "a busy listener's socket is not taken for a stale one" do
       {bad, examples} =
         trials(10, fn i ->
@@ -764,7 +755,6 @@ defmodule Hermetic.Round2StressTest do
     # The terminate half on its own: a listener whose path was taken
     # over (by the race or the backlog case above) removes the newer
     # listener's socket file when it stops.
-    @tag :red
     test "a listener that stops removes only its own socket file" do
       dir = private_dir()
       path = Path.join(dir, "mine.sock")
@@ -798,7 +788,6 @@ defmodule Hermetic.Round2StressTest do
     # Fix: in down/2 and terminate/2, Process.exit(pid, :kill) every
     # handler in `running` (they can't answer anyone now), as the inbox
     # is killed already.
-    @tag :red
     test "a handler still running when its connection ends is stopped" do
       at = address()
       _listener = listen(address: at, max_calls: 5)
@@ -815,7 +804,6 @@ defmodule Hermetic.Round2StressTest do
       assert alive == 0, "#{alive}/5 handlers still run after their connection ended"
     end
 
-    @tag :red
     test "max_calls bounds what one client can have running, across reconnects" do
       at = address()
       listener = listen(address: at, max_calls: 5)
@@ -872,7 +860,6 @@ defmodule Hermetic.Round2StressTest do
     # Severity: low-medium.
     # Fix: in handle_call({:cast, ...}), reply {:error, :disconnected}
     # when send_frame returns {:error, _}.
-    @tag :red
     test "is not answered :ok when the socket refused it" do
       at = address()
       listener = listen(address: at)
@@ -902,7 +889,6 @@ defmodule Hermetic.Round2StressTest do
     # Severity: low.
     # Fix: in terminate/2, when status is :up, also call
     # Hermetic.Telemetry.connection(state, :down, {:shutdown, reason}).
-    @tag :red
     test "every :up is followed by a :down, including when the peer is stopped" do
       handler = {:r2tele, make_ref()}
 

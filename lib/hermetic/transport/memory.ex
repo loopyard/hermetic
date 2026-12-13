@@ -10,6 +10,12 @@ defmodule Hermetic.Transport.Memory do
   (the handshake, the codec, the contract, the router) runs as it would
   over a network, with nothing in between to fail or to wait on.
 
+  As over TCP, a send waits while the other end holds more than a
+  megabyte unread, and past `send_timeout:` the socket closes; the frame
+  cap applies when a frame is read; a connect or accept that times out
+  is taken back, so neither side is left holding a connection the other
+  gave up on.
+
   Each end of a connection is a process. It is linked to nothing, and
   goes when its owner does, when it is closed, or when the other end goes.
   Frames are copied as binaries, so a peer gets bytes, never a term the
@@ -25,18 +31,22 @@ defmodule Hermetic.Transport.Memory do
 
   defmodule Listen do
     @moduledoc false
+    # Dialers and acceptors wait here, each as {pid, ref, monitor, opts},
+    # until there is one of each. One that goes, or gives up, while it
+    # waits is taken out, so it is never paired.
     use GenServer
 
-    def init({address, owner, backlog}) do
+    alias Hermetic.Transport.Memory
+
+    def init({address, owner, backlog, send_timeout}) do
       case Registry.register(Hermetic.Memory, address, nil) do
         {:ok, _} ->
-          ref = Process.monitor(owner)
-
           {:ok,
            %{
              address: address,
-             owner: ref,
+             owner: Process.monitor(owner),
              backlog: backlog,
+             send_timeout: send_timeout,
              dialers: :queue.new(),
              acceptors: :queue.new()
            }}
@@ -48,42 +58,107 @@ defmodule Hermetic.Transport.Memory do
 
     def handle_call(:address, _from, s), do: {:reply, {:ok, s.address}, s}
 
-    def handle_call({:dial, owner, size}, from, s) do
+    # A dialer or acceptor that gave up: if it still waits, it waits no
+    # more. If it was paired already, its answer is in its mailbox, and it
+    # closes the end it was given.
+    def handle_call({:cancel, ref}, _from, s) do
+      {:reply, :ok, %{s | dialers: drop(s.dialers, ref), acceptors: drop(s.acceptors, ref)}}
+    end
+
+    def handle_info({{:dial, opts}, pid, ref}, s) do
       if :queue.len(s.dialers) >= s.backlog do
-        {:reply, {:error, :econnrefused}, s}
+        Kernel.send(pid, {ref, {:error, :econnrefused}})
+        {:noreply, s}
       else
-        pair(%{s | dialers: :queue.in({from, owner, size}, s.dialers)})
+        pair(%{s | dialers: :queue.in(waiting(pid, ref, opts), s.dialers)})
       end
     end
 
-    def handle_call({:accept, owner, size}, from, s),
-      do: pair(%{s | acceptors: :queue.in({from, owner, size}, s.acceptors)})
+    def handle_info({{:accept, size}, pid, ref}, s) do
+      opts = %{size: size, send_timeout: s.send_timeout}
+      pair(%{s | acceptors: :queue.in(waiting(pid, ref, opts), s.acceptors)})
+    end
 
-    # A dialer and an acceptor, both waiting: give each an end.
+    def handle_info({:DOWN, ref, _, _, _}, %{owner: ref} = s), do: {:stop, :normal, s}
+
+    def handle_info({:DOWN, mon, _, _, _}, s) do
+      gone = fn {_, _, m, _} -> m != mon end
+
+      {:noreply,
+       %{s | dialers: :queue.filter(gone, s.dialers), acceptors: :queue.filter(gone, s.acceptors)}}
+    end
+
+    def handle_info(_, s), do: {:noreply, s}
+
+    defp waiting(pid, ref, opts), do: {pid, ref, Process.monitor(pid), opts}
+
+    defp drop(queue, ref) do
+      :queue.filter(
+        fn
+          {_, ^ref, mon, _} ->
+            Process.demonitor(mon, [:flush])
+            false
+
+          _ ->
+            true
+        end,
+        queue
+      )
+    end
+
+    # A dialer and an acceptor, both waiting: give each an end. If either
+    # went in the meantime, the other waits on for the next.
     defp pair(s) do
-      with {{:value, {dfrom, downer, dsize}}, dialers} <- :queue.out(s.dialers),
-           {{:value, {afrom, aowner, asize}}, acceptors} <- :queue.out(s.acceptors) do
-        {:ok, a} = GenServer.start(Hermetic.Transport.Memory, {downer, dsize})
-        {:ok, b} = GenServer.start(Hermetic.Transport.Memory, {aowner, asize})
-        :ok = GenServer.call(a, {:other, b})
-        :ok = GenServer.call(b, {:other, a})
-        GenServer.reply(dfrom, {:ok, a})
-        GenServer.reply(afrom, {:ok, b})
-        pair(%{s | dialers: dialers, acceptors: acceptors})
+      with {{:value, d}, dialers} <- :queue.out(s.dialers),
+           {{:value, a}, acceptors} <- :queue.out(s.acceptors) do
+        s = %{s | dialers: dialers, acceptors: acceptors}
+
+        case ends(d, a) do
+          {:ok, de, ae} ->
+            for {pid, ref, mon, _} <- [d, a] do
+              Process.demonitor(mon, [:flush])
+              Kernel.send(pid, {ref, {:ok, if(pid == elem(d, 0), do: de, else: ae)}})
+            end
+
+            pair(s)
+
+          :error ->
+            pair(%{
+              s
+              | dialers: requeue(d, s.dialers),
+                acceptors: requeue(a, s.acceptors)
+            })
+        end
       else
         _ -> {:noreply, s}
       end
     end
 
-    def handle_info({:DOWN, ref, _, _, _}, %{owner: ref} = s), do: {:stop, :normal, s}
-    def handle_info(_, s), do: {:noreply, s}
+    defp requeue({pid, _, _, _} = w, queue) do
+      if Process.alive?(pid), do: :queue.in_r(w, queue), else: queue
+    end
+
+    defp ends({dpid, _, _, dopts}, {apid, _, _, aopts}) do
+      {:ok, de} = GenServer.start(Memory, {dpid, dopts})
+      {:ok, ae} = GenServer.start(Memory, {apid, aopts})
+
+      with :ok <- Memory.wire(de, ae),
+           :ok <- Memory.wire(ae, de) do
+        {:ok, de, ae}
+      else
+        _ ->
+          Memory.close(de)
+          Memory.close(ae)
+          :error
+      end
+    end
 
     def terminate(_, s) do
-      for {from, _, _} <- :queue.to_list(s.dialers),
-          do: GenServer.reply(from, {:error, :econnrefused})
+      for {pid, ref, _, _} <- :queue.to_list(s.dialers),
+          do: Kernel.send(pid, {ref, {:error, :econnrefused}})
 
-      for {from, _, _} <- :queue.to_list(s.acceptors),
-          do: GenServer.reply(from, {:error, :closed})
+      for {pid, ref, _, _} <- :queue.to_list(s.acceptors),
+          do: Kernel.send(pid, {ref, {:error, :closed}})
 
       :ok
     end
@@ -91,11 +166,15 @@ defmodule Hermetic.Transport.Memory do
 
   # ---- the gen_tcp-shaped calls Hermetic.Transport makes ----
 
+  # What waits unread in an end before a sender is made to wait: about
+  # what a kernel buffers for a TCP socket.
+  @buffer 1_048_576
+
   @doc "Listen at `address`. The listener goes when the calling process does."
   def listen(address, opts) do
     backlog = Keyword.get(opts, :backlog, 1_024)
 
-    case GenServer.start(Listen, {address, self(), backlog}) do
+    case GenServer.start(Listen, {address, self(), backlog, send_timeout(opts)}) do
       {:ok, pid} -> {:ok, pid}
       {:error, reason} -> {:error, reason}
     end
@@ -104,26 +183,101 @@ defmodule Hermetic.Transport.Memory do
   @doc "Dial `address`."
   def connect(address, opts, timeout) do
     case Registry.lookup(@registry, address) do
-      [{listen, _}] -> safe_call(listen, {:dial, self(), size(opts)}, timeout, :econnrefused)
-      [] -> {:error, :econnrefused}
+      [{listen, _}] ->
+        request = {:dial, %{size: size(opts), send_timeout: send_timeout(opts)}}
+        ask(listen, request, timeout, :econnrefused)
+
+      [] ->
+        {:error, :econnrefused}
     end
   end
 
   @doc "Wait for the next dialer. `size` is the frame cap of the end returned."
-  def accept(listen, size, timeout),
-    do: safe_call(listen, {:accept, self(), size}, timeout, :closed)
+  def accept(listen, size, timeout), do: ask(listen, {:accept, size}, timeout, :closed)
+
+  # Wait for the listener to pair this caller. On a timeout the request is
+  # taken back; an end it was given just before is closed, so neither side
+  # is left holding a connection the other gave up on.
+  defp ask(listen, request, timeout, gone) do
+    ref = Process.monitor(listen)
+    Kernel.send(listen, {request, self(), ref})
+
+    receive do
+      {^ref, result} ->
+        Process.demonitor(ref, [:flush])
+        result
+
+      {:DOWN, ^ref, _, _, _} ->
+        {:error, gone}
+    after
+      timeout ->
+        safe_call(listen, {:cancel, ref}, 5_000, gone)
+        Process.demonitor(ref, [:flush])
+
+        receive do
+          {^ref, {:ok, socket}} -> close(socket)
+          {^ref, _} -> :ok
+        after
+          0 -> :ok
+        end
+
+        {:error, :timeout}
+    end
+  end
 
   def address(listen), do: safe_call(listen, :address, 5_000, :closed)
   def close_listen(listen), do: GenServer.stop(listen, :normal) |> then(fn _ -> :ok end)
 
-  def send(socket, data),
-    do: safe_call(socket, {:send, IO.iodata_to_binary(data)}, :infinity, :closed)
+  @doc false
+  def wire(socket, other), do: safe_call(socket, {:other, other}, 5_000, :closed)
+
+  @doc """
+  Send a frame. It waits, as a TCP send does, while the other end holds
+  more than a megabyte unread; past `send_timeout` the socket is closed
+  and the send is `{:error, :timeout}`.
+  """
+  def send(socket, data) do
+    frame = IO.iodata_to_binary(data)
+
+    with {:ok, other, timeout} <- safe_call(socket, :sending, 5_000, :closed) do
+      case safe_call(other, {:frame, frame}, timeout, :closed) do
+        {:error, :timeout} = error ->
+          close(socket)
+          error
+
+        result ->
+          result
+      end
+    end
+  end
 
   def recv(socket, timeout), do: safe_call(socket, {:recv, timeout}, :infinity, :closed)
   def setopts(socket, opts), do: safe_call(socket, {:setopts, opts}, 5_000, :closed)
 
-  def controlling_process(socket, pid),
-    do: safe_call(socket, {:give, self(), pid}, 5_000, :closed)
+  @doc """
+  Hand the socket to `pid`. As with `:gen_tcp`, what it already delivered
+  to the old owner, still unread there, goes to the new one.
+  """
+  def controlling_process(socket, pid) do
+    with :ok <- safe_call(socket, {:give, self(), pid}, 5_000, :closed) do
+      move(socket, pid)
+    end
+  end
+
+  defp move(socket, pid) do
+    receive do
+      {:hermetic_memory, ^socket, _} = message -> move(socket, pid, message)
+      {:hermetic_memory_closed, ^socket} = message -> move(socket, pid, message)
+      {:hermetic_memory_error, ^socket, _} = message -> move(socket, pid, message)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp move(socket, pid, message) do
+    Kernel.send(pid, message)
+    move(socket, pid)
+  end
 
   def close(socket) do
     if Process.alive?(socket), do: GenServer.stop(socket, :normal)
@@ -141,32 +295,29 @@ defmodule Hermetic.Transport.Memory do
 
   defp size(opts), do: Keyword.get(opts, :packet_size, 1_048_576)
 
+  defp send_timeout(opts),
+    do: Keyword.get(opts, :send_timeout, Keyword.get(opts, :dead_after, 45_000))
+
   # ---- one end of a connection ----
 
   @impl true
-  def init({owner, size}) do
+  def init({owner, opts}) do
     {:ok,
      %{
        owner: owner,
        watch: Process.monitor(owner),
        other: nil,
        frames: :queue.new(),
+       bytes: 0,
+       writers: :queue.new(),
        active: false,
-       size: size,
+       size: opts.size,
+       send_timeout: opts.send_timeout,
        waiting: nil,
        timer: nil,
        ended: nil
      }}
   end
-
-  # After an end has failed, nothing more is taken in.
-  @impl true
-  def handle_cast({:frame, _}, %{ended: ended} = s) when ended != nil, do: {:noreply, s}
-
-  def handle_cast({:frame, frame}, s) when byte_size(frame) > s.size,
-    do: deliver(%{s | ended: {:error, :emsgsize}})
-
-  def handle_cast({:frame, frame}, s), do: deliver(%{s | frames: :queue.in(frame, s.frames)})
 
   @impl true
   def handle_call({:other, pid}, _from, s) do
@@ -174,12 +325,27 @@ defmodule Hermetic.Transport.Memory do
     {:reply, :ok, %{s | other: pid}}
   end
 
-  def handle_call({:send, _}, _from, %{ended: ended} = s) when ended != nil,
+  def handle_call(:sending, _from, %{ended: ended} = s) when ended != nil,
     do: {:reply, {:error, :closed}, s}
 
-  def handle_call({:send, frame}, _from, s) do
-    GenServer.cast(s.other, {:frame, frame})
-    {:reply, :ok, s}
+  def handle_call(:sending, _from, s), do: {:reply, {:ok, s.other, s.send_timeout}, s}
+
+  # A frame from the other end. After this end has failed, nothing more is
+  # taken in. The frame cap is applied as a frame is read, as gen_tcp
+  # does, so a cap raised before then lets it through. Past a megabyte
+  # unread, the sender waits for the reader.
+  def handle_call({:frame, _}, _from, %{ended: ended} = s) when ended != nil,
+    do: {:reply, {:error, :closed}, s}
+
+  def handle_call({:frame, frame}, from, s) do
+    s = %{s | frames: :queue.in(frame, s.frames), bytes: s.bytes + byte_size(frame)}
+
+    if s.bytes <= @buffer do
+      GenServer.reply(from, :ok)
+      deliver(s)
+    else
+      deliver(%{s | writers: :queue.in(from, s.writers)})
+    end
   end
 
   def handle_call({:recv, timeout}, from, s) do
@@ -220,11 +386,23 @@ defmodule Hermetic.Transport.Memory do
   # one frame. Frames already here go before the close that followed them.
   defp deliver(s) do
     cond do
+      (s.waiting != nil or s.active == :once) and s.ended == nil and too_big?(s) ->
+        # As gen_tcp: a frame over the cap ends the connection.
+        Enum.each(:queue.to_list(s.writers), &GenServer.reply(&1, {:error, :closed}))
+
+        deliver(%{
+          s
+          | frames: :queue.new(),
+            bytes: 0,
+            writers: :queue.new(),
+            ended: {:error, :emsgsize}
+        })
+
       s.waiting != nil and not :queue.is_empty(s.frames) ->
-        {{:value, frame}, frames} = :queue.out(s.frames)
+        {frame, s} = take(s)
         GenServer.reply(s.waiting, {:ok, frame})
         cancel(s.timer)
-        deliver(%{s | frames: frames, waiting: nil, timer: nil})
+        deliver(%{s | waiting: nil, timer: nil})
 
       s.waiting != nil and s.ended != nil ->
         GenServer.reply(s.waiting, if(s.ended == :closed, do: {:error, :closed}, else: s.ended))
@@ -232,9 +410,9 @@ defmodule Hermetic.Transport.Memory do
         {:noreply, %{s | waiting: nil, timer: nil}}
 
       s.active == :once and not :queue.is_empty(s.frames) ->
-        {{:value, frame}, frames} = :queue.out(s.frames)
+        {frame, s} = take(s)
         Kernel.send(s.owner, {:hermetic_memory, self(), frame})
-        deliver(%{s | frames: frames, active: false})
+        deliver(%{s | active: false})
 
       s.active == :once and s.ended != nil ->
         Kernel.send(s.owner, ended(s.ended))
@@ -242,6 +420,29 @@ defmodule Hermetic.Transport.Memory do
 
       true ->
         {:noreply, s}
+    end
+  end
+
+  defp too_big?(s) do
+    case :queue.peek(s.frames) do
+      {:value, frame} -> byte_size(frame) > s.size
+      :empty -> false
+    end
+  end
+
+  # The next frame, and room made for a waiting sender.
+  defp take(s) do
+    {{:value, frame}, frames} = :queue.out(s.frames)
+    {frame, release(%{s | frames: frames, bytes: s.bytes - byte_size(frame)})}
+  end
+
+  defp release(s) do
+    with true <- s.bytes <= @buffer,
+         {{:value, from}, writers} <- :queue.out(s.writers) do
+      GenServer.reply(from, :ok)
+      release(%{s | writers: writers})
+    else
+      _ -> s
     end
   end
 
