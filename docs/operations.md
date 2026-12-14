@@ -35,7 +35,7 @@ end
 ```
 
 ```elixir
-if peer = Hermetic.whereis(listener, "main-street"), do: GenServer.stop(peer)
+if peer = Hermetic.whereis(listener, "main-street"), do: Hermetic.stop(peer)
 ```
 
 There is no revocation list to publish. The server decides on every connection.
@@ -98,7 +98,7 @@ A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a pa
 
 Hermetic logs through Elixir's `Logger`, which writes to the console unless your application sends it elsewhere. It never opens a file of its own.
 
-A peer can't make it log without limit. The first message a connection has refused is logged, and after that they are counted. Every refusal is also a `:telemetry` event, which is the place to watch for a peer that keeps trying.
+A peer can't make it log without limit. The first message a connection has refused is logged, and so is the first of your handlers on it to raise or give a reply the contract doesn't allow; after that they are counted. Every refusal is also a `:telemetry` event, which is the place to watch for a peer that keeps trying.
 
 ## Limits, and what happens at each
 
@@ -112,7 +112,7 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `max_calls` | 100 | A call from the other side is answered `:busy` |
 | `max_casts` | 1,000 | Your `cast/2` returns `:busy`; a peer that ignores it is closed |
 | `max_cast_bytes` | 16 MB | A peer with that much waiting unhandled is closed |
-| `max_waiting` | 10,000 | Your `call/3` returns `:busy` |
+| `max_waiting` | 10,000 | Your `call/3` (or `sync/2`) returns `:busy` |
 | `max_frame` | 1 MB | The connection is closed |
 | `shutdown_grace` | 5 s | Handlers still running at a stop are killed |
 

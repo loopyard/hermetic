@@ -80,17 +80,39 @@ defmodule Hermetic.Listener do
     Supervisor.init(children, strategy: :rest_for_one, max_restarts: 0)
   end
 
-  @doc "Where it listens: its port; for `:local` its path, for `:memory` its address."
-  @spec port(Hermetic.listener()) :: Hermetic.Transport.where()
-  def port(listener), do: GenServer.call(registrar(listener), :port)
+  @doc """
+  Where it listens: its port; for `:local` its path, for `:memory` its
+  address. nil for a listener that is not running (or is stopping).
+  """
+  @spec port(Hermetic.listener()) :: Hermetic.Transport.where() | nil
+  def port(listener), do: ask(listener, :port, nil)
 
-  @doc "Connected peers: `[{id, pid}]`."
+  @doc "Connected peers: `[{id, pid}]`; none for a listener that is not running."
   @spec peers(Hermetic.listener()) :: [{term(), Hermetic.peer()}]
-  def peers(listener), do: GenServer.call(registrar(listener), :peers)
+  def peers(listener), do: ask(listener, :peers, [])
 
-  @doc "The peer connected under `id`, or nil."
+  @doc "The peer connected under `id`, or nil (as for a listener that is not running)."
   @spec whereis(Hermetic.listener(), term()) :: Hermetic.peer() | nil
-  def whereis(listener, id), do: GenServer.call(registrar(listener), {:whereis, id})
+  def whereis(listener, id), do: ask(listener, {:whereis, id}, nil)
+
+  @doc false
+  # Whether the listener is running and answers: `:ok`, or `{:error,
+  # :disconnected}`, as a peer that isn't running answers.
+  @spec running(Hermetic.listener()) :: :ok | {:error, :disconnected}
+  def running(listener) do
+    if ask(listener, :port, nil) == nil, do: {:error, :disconnected}, else: :ok
+  end
+
+  # Asked of a listener that is gone, stopping, or too busy to answer in
+  # 5 seconds, these answer `none` rather than exit the caller.
+  defp ask(listener, request, none) do
+    case registrar(listener) do
+      nil -> none
+      pid -> GenServer.call(pid, request)
+    end
+  catch
+    :exit, _ -> none
+  end
 
   @doc false
   # The listener's three processes, by what they do.
@@ -105,11 +127,11 @@ defmodule Hermetic.Listener do
     %{registrar: pid.(Registrar), peers: pid.(:peers), acceptor: pid.(Acceptor)}
   end
 
+  # Going, or gone: nil.
   defp registrar(listener) do
     case parts(listener) do
       %{registrar: pid} when is_pid(pid) -> pid
-      # Going, or gone: as a call to a listener that isn't there.
-      _ -> exit({:noproc, {GenServer, :call, [listener, :registrar, 5_000]}})
+      _ -> nil
     end
   end
 end
@@ -138,6 +160,7 @@ defmodule Hermetic.Listener.Registrar do
   def init({sealed, sup}) do
     Process.flag(:trap_exit, true)
     opts = Hermetic.Sealed.open(sealed)
+    Hermetic.Options.check!(opts)
     kind = Transport.kind(opts)
     Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
     Peer.check!(Keyword.put(opts, :role, :server))
@@ -348,8 +371,24 @@ defmodule Hermetic.Listener.Acceptor do
     accept(listen, registrar, peers)
   end
 
-  defp accept(listen, registrar, peers) do
-    case Transport.accept(listen, :infinity) do
+  # It waits for each connection in Hermetic.Transport, which calls
+  # accepted/4 back by name with what came: so while it waits, none of
+  # this module's code is on its stack, and the module can be loaded
+  # again, twice, without the acceptor (and so the listener) being killed
+  # with the old code. It runs the newest each time round.
+  defp accept(listen, registrar, peers),
+    do:
+      Transport.accept_then(
+        listen,
+        :infinity,
+        {__MODULE__, :accepted, [listen, registrar, peers]}
+      )
+
+  @doc false
+  @spec accepted({:ok, Transport.t()} | {:error, term()}, Transport.t(), pid(), pid()) ::
+          no_return()
+  def accepted(result, listen, registrar, peers) do
+    case result do
       {:ok, t} ->
         case GenServer.call(registrar, {:admit, peers}, :infinity) do
           {:ok, pid} ->

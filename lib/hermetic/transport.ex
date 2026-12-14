@@ -43,8 +43,9 @@ defmodule Hermetic.Transport do
   A module with `@behaviour Hermetic.Transport` is a link: pass it as
   `transport:` to a listener and a client. Its callbacks take and return
   its own sockets; this module wraps them. `private!/3` is where it
-  refuses options that wouldn't keep the link private. Peers dial a
-  custom link with `host:` and `port:`.
+  refuses options that wouldn't keep the link private, and `options/0`
+  lists any options of its own (any other key Hermetic doesn't know is
+  refused). Peers dial a custom link with `host:` and `port:`.
   """
 
   alias Hermetic.Transport.{InMemory, Local, Memory, Options, TCP, TLS}
@@ -155,7 +156,14 @@ defmodule Hermetic.Transport do
   """
   @callback private!(where :: host() | nil, opts :: keyword(), Hermetic.Contract.role()) :: :ok
 
-  @optional_callbacks unlisten: 1, handshake: 2, binding: 1, identity: 1
+  @doc """
+  The options of its own this link takes, besides Hermetic's: any other
+  key `listen/1` or `connect/1` doesn't know is refused as a mistake.
+  Default: none.
+  """
+  @callback options() :: [atom()]
+
+  @optional_callbacks unlisten: 1, handshake: 2, binding: 1, identity: 1, options: 0
 
   @links %{tcp: TCP, ssl: TLS, local: Local, memory: InMemory}
 
@@ -235,6 +243,14 @@ defmodule Hermetic.Transport do
   @spec accept(t(), timeout()) :: {:ok, t()} | {:error, reason()}
   def accept(%__MODULE__{mod: mod, kind: kind, socket: listen}, timeout),
     do: wrap(mod.accept(listen, timeout), mod, kind)
+
+  @doc false
+  # Accept, then call `m.f(result, args...)` by name. A process that loops
+  # through this waits in this module, not its own, so its own can be
+  # loaded again while it waits (see Hermetic.Listener.Acceptor).
+  @spec accept_then(t(), timeout(), {module(), atom(), list()}) :: term()
+  def accept_then(listen, timeout, {m, f, args}),
+    do: apply(m, f, [accept(listen, timeout) | args])
 
   @doc "Finish accepting a connection: for TLS, its handshake. Nothing for TCP."
   @spec handshake(t(), timeout()) :: {:ok, t()} | {:error, reason()}

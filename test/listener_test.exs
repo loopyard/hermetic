@@ -21,6 +21,7 @@ defmodule Hermetic.ListenerTest do
       contract: Greeting,
       router: GreetingRouter,
       transport: :tcp,
+      anyone: true,
       port: 0,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -38,6 +39,7 @@ defmodule Hermetic.ListenerTest do
     defaults = [
       contract: Greeting,
       transport: :tcp,
+      anyone: true,
       host: "localhost",
       port: port,
       hello: %{id: "honest"}

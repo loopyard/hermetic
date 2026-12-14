@@ -27,6 +27,7 @@ defmodule Hermetic.HardeningTest do
       contract: Greeting,
       router: GreetingRouter,
       transport: :tcp,
+      anyone: true,
       port: 0,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test}} end
@@ -40,6 +41,7 @@ defmodule Hermetic.HardeningTest do
     defaults = [
       contract: Greeting,
       transport: :tcp,
+      anyone: true,
       host: "127.0.0.1",
       port: port,
       hello: %{id: "node-1"}
@@ -95,6 +97,7 @@ defmodule Hermetic.HardeningTest do
         Hermetic.Peer.init(
           contract: Greeting,
           transport: :tcp,
+          anyone: true,
           host: "127.0.0.1",
           port: 1,
           hello: too_long
@@ -153,7 +156,7 @@ defmodule Hermetic.HardeningTest do
       handshake = fn proof_for ->
         s = Wire.open(port)
         nonce = :crypto.strong_rand_bytes(32)
-        hello = :erlang.term_to_binary({%{id: "node-1"}, nil})
+        hello = :erlang.term_to_binary(Wire.said(%{id: "node-1"}))
         :ok = Wire.send_term(s, {:hello, 2, "greeting", fingerprint, nonce})
 
         {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)

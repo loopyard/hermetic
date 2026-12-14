@@ -16,6 +16,7 @@ defmodule Hermetic.FaultsTest do
            contract: V1,
            router: ServerRouter,
            transport: :tcp,
+           anyone: true,
            port: 0,
            authenticate: fn h -> {:ok, h[:id], %{test: test}} end
          ] ++
@@ -31,6 +32,7 @@ defmodule Hermetic.FaultsTest do
            contract: V1,
            router: ClientRouter,
            transport: :tcp,
+           anyone: true,
            host: "127.0.0.1",
            port: Proxy.port(proxy),
            hello: %{id: "node"},

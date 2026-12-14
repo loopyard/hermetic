@@ -25,7 +25,8 @@ defmodule Hermetic.Test.Wire do
 
   @doc """
   A client by hand, holding no secret: says hello, and when welcomed
-  sends `hello` (and `shape:`, nil by default) with its proof (nil unless
+  sends `hello` (and `shape:`, nil by default, a random instance and a
+  window of 1,000, as a real client does) with its proof (nil unless
   `proof:` says otherwise). Gives the socket and what the server said
   last: `{:ready, shape}` (its shape decoded from the `{shape, window}`
   the server says, its window and proof dropped), or `{:refused, reason}`
@@ -48,7 +49,7 @@ defmodule Hermetic.Test.Wire do
     case recv_term(s) do
       {:ok, {:welcome, _print, _hello, _nonce, _mac}} ->
         bytes =
-          :erlang.term_to_binary({Keyword.get(opts, :hello, %{}), Keyword.get(opts, :shape)})
+          :erlang.term_to_binary(said(Keyword.get(opts, :hello, %{}), Keyword.get(opts, :shape)))
 
         :ok = send_term(s, {:proof, Keyword.get(opts, :proof), bytes})
 
@@ -62,6 +63,13 @@ defmodule Hermetic.Test.Wire do
         {s, other}
     end
   end
+
+  @doc """
+  What a client sends with its proof: its hello, its shape (nil when the
+  fingerprints match), its instance (random for each run) and its window.
+  """
+  def said(hello, shape \\ nil, instance \\ :crypto.strong_rand_bytes(16), window \\ 1_000),
+    do: {hello, shape, instance, window}
 
   @doc """
   As a server by hand: read the client's hello, welcome it with the same

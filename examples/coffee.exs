@@ -113,7 +113,7 @@ receive do
 end
 
 IO.puts("headquarters: restarting")
-GenServer.stop(headquarters)
+Hermetic.stop(headquarters)
 receive do: ({:hermetic, ^hq, :down} -> IO.puts("shop: headquarters is gone"))
 IO.puts("shop: a charge meanwhile: #{inspect(Hermetic.call(hq, {:charge, card, 525}))} (take cash)")
 

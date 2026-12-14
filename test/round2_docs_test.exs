@@ -157,7 +157,7 @@ defmodule Hermetic.Round2DocsTest do
   defp up?(peer), do: Hermetic.info(peer).status == :up
 
   defp listen(opts) do
-    defaults = [contract: V1, router: ServerRouter, transport: :tcp, port: 0]
+    defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
 
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
@@ -168,7 +168,7 @@ defmodule Hermetic.Round2DocsTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: V1, transport: :tcp, host: "127.0.0.1", port: port]
+    defaults = [contract: V1, transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -287,6 +287,7 @@ defmodule Hermetic.Round2DocsTest do
           host: "mothership.internal",
           port: 4900,
           transport: :tcp,
+          anyone: true,
           unencrypted: :network_encrypts,
           secret: @secret,
           hello: %{node: "machine-1", region: "sjc"}
@@ -308,6 +309,7 @@ defmodule Hermetic.Round2DocsTest do
           port: 0,
           ip: "fly-local-6pn",
           transport: :tcp,
+          anyone: true,
           unencrypted: :network_encrypts,
           secret: @secret,
           authenticate: fn hello -> {:ok, hello.node} end
@@ -452,6 +454,7 @@ defmodule Hermetic.Round2DocsTest do
            contract: V1,
            router: ClientRouter,
            transport: :tcp,
+           anyone: true,
            host: "127.0.0.1",
            port: port,
            heartbeat: 1_000,
@@ -565,6 +568,7 @@ defmodule Hermetic.Round2DocsTest do
           contract: V1,
           router: ServerRouter,
           transport: :tcp,
+          anyone: true,
           port: 0,
           socket: [ip: {0, 0, 0, 0}]
         )

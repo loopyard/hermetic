@@ -122,11 +122,18 @@ defmodule Hermetic do
       other side doesn't share is `{:error, :not_shared}`, never sent
       (see `Hermetic.Contract`)
     * `transport:` `:ssl` (the default) between machines, which needs
-      `secret:` or certificates (see `Hermetic.Transport.TLS`); `:local` between programs on
-      one machine, with `path:` the socket file; `:memory` between peers
-      in one BEAM, with `address:` any term; `:tcp` on loopback, or
-      elsewhere with `unencrypted: :network_encrypts` (a network that
-      encrypts already). See `Hermetic.Transport`.
+      `secret:`, `identity:`, or a certificate authority to check the
+      server's certificate against (see `Hermetic.Transport.TLS`);
+      `:local` between programs on one machine, with `path:` the socket
+      file; `:memory` between peers in one BEAM, with `address:` any term;
+      `:tcp` on loopback, or elsewhere with `unencrypted:
+      :network_encrypts` (a network that encrypts already), and with a
+      `secret:`, since any user on the machine can open a port on
+      loopback. See `Hermetic.Transport`.
+    * `anyone: true` to talk to whoever answers: without it, a client
+      that has no way to know the server (no `secret:`, no `identity:`,
+      no certificate it checks) is refused at start. Say it only when
+      that is what you mean (a public server, a test)
     * `host:`, `port:`, `socket:` (options for the transport, such as TLS
       verification; TLS is 1.3 only), `ip:` the local address to dial from
     * `router:` for the messages the server sends
@@ -159,6 +166,19 @@ defmodule Hermetic do
       may take to finish when the peer is stopped in order (their answers
       are sent); then they are killed. A connection that drops kills them
       at once
+    * `max_waiting:` (10,000) how many calls, and how many `sync/2`s, may
+      wait for answers at once; past it, `{:error, :busy}`
+    * `connect_timeout:` (5 s) how long a dial and each step of the
+      handshake may take
+    * `hibernate_after:` (15 s) how long a peer is idle before it
+      hibernates, letting go of what it no longer needs (a big frame it
+      handled, say); `:infinity` for never
+    * `name:` to register the peer under, as for a `GenServer`
+
+  Every option is checked at start: one that isn't one of these (a
+  misspelling, say) is an `ArgumentError` naming it, and so is a limit
+  that isn't a positive integer. A link of your own lists any options of
+  its own (`c:Hermetic.Transport.options/0`).
   """
   @spec connect(keyword()) :: GenServer.on_start()
   def connect(opts), do: Peer.start_link(opts)
@@ -169,6 +189,9 @@ defmodule Hermetic do
   Options: `contract:`, `router:`, `port:` (0 for any), `ip:` (where to
   listen; never in `socket:`), `hello:`,
   `secret:` (see `connect/1`), `authenticate:`, `authenticate_timeout:`,
+  `anyone: true` (this listener serves anyone who connects: without it,
+  one with no way to know its clients, no `secret:`, no `identity:` and
+  no client certificates it checks, is refused at start),
   `max_peers:`, `backlog:`
   (connections the kernel queues before they are accepted, 1,024),
   `max_handshakes:` (100, and never more than `max_peers:`) how many
@@ -260,34 +283,64 @@ defmodule Hermetic do
   Wait until the other side has handled every cast this peer has sent so
   far: `:ok`. If the connection ends first, `{:error, :interrupted}`
   (and those casts are given back, see `cast/2`); if the peer is down,
-  `{:error, :disconnected}`; past `timeout`, `{:error, :timeout}`.
+  `{:error, :disconnected}`; past `timeout`, `{:error, :timeout}`; with
+  `max_waiting:` callers waiting already, `{:error, :busy}`.
 
       :ok = Hermetic.cast(hq, {:sale, till, cents})
       :ok = Hermetic.sync(hq)     # headquarters has it
+
+  As with `call/3`, the peer forgets a caller whose time is up.
   """
-  @spec sync(peer(), timeout()) :: :ok | {:error, :interrupted | :disconnected | :timeout}
-  def sync(peer, timeout \\ 5_000),
-    do: safely(fn -> GenServer.call(peer, :sync, timeout) end)
+  @spec sync(peer(), timeout()) ::
+          :ok | {:error, :interrupted | :disconnected | :timeout | :busy}
+  def sync(peer, timeout \\ 5_000)
+
+  def sync(peer, :infinity),
+    do: safely(fn -> GenServer.call(peer, {:sync, :infinity}, :infinity) end)
+
+  def sync(peer, timeout) when is_integer(timeout) and timeout >= 0 do
+    by = now() + timeout
+    safely(fn -> GenServer.call(peer, {:sync, by}, timeout + 1_000) end)
+  end
 
   @doc """
   Cast `message` to every peer connected to `listener`. Gives how many it
   went to. Peers are told side by side, so one too busy to take it (see
   `cast/2`) holds up no other. Two broadcasts from one process reach each
-  peer in the order they were made.
+  peer in the order they were made. A listener that is not running (or
+  is stopping) answers `{:error, :disconnected}`, as a peer does.
   """
-  @spec broadcast(listener(), message()) :: {:ok, non_neg_integer()}
+  @spec broadcast(listener(), message()) :: {:ok, non_neg_integer()} | {:error, :disconnected}
   def broadcast(listener, message) do
-    sent =
-      listener
-      |> peers()
-      |> Task.async_stream(fn {_id, peer} -> cast(peer, message) end,
-        max_concurrency: @broadcast_at_once,
-        ordered: false,
-        timeout: :infinity
-      )
-      |> Enum.count(&(&1 == {:ok, :ok}))
+    with :ok <- Listener.running(listener) do
+      sent =
+        listener
+        |> peers()
+        |> Task.async_stream(fn {_id, peer} -> cast(peer, message) end,
+          max_concurrency: @broadcast_at_once,
+          ordered: false,
+          timeout: :infinity
+        )
+        |> Enum.count(&(&1 == {:ok, :ok}))
 
-    {:ok, sent}
+      {:ok, sent}
+    end
+  end
+
+  @doc """
+  Stop a peer or a listener, in order, and return once it has stopped:
+  a peer's calls being answered get `shutdown_grace:` to finish (their
+  answers are sent), and a listener stops its peers so first. `:ok`, and
+  `:ok` too for one that is not running. Never exits.
+
+  A client stopped this way does not dial again. One started under your
+  supervisor is better stopped through it.
+  """
+  @spec stop(peer() | listener() | GenServer.name()) :: :ok
+  def stop(peer_or_listener) do
+    GenServer.stop(peer_or_listener, :normal, :infinity)
+  catch
+    :exit, _ -> :ok
   end
 
   @doc """
@@ -335,16 +388,25 @@ defmodule Hermetic do
     end
   end
 
-  @doc "A listener's connected peers: `[{id, pid}]`."
+  @doc """
+  A listener's connected peers: `[{id, pid}]`. None for a listener that
+  is not running, or too busy to answer within 5 seconds; never exits.
+  """
   @spec peers(listener()) :: [{term(), peer()}]
   defdelegate peers(listener), to: Listener
 
-  @doc "The peer connected to a listener under `id`, or nil."
+  @doc """
+  The peer connected to a listener under `id`, or nil (as for a listener
+  that is not running); never exits.
+  """
   @spec whereis(listener(), term()) :: peer() | nil
   defdelegate whereis(listener, id), to: Listener
 
-  @doc "Where a listener is: its port; for `:local` its path, for `:memory` its address."
-  @spec port(listener()) :: Hermetic.Transport.where()
+  @doc """
+  Where a listener is: its port; for `:local` its path, for `:memory` its
+  address. nil for a listener that is not running; never exits.
+  """
+  @spec port(listener()) :: Hermetic.Transport.where() | nil
   defdelegate port(listener), to: Listener
 
   # A peer that isn't there was never asked. One that ended while this

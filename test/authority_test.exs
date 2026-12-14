@@ -250,7 +250,7 @@ defmodule Hermetic.IdentityTest do
     Process.flag(:trap_exit, true)
 
     assert {:error, {%ArgumentError{message: "identity: needs transport: :ssl" <> _}, _}} =
-             listen(identity: context.hq, transport: :tcp)
+             listen(identity: context.hq, transport: :tcp, anyone: true)
 
     assert {:error, {%ArgumentError{message: "identity: sets the certificates" <> _}, _}} =
              listen(identity: context.hq, socket: [partial_chain: fn _ -> :unknown_ca end])
