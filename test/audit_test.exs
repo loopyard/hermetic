@@ -294,4 +294,35 @@ defmodule Hermetic.AuditTest do
       GenServer.stop(listener)
     end
   end
+
+  describe "small things" do
+    test "a role that is neither is refused by name, not a crash in init" do
+      Process.flag(:trap_exit, true)
+
+      assert {:error, {%ArgumentError{message: message}, _}} =
+               Hermetic.Peer.start_link(contract: V1, role: :both, host: "127.0.0.1", port: 1)
+
+      assert message =~ "role:"
+    end
+
+    test "a listener says where it listens even once its socket has gone" do
+      Process.flag(:trap_exit, true)
+      {:ok, listener} = Hermetic.listen(contract: V1, port: 0)
+      port = Hermetic.port(listener)
+      assert is_integer(port)
+
+      :sys.suspend(listener)
+      %{listen: listen} = :sys.get_state(listener)
+      # Asked first, so the question is ahead of the acceptor's exit.
+      task = Task.async(fn -> Hermetic.port(listener) end)
+
+      assert eventually(fn ->
+               Process.info(listener, :message_queue_len) == {:message_queue_len, 1}
+             end)
+
+      Hermetic.Transport.close(listen)
+      :sys.resume(listener)
+      assert Task.await(task) == port
+    end
+  end
 end

@@ -53,6 +53,11 @@ defmodule Hermetic.Listener do
 
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
+        # Asked once, while the socket is surely open: where it listens
+        # doesn't change, and a socket closing later would answer with an
+        # error where a port is expected.
+        {:ok, where} = Transport.port(listen)
+
         {:ok, sup} =
           DynamicSupervisor.start_link(
             strategy: :one_for_one,
@@ -65,6 +70,7 @@ defmodule Hermetic.Listener do
         {:ok,
          %{
            listen: listen,
+           where: where,
            sup: sup,
            acceptor: acceptor,
            ids: %{},
@@ -120,7 +126,7 @@ defmodule Hermetic.Listener do
 
   @impl true
   def handle_call(:port, _from, state),
-    do: {:reply, Transport.port(state.listen) |> elem(1), state}
+    do: {:reply, state.where, state}
 
   def handle_call(:peers, _from, state), do: {:reply, Map.to_list(state.ids), state}
   def handle_call({:whereis, id}, _from, state), do: {:reply, Map.get(state.ids, id), state}

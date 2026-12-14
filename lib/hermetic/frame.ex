@@ -22,9 +22,7 @@ defmodule Hermetic.Frame do
 
   @doc """
   The tuple in `frame`, if it is a tuple of exactly `fields`; `:error`
-  otherwise. With `prefix: true`, only the first `length(fields)`
-  elements of a tuple of `arity` are read, and the rest are skipped
-  unread: `{:ok, list}`.
+  otherwise. (`head/3` reads only the first fields of a longer tuple.)
   """
   @spec read(binary(), [field()]) :: {:ok, tuple()} | :error
   def read(<<131, 104, arity, rest::binary>>, fields) when arity == length(fields) do

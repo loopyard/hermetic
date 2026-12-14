@@ -115,6 +115,9 @@ defmodule Hermetic.Peer do
     hello = Keyword.get(opts, :hello, %{})
     role = Keyword.get(opts, :role, :client)
 
+    unless role in [:client, :server],
+      do: raise(ArgumentError, "role: must be :client or :server, got #{inspect(role)}")
+
     case Codec.hello(contract.__hermetic__(:hello)[role], hello) do
       :ok ->
         :ok
