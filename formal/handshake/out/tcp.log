@@ -1,0 +1,10 @@
+maude tool: 'maude'
+ checking version: 3.5.1. OK.
+ checking installation: OK.
+[Theory HermeticHandshake] Theory loaded
+[Theory HermeticHandshake] Theory translated
+[Theory HermeticHandshake] Derivation checks started
+[Theory HermeticHandshake] Derivation checks ended
+[Theory HermeticHandshake] Theory closed
+[Saturating Sources] Step 1 (Max 5)
+[Saturating Sources] Done

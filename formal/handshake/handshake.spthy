@@ -1,0 +1,275 @@
+theory HermeticHandshake
+begin
+
+/*
+  Symbolic (Dolev-Yao) model of the Hermetic peer handshake, revision 2
+  (lib/hermetic/peer.ex: handshake/4, welcome/1, transcript/6, mac/4).
+
+  Run without flags for plain TCP (binding = empty string, attacker owns
+  the network). Run with -D=TLS for TLS 1.3: each connection has a fresh
+  exporter value known only to its two endpoints; the attacker may be an
+  endpoint of its own connections with any honest client or server.
+
+  Abstractions:
+  - HMAC-SHA256(secret, label || 0 || len(T) || T || bytes) is a free
+    binary function hmac(k, <label, T, bytes>). The real input is
+    unambiguous (labels hold no 0 byte, T is length-prefixed), so tupling
+    is faithful.
+  - Hermetic.Canonical.encode of the transcript is tupling.
+  - Shapes are shape(print), a public function: anyone can compute any
+    contract's shape. Server hellos are public names (docs admit they are
+    public). Client hellos and instances are fresh values.
+  - Every client and every server holds one long-term secret, created once.
+*/
+
+functions: hmac/2, shape/1
+
+restriction Equality:   "All x y #i. Eq(x, y) @i ==> x = y"
+restriction Inequality: "All x #i. Neq(x, x) @i ==> F"
+restriction OneSecret:  "All #i #j. Setup() @i & Setup() @j ==> #i = #j"
+
+rule Setup:
+  [ Fr(~k) ] --[ Setup() ]-> [ !Secret(~k) ]
+
+// Any holder of the secret leaking it: a compromised client, say.
+rule Reveal_secret:
+  [ !Secret(k) ] --[ Reveal() ]-> [ Out(k) ]
+
+// ---------------------------------------------------------------- transport
+// C2S(b, m) / S2C(b, m): a message on the connection whose binding is b.
+
+#ifdef TLS
+
+// Client $C dials $S and TLS authenticates $S.
+rule TLS_honest:
+  [ Fr(~b) ] --[ TLSHonest(~b, $C, $S) ]-> [ CEnd(~b, $C, $S), SEnd(~b, $S) ]
+
+// Client $C dialed the attacker (tricked, or the attacker holds a cert for
+// the name dialed). Attacker knows the exporter value.
+rule TLS_client_to_adv:
+  [ Fr(~b) ] --[ TLSAdv(~b) ]-> [ CEnd(~b, $C, 'adv'), !Adv(~b), Out(~b) ]
+
+// The attacker dials an honest server.
+rule TLS_adv_to_server:
+  [ Fr(~b) ] --[ TLSAdv(~b) ]-> [ SEnd(~b, $S), !Adv(~b), Out(~b) ]
+
+rule Adv_send_c2s: [ !Adv(b), In(m) ] --> [ C2S(b, m) ]
+rule Adv_send_s2c: [ !Adv(b), In(m) ] --> [ S2C(b, m) ]
+rule Adv_read_c2s: [ !Adv(b), C2S(b, m) ] --> [ Out(m) ]
+rule Adv_read_s2c: [ !Adv(b), S2C(b, m) ] --> [ Out(m) ]
+
+#else
+
+// Plain TCP (or :local/:memory): binding is the empty string, and every
+// message goes through the attacker.
+rule TCP_dial:   [ ] --> [ CEnd('nobind', $C, $S) ]
+rule TCP_accept: [ ] --> [ SEnd('nobind', $S) ]
+
+rule Net_c2s_out: [ C2S(b, m) ] --> [ Out(m) ]
+rule Net_s2c_out: [ S2C(b, m) ] --> [ Out(m) ]
+rule Net_c2s_in:  [ In(m) ] --> [ C2S('nobind', m) ]
+rule Net_s2c_in:  [ In(m) ] --> [ S2C('nobind', m) ]
+
+#endif
+
+// ---------------------------------------------------------------- client
+// peer.ex:281-323. S is the server the client meant to dial.
+
+rule C_hello:
+  [ CEnd(b, C, S), !Secret(k), Fr(~nc), Fr(~hc), Fr(~inst) ]
+--[ ClientStart(C, ~nc) ]->
+  [ C2S(b, <'hello', '2', $name, $pc, ~nc>),
+    CHello(b, C, S, k, $name, $pc, ~nc, ~hc, ~inst) ]
+
+// welcomed/2 + proven(:server) + same = their_print == print (peer.ex:295-301)
+rule C_welcome_same:
+  let T  = <name, pc, ps, nc, ns, b>
+      mc = <hc, 'nil', inst>
+  in
+  [ CHello(b, C, S, k, name, pc, nc, hc, inst),
+    S2C(b, <'welcome', ps, hs, ns, hmac(k, <'server', T, hs>)>) ]
+--[ Eq(pc, ps),
+    ClientAcceptWelcome(C, S, b, T, hs),
+    ClientSentProof(C, T, mc),
+    SecretHello(hc), SecretInstance(inst) ]->
+  [ C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>),
+    CProof(b, C, S, k, T, 'same') ]
+
+rule C_welcome_diff:
+  let T  = <name, pc, ps, nc, ns, b>
+      mc = <hc, shape(pc), inst>
+  in
+  [ CHello(b, C, S, k, name, pc, nc, hc, inst),
+    S2C(b, <'welcome', ps, hs, ns, hmac(k, <'server', T, hs>)>) ]
+--[ Neq(pc, ps),
+    ClientAcceptWelcome(C, S, b, T, hs),
+    ClientSentProof(C, T, mc),
+    SecretHello(hc), SecretInstance(inst) ]->
+  [ C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>),
+    CProof(b, C, S, k, T, 'diff') ]
+
+// {:ready, ...} with proven(:ready) and ready/3 (peer.ex:307-311, 325-330)
+rule C_ready_same:
+  [ CProof(b, C, S, k, T, 'same'),
+    S2C(b, <'ready', 'nil', hmac(k, <'ready', T, 'nil'>)>) ]
+--[ ClientReady(C, b, T, 'nil') ]->
+  [ CUp(b, C, T) ]
+
+rule C_ready_diff:
+  [ CProof(b, C, S, k, T, 'diff'),
+    S2C(b, <'ready', shs, hmac(k, <'ready', T, shs>)>) ]
+--[ Neq(shs, 'nil'), ClientReady(C, b, T, shs) ]->
+  [ CUp(b, C, T) ]
+
+// {:refused, :replaced} after the proof: carries no MAC, and the client
+// stops for good (peer.ex:316-317, 800-807).
+rule C_refused_replaced:
+  [ CProof(b, C, S, k, T, x), S2C(b, <'refused', 'replaced'>) ]
+--[ ClientStopsForGood(C, T) ]->
+  [ ]
+
+// After the handshake: a call on the same connection.
+rule C_app:
+  [ CUp(b, C, T), Fr(~m) ]
+--[ ClientSendApp(T, ~m) ]->
+  [ C2S(b, <'call', ~m>) ]
+
+// ---------------------------------------------------------------- server
+// peer.ex:421-448. S is this server instance's identity.
+
+rule S_welcome:
+  let T = <name, pc, $ps, nc, ~ns, b>
+  in
+  [ SEnd(b, S), !Secret(k), Fr(~ns),
+    C2S(b, <'hello', '2', name, pc, nc>) ]
+--[ ServerSentWelcome(S, T, $hs) ]->
+  [ S2C(b, <'welcome', $ps, $hs, ~ns, hmac(k, <'server', T, $hs>)>),
+    SWelcomed(b, S, k, T, pc, $ps) ]
+
+// proven(:client), opened/1, shared/3 (peer.ex:437-439, 534-537)
+rule S_proof_same:
+  let mc = <hc, 'nil', inst>
+  in
+  [ SWelcomed(b, S, k, T, pc, ps),
+    C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>) ]
+--[ Eq(pc, ps), ServerAcceptProof(S, b, T, mc) ]->
+  [ SProven(b, S, k, T, 'nil') ]
+
+rule S_proof_diff:
+  let mc = <hc, shc, inst>
+  in
+  [ SWelcomed(b, S, k, T, pc, ps),
+    C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>) ]
+--[ Neq(pc, ps), Neq(shc, 'nil'), ServerAcceptProof(S, b, T, mc) ]->
+  [ SProven(b, S, k, T, shape(ps)) ]
+
+rule S_ready:
+  [ SProven(b, S, k, T, shs) ]
+--[ ServerReady(S, T, shs) ]->
+  [ S2C(b, <'ready', shs, hmac(k, <'ready', T, shs>)>), SUp(b, S, T) ]
+
+// register/4 answered :replaced (listener.ex:126-129): the server refuses.
+rule S_refuse_replaced:
+  [ SProven(b, S, k, T, shs) ]
+--[ ServerRefusedReplaced(S, T) ]->
+  [ S2C(b, <'refused', 'replaced'>) ]
+
+rule S_app:
+  [ SUp(b, S, T), C2S(b, <'call', m>) ]
+--[ ServerRecvApp(S, T, m) ]->
+  [ SUp(b, S, T) ]
+
+// ---------------------------------------------------------------- sanity
+
+lemma exec_same: exists-trace
+  "Ex C S b T #i #j. ClientReady(C, b, T, 'nil') @i & ServerReady(S, T, 'nil') @j
+     & not (Ex #r. Reveal() @r)"
+
+lemma exec_diff: exists-trace
+  "Ex C S b T shs #i #j. ClientReady(C, b, T, shs) @i & ServerReady(S, T, shs) @j
+     & not (shs = 'nil') & not (Ex #r. Reveal() @r)"
+
+// ---------------------------------------------------------------- claims
+
+// Claim 1, 4, 7: client agrees injectively with some server on T and hello_s.
+lemma welcome_injective_agreement:
+  "All C S b T hs #i. ClientAcceptWelcome(C, S, b, T, hs) @i ==>
+     (Ex S2 #j. ServerSentWelcome(S2, T, hs) @j & #j < #i
+        & not (Ex C2 S3 b2 #i2. ClientAcceptWelcome(C2, S3, b2, T, hs) @i2 & not (#i2 = #i)))
+     | (Ex #r. Reveal() @r)"
+
+// Claim 2, 4, 7: server agrees injectively with some client on T and m_c.
+lemma proof_injective_agreement:
+  "All S b T mc #i. ServerAcceptProof(S, b, T, mc) @i ==>
+     (Ex C #j. ClientSentProof(C, T, mc) @j & #j < #i
+        & not (Ex S2 b2 #i2. ServerAcceptProof(S2, b2, T, mc) @i2 & not (#i2 = #i)))
+     | (Ex #r. Reveal() @r)"
+
+// Claim 6: the client ends with the server's T (so both prints) and shape_s.
+lemma ready_injective_agreement:
+  "All C b T shs #i. ClientReady(C, b, T, shs) @i ==>
+     (Ex S #j. ServerReady(S, T, shs) @j & #j < #i
+        & not (Ex C2 b2 #i2. ClientReady(C2, b2, T, shs) @i2 & not (#i2 = #i)))
+     | (Ex #r. Reveal() @r)"
+
+// Claim 3. Expected to FAIL over TCP (sent in clear), hold over TLS.
+lemma hello_secrecy:
+  "All hc #i. SecretHello(hc) @i ==> not (Ex #k. K(hc) @k) | (Ex #r. Reveal() @r)"
+
+lemma instance_secrecy:
+  "All x #i. SecretInstance(x) @i ==> not (Ex #k. K(x) @k) | (Ex #r. Reveal() @r)"
+
+// Claim 5: what arrives on the server's connection after the handshake
+// came from the client that proved itself on it.
+// Expected to FAIL over TCP (documented relay), hold over TLS.
+lemma app_data_origin:
+  "All S T m #i. ServerRecvApp(S, T, m) @i ==>
+     (Ex #j. ClientSendApp(T, m) @j) | (Ex #r. Reveal() @r)"
+
+// Claim 8a: with the secret revealed (compromised client), the attacker
+// impersonates the server. Expected to FAIL (attack).
+lemma server_auth_with_compromised_client:
+  "All C S b T hs #i. ClientAcceptWelcome(C, S, b, T, hs) @i ==>
+     (Ex S2 #j. ServerSentWelcome(S2, T, hs) @j)"
+
+// Claim 8b: the client meant to reach S; did S (not another instance) welcome it?
+// Expected to FAIL over TCP; holds over TLS only because TLS names the server.
+lemma intended_server:
+  "All C S b T hs #i. ClientAcceptWelcome(C, S, b, T, hs) @i ==>
+     (Ex #j. ServerSentWelcome(S, T, hs) @j) | (Ex #r. Reveal() @r)"
+
+// Not in the brief: an unauthenticated {:refused, :replaced} after the
+// proof stops the client for good. Did the server really send it?
+lemma refusal_authentic:
+  "All C T #i. ClientStopsForGood(C, T) @i ==>
+     (Ex S #j. ServerRefusedReplaced(S, T) @j) | (Ex #r. Reveal() @r)"
+
+#ifdef TLS
+
+// Claim 5 (TLS): a server never completes a handshake on a connection
+// whose other end is the attacker; a client never completes on one either.
+lemma relay_server_side:
+  "All S b T mc #i #a. ServerAcceptProof(S, b, T, mc) @i & TLSAdv(b) @a ==>
+     (Ex #r. Reveal() @r)"
+
+lemma relay_client_side:
+  "All C S b T hs #i #a. ClientAcceptWelcome(C, S, b, T, hs) @i & TLSAdv(b) @a ==>
+     (Ex #r. Reveal() @r)"
+
+#else
+
+// Claim 5 (TCP): the documented relay. The client dialed the attacker,
+// the handshake completes on both sides, and the server then accepts a
+// call the client never sent. Expected: a trace exists.
+lemma relay_then_speak_tcp: exists-trace
+  "Ex C S T hs m b #i #j #k #l.
+     ClientAcceptWelcome(C, 'adv', b, T, hs) @i
+     & ClientReady(C, b, T, 'nil') @j
+     & ServerReady(S, T, 'nil') @k
+     & ServerRecvApp(S, T, m) @l
+     & not (Ex #x. ClientSendApp(T, m) @x)
+     & not (Ex #r. Reveal() @r)"
+
+#endif
+
+end

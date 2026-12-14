@@ -10,7 +10,7 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **C2. An answer is to its own call.** A reply never reaches any caller but the one that asked, across timeouts, reconnects and restarts. *(lifecycle_test "an answer from a handler started on the old connection…", faults_test "a stall longer than a call's timeout…")*
 
-**C3. A caller can tell "it didn't happen" from "it might have".** **Red.** Today both come back as `{:error, :disconnected}` or `{:error, :timeout}`. A call that never left this side can be retried safely; one that was sent and then lost may have run. The error has to say which.
+**C3. A caller can tell "it didn't happen" from "it might have".** A call that never left this side is `{:error, :disconnected}`, `:not_shared` or `{:invalid, _}`, and can be asked again safely. One that was sent and then lost is `{:error, :interrupted}` or `{:error, :timeout}`: it may have run. A call still waiting its turn in the peer when its caller's time is up is never sent. An answer lost on the way back can't be told from a call lost on the way out, by anyone, so "it might have" is as much as can be said; a call that must not run twice carries its own id for the other side to recognise. *(audit_test "C3…", `formal/tla`)*
 
 **C4. A handler that fails is an error to its caller, at once.** Raising, exiting, being killed by a linked process, or answering outside the contract. *(hermetic_test "a handler that raises…", lifecycle_test "a call whose handler is killed…")*
 
@@ -48,11 +48,13 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **L2. At most `max_calls` run at once; past that, `:busy`.** *(hermetic_test "past max_calls…")*
 
+**L6. A broadcast is held up by no one.** Peers are told side by side, so one too busy to take a cast delays no other. *(audit_test "broadcast")*
+
 **L3. A listener serves a hundred clients connecting at once.** *(listener_test "a burst")* **Red:** a soak with thousands of connections, held open, with slow readers and cast floods, checking memory per connection stays bounded and honest calls keep their latency.
 
 **L4. Nothing is left behind.** A connection that ends leaves no process, no registration and no socket: handlers still answering its calls are stopped, since their answers have nowhere to go, and a client that reconnected while they ran could otherwise start `max_calls` more each time. That holds for a peer killed outright, a handler that traps exits, and a connection replaced while it is stuck in a send. A handler whose work must not stop halfway hands it to a process of its own. *(fuzz_test, lifecycle_test "stopping a peer normally…", round2_docs_test "L4…")*
 
-**L5. A sender is told it's ahead before anything is lost, and after a drop it knows which casts weren't handled.** **Red.** Today a receiver that falls behind closes the connection, the casts queued in it are thrown away, and the sender, whose every `cast` said `:ok`, can't tell which. Casts get sequence numbers and the receiver acknowledges what it has handled; past a window, `cast` answers `{:error, :busy}` instead of `:ok`, and when a connection ends the sender is given back every cast not acknowledged, to resend or not. Later, resent automatically and de-duplicated by number: acknowledged streams.
+**L5. A sender is told it's ahead before anything is lost, and after a drop it knows which casts weren't acknowledged.** **Red.** Today a receiver that falls behind closes the connection, the casts queued in it are thrown away, and the sender, whose every `cast` said `:ok`, can't tell which. The design is an old one, Liskov and Shrira's call-streams (1988) with AMQP 1.0's credit: casts are numbered within a connection; the receiver acknowledges the highest it has handled, on the heartbeats already sent, and grants a window; past the window `cast` answers `{:error, :busy}` instead of `:ok`; a receiver that sees a number skipped knows there is a gap; and when a connection ends the sender is given back every cast not acknowledged, to resend or not. Not acknowledged is not the same as not handled: the acknowledgement itself can be what was lost, as with C3. Later, resent automatically and de-duplicated by number: acknowledged streams.
 
 ## Proven, not only tested
 

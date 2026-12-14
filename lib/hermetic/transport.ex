@@ -308,7 +308,11 @@ defmodule Hermetic.Transport do
   def binding(%__MODULE__{kind: kind}) when kind in [:tcp, :local, :memory], do: <<>>
 
   def binding(%__MODULE__{kind: :ssl, socket: s}) do
-    {:ok, [material]} = :ssl.export_key_materials(s, ["EXPORTER-hermetic"], [:no_context], [32])
+    # RFC 5705 keeps "EXPORTER" labels for ones registered with IANA; an
+    # unregistered label starts "EXPERIMENTAL".
+    {:ok, [material]} =
+      :ssl.export_key_materials(s, ["EXPERIMENTAL-hermetic"], [:no_context], [32])
+
     material
   end
 

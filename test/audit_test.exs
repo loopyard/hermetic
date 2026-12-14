@@ -207,9 +207,8 @@ defmodule Hermetic.AuditTest do
     # the id had come back and gone again a moment before.
     test "for the whole grace after it last went, not after it first went" do
       {:ok, listener} =
-        Hermetic.listen(contract: V1, port: 0, heartbeat: 100, dead_after: 300)
+        Hermetic.listen(contract: V1, port: 0)
 
-      # Grace is dead_after + heartbeat: 400 ms.
       reaper = spawn(fn -> Process.sleep(:infinity) end)
       run = fn -> spawn(fn -> Process.sleep(:infinity) end) end
 
@@ -222,21 +221,74 @@ defmodule Hermetic.AuditTest do
       assert {:error, :replaced} =
                GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
 
-      # run-b drops (the first timer starts), comes back, and drops again.
+      # run-b drops, comes back, and drops again. The timer set when it
+      # first went fires now, said here by hand so no clock is raced: it
+      # is not the last going's, and forgets nothing.
       Process.exit(new, :kill)
-      Process.sleep(250)
+      assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
       again = run.()
       assert :ok = GenServer.call(listener, {:register, "x", again, reaper, "run-b"})
-      Process.sleep(100)
       Process.exit(again, :kill)
+      assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
 
-      # 100 ms on, the first timer has fired; the id has been away 100 ms
-      # of its 400.
-      Process.sleep(100)
+      %{away: %{"x" => last}} = :sys.get_state(listener)
+      send(listener, {:forget, "x", make_ref()})
 
       assert {:error, :replaced} =
                GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
 
+      # The last going's does.
+      send(listener, {:forget, "x", last})
+      assert :ok = GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
+
+      GenServer.stop(listener)
+    end
+  end
+
+  describe "broadcast" do
+    # Peers were told one after another, so each one too busy to take a
+    # cast (stuck writing to a client that had stopped reading) held up
+    # every peer after it for five seconds.
+    test "peers too busy to take it hold up no one else" do
+      {:ok, listener} =
+        Hermetic.listen(
+          contract: V1,
+          router: Hermetic.Test.ServerRouter,
+          port: 0,
+          authenticate: fn hello -> {:ok, hello.id} end
+        )
+
+      port = Hermetic.port(listener)
+
+      clients =
+        for id <- ~w(a b c d) do
+          {:ok, peer} =
+            Hermetic.connect(
+              contract: V1,
+              router: Hermetic.Test.ClientRouter,
+              host: "127.0.0.1",
+              port: port,
+              hello: %{id: id},
+              assigns: %{test: self()}
+            )
+
+          peer
+        end
+
+      assert eventually(fn -> length(Hermetic.peers(listener)) == 4 end)
+
+      for id <- ~w(a b c), do: :sys.suspend(Hermetic.whereis(listener, id))
+
+      {micros, result} = :timer.tc(fn -> Hermetic.broadcast(listener, {:revoke, "x.example"}) end)
+
+      assert {:ok, 1} = result
+      assert_receive {:revoked, "x.example"}, 1_000
+
+      assert micros < 9_000_000,
+             "three busy peers took #{div(micros, 1_000)} ms, one after another"
+
+      for id <- ~w(a b c), do: :sys.resume(Hermetic.whereis(listener, id))
+      Enum.each(clients, &GenServer.stop/1)
       GenServer.stop(listener)
     end
   end

@@ -62,6 +62,9 @@ defmodule Hermetic do
   # How long a cast waits for a busy peer to get to it.
   @cast_ms 5_000
 
+  # How many peers a broadcast tells at a time.
+  @broadcast_at_once 64
+
   @typedoc "A peer: one end of one connection."
   @type peer :: pid()
   @typedoc "A listener, which accepts peers."
@@ -174,11 +177,23 @@ defmodule Hermetic do
 
   @doc """
   Cast `message` to every peer connected to `listener`. Gives how many it
-  went to.
+  went to. Peers are told side by side, so one too busy to take it (see
+  `cast/2`) holds up no other. Two broadcasts from one process reach each
+  peer in the order they were made.
   """
   @spec broadcast(listener(), message()) :: {:ok, non_neg_integer()}
   def broadcast(listener, message) do
-    {:ok, Enum.count(peers(listener), fn {_id, peer} -> cast(peer, message) == :ok end)}
+    sent =
+      listener
+      |> peers()
+      |> Task.async_stream(fn {_id, peer} -> cast(peer, message) end,
+        max_concurrency: @broadcast_at_once,
+        ordered: false,
+        timeout: :infinity
+      )
+      |> Enum.count(&(&1 == {:ok, :ok}))
+
+    {:ok, sent}
   end
 
   @doc """
