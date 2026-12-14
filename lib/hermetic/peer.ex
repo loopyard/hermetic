@@ -335,6 +335,10 @@ defmodule Hermetic.Peer do
       refuse(t, :not_a_welcome)
     else
       {:ok, {:welcome, print, hello, nonce, mac}} -> {:ok, print, hello, nonce, mac}
+      # A real server refuses :replaced only after the client's proof, so
+      # one before the welcome is from whoever answered the dial, proven
+      # nothing, and is not taken as final: the client dials again.
+      {:ok, {:refused, :replaced}} -> refuse(t, {:refused_before_proof, :replaced})
       {:ok, {:refused, reason}} -> refuse(t, {:refused, reason})
     end
   end

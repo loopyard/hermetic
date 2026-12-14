@@ -14,14 +14,39 @@ defmodule Hermetic.Sealed do
     %__MODULE__{iv: iv, bytes: crypt(iv, :erlang.term_to_binary(opts))}
   end
 
-  def open(%__MODULE__{iv: iv, bytes: bytes}), do: :erlang.binary_to_term(crypt(iv, bytes))
+  def open(%__MODULE__{iv: iv, bytes: bytes}) do
+    :erlang.binary_to_term(crypt(iv, bytes))
+  rescue
+    ArgumentError ->
+      reraise ArgumentError,
+              "these Hermetic options were sealed in another BEAM (another node, or before " <>
+                "it restarted) and only open in the one that sealed them; give the child " <>
+                "spec its options again where it starts",
+              __STACKTRACE__
+  end
 
   defp crypt(iv, data), do: :crypto.crypto_one_time(:aes_256_ctr, key(), iv, data, true)
 
-  @doc "Made once, as Hermetic starts, so every seal in this BEAM uses one key."
-  def start, do: :persistent_term.put(@key, :crypto.strong_rand_bytes(32))
+  # Made once per BEAM, the first time it is needed (or as Hermetic
+  # starts), and kept across restarts of Hermetic, so a child spec sealed
+  # before one still opens after it.
+  def start, do: key()
 
-  defp key, do: :persistent_term.get(@key)
+  defp key do
+    with nil <- :persistent_term.get(@key, nil) do
+      :global.trans(
+        {@key, self()},
+        fn ->
+          with nil <- :persistent_term.get(@key, nil) do
+            key = :crypto.strong_rand_bytes(32)
+            :persistent_term.put(@key, key)
+            key
+          end
+        end,
+        [node()]
+      )
+    end
+  end
 
   defimpl Inspect do
     def inspect(_sealed, _opts), do: "#Hermetic.Sealed<...>"
