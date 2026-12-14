@@ -175,7 +175,7 @@ defmodule Hermetic.Contract do
       end
 
     # Pins as a keyword list mean the same in any order, at any depth.
-    pins = opts |> Keyword.get(:pins, []) |> sorted_keywords()
+    pins = opts |> Keyword.get(:pins, []) |> sorted_keywords(env.module)
 
     unless Hermetic.Codec.plain?(pins),
       do:
@@ -234,13 +234,32 @@ defmodule Hermetic.Contract do
     end
   end
 
-  defp sorted_keywords([_ | _] = list) do
-    if Keyword.keyword?(list),
-      do: list |> Enum.map(fn {k, v} -> {k, sorted_keywords(v)} end) |> Enum.sort(),
-      else: list
+  # Keyword lists are sorted wherever they are (in a map, a tuple or a
+  # list too). A key given twice is refused: sorted, `[a: 1, a: 2]` and
+  # `[a: 2, a: 1]` would digest alike, though they mean different things.
+  defp sorted_keywords([_ | _] = list, module) do
+    if Keyword.keyword?(list) do
+      keys = Keyword.keys(list)
+
+      if keys != Enum.uniq(keys),
+        do:
+          raise(CompileError,
+            description: "#{inspect(module)}: a pin named twice in #{inspect(list)}"
+          )
+
+      list |> Enum.map(fn {k, v} -> {k, sorted_keywords(v, module)} end) |> Enum.sort()
+    else
+      Enum.map(list, &sorted_keywords(&1, module))
+    end
   end
 
-  defp sorted_keywords(other), do: other
+  defp sorted_keywords(%{} = map, module) when not is_struct(map),
+    do: Map.new(map, fn {k, v} -> {k, sorted_keywords(v, module)} end)
+
+  defp sorted_keywords(tuple, module) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> Enum.map(&sorted_keywords(&1, module)) |> List.to_tuple()
+
+  defp sorted_keywords(other, _module), do: other
 
   defp hellos!(module, declared) do
     for {from, _} <- declared, from not in @roles do
@@ -464,8 +483,11 @@ defmodule Hermetic.Contract do
     do: {type, options!(module, name, type, opts)}
 
   # A set of values: their order, or one written twice, means nothing.
+  # A set: its order, or a value written twice, means nothing. Sorted by
+  # its canonical bytes, an order in which no two values tie (term order
+  # has 1 == 1.0, which would leave them as written).
   def type!(_module, _name, {:one_of, values}) when is_list(values) and values != [],
-    do: {:one_of, values |> Enum.uniq() |> Enum.sort()}
+    do: {:one_of, values |> Enum.uniq() |> Enum.sort_by(&Hermetic.Canonical.encode/1)}
 
   def type!(module, name, {:list, type}), do: {:list, type!(module, name, type), []}
 
