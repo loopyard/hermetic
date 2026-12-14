@@ -127,6 +127,15 @@ defmodule Hermetic do
     * `secret:` a shared secret (32 random bytes or more) both sides prove they
       hold; with it, a server that cannot prove it is never sent this
       side's hello or shape
+    * `authenticate:` `fn server_hello -> :ok | {:error, reason} end`,
+      to make sure this is the server meant: it sees the server's hello
+      once the server has proven the secret, and before this side sends
+      its own. Anything but `:ok` (or raising, or taking longer than
+      `authenticate_timeout:`, 5 s) closes the connection with nothing
+      more said, and the dial counts as failed: the client dials again
+      after its backoff. Everyone with the secret can prove it, so
+      without this any server holding it can answer (see
+      docs/security.md)
     * `assigns:` anything, kept on this side and given to handlers routed
       with `peer: true` (`peer.assigns`)
     * `heartbeat:` (15 s), `dead_after:` (45 s, and longer than
@@ -144,15 +153,19 @@ defmodule Hermetic do
 
   Options: `contract:`, `router:`, `port:` (0 for any), `ip:` (where to
   listen; never in `socket:`), `hello:`,
-  `secret:` (see `connect/1`), `authenticate:`, `max_peers:`, `backlog:`
+  `secret:` (see `connect/1`), `authenticate:`, `authenticate_timeout:`,
+  `max_peers:`, `backlog:`
   (connections the kernel queues before they are accepted, 1,024), and
   the timing and limit options of `connect/1`.
 
   `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
   {:error, reason} end`, called once the hello passed the contract and
-  the client proved the secret. If it raises, the client is refused. The id names the peer, and a newer
-  connection under the same id replaces the older. The assigns are given
-  to handlers routed with `peer: true`.
+  the client proved the secret. It runs in a process of its own: if it
+  raises, or takes longer than `authenticate_timeout:` (5 s), the client
+  is refused `:not_allowed`, and one that is too slow is killed and
+  logged. The id names the peer, and a newer connection under the same id
+  replaces the older. The assigns are given to handlers routed with
+  `peer: true`.
   """
   @spec listen(keyword()) :: GenServer.on_start()
   def listen(opts), do: Listener.start_link(opts)

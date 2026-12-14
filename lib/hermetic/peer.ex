@@ -113,6 +113,15 @@ defmodule Hermetic.Peer do
                 "#{role} (#{inspect(reason)}); a contract that describes none takes %{}"
     end
 
+    limit = Hermetic.Callback.timeout(opts)
+
+    unless limit == :infinity or (is_integer(limit) and limit > 0),
+      do:
+        raise(
+          ArgumentError,
+          "authenticate_timeout must be milliseconds or :infinity, got #{inspect(limit)}"
+        )
+
     heartbeat = Keyword.get(opts, :heartbeat, 15_000)
     dead_after = Keyword.get(opts, :dead_after, 45_000)
 
@@ -328,32 +337,19 @@ defmodule Hermetic.Peer do
     state
   end
 
+  # Run with a time limit, in a process of its own: a slow authenticate
+  # refuses the client, and is stopped, instead of holding this slot. One
+  # that raises refuses the client too; it doesn't crash this.
   defp authenticate(opts, hello) do
     case Keyword.get(opts, :authenticate) do
-      nil -> {:ok, make_ref()}
-      fun -> checked(fun, hello)
+      nil -> {:ok, {:ok, make_ref()}}
+      fun -> Hermetic.Callback.run(fun, hello, Hermetic.Callback.timeout(opts), "authenticate")
     end
     |> case do
-      {:ok, id} -> {:ok, id, %{}}
-      {:ok, id, assigns} -> {:ok, id, assigns}
+      {:ok, {:ok, id}} -> {:ok, id, %{}}
+      {:ok, {:ok, id, assigns}} -> {:ok, id, assigns}
       _ -> {:error, :not_allowed}
     end
-  end
-
-  # An authenticate that raises refuses the client; it doesn't crash this.
-  defp checked(fun, hello) do
-    fun.(hello)
-  rescue
-    error ->
-      Logger.error(
-        "hermetic: authenticate raised: " <> Exception.format(:error, error, __STACKTRACE__)
-      )
-
-      :error
-  catch
-    kind, reason ->
-      Logger.error("hermetic: authenticate failed: #{inspect({kind, reason})}")
-      :error
   end
 
   # The listener can be stopping while this handshake finishes; then

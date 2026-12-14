@@ -44,7 +44,11 @@ defmodule Hermetic.Handshake do
 
   **welcome** (label `server`) covers T and the server's hello as bytes.
   The server proves itself first: the client decodes nothing of the
-  server's, and sends nothing of its own, until this proof holds.
+  server's, and sends nothing of its own, until this proof holds. Then the
+  client's own `authenticate:`, if it has one, sees the server's hello,
+  proven and checked against the contract, and can turn the server down
+  before the client says anything more: the handshake doesn't name the
+  server, so this is how a client knows it reached the one it meant.
 
   **proof** (label `client`) covers T and the bytes of the client's hello,
   its shape (when the fingerprints differ, else nil) and its `instance`
@@ -69,12 +73,14 @@ defmodule Hermetic.Handshake do
   ## Who does what
 
   `client/5` and `server/5` close the transport on every failure, and
-  leave it open on success. `server/5` sends nothing when it fails: it
+  leave it open on success. The one function either runs that isn't
+  passed in is the client's `authenticate:` from its options, run as the
+  server's is, in a process of its own within `authenticate_timeout:`. `server/5` sends nothing when it fails: it
   says what to refuse with, `{:refuse, frame, reason}`, and the peer sends
   `frame`, says `reason` to `:telemetry`, and closes.
   """
 
-  alias Hermetic.{Canonical, Codec, Contract, Frame, Transport}
+  alias Hermetic.{Callback, Canonical, Codec, Contract, Frame, Transport}
 
   @connect_ms 5_000
   @hello_ms 5_000
@@ -104,6 +110,12 @@ defmodule Hermetic.Handshake do
   Reads within `connect_timeout:` (5 s) a step. Closes the transport on
   every failure.
 
+  With `authenticate:` in `opts`, `fn server_hello -> :ok | {:error,
+  reason} end`, the server's hello is checked with it after the server's
+  proof and before the client's hello goes: anything but `:ok` is
+  `{:error, {:server_refused, reason}}` (`:raised` for one that raised,
+  `:timeout` past `authenticate_timeout:`), and nothing more is sent.
+
   `{:error, {:refused, :replaced}}` is a refusal under the server's proof,
   and stops a client for good; `{:error, {:refused_before_proof,
   :replaced}}` is one that proved nothing, and is a failed dial like any
@@ -126,6 +138,7 @@ defmodule Hermetic.Handshake do
          transcript = transcript(t, name, print, their_print, nonce, their_nonce),
          :ok <- proven(secret, :server, transcript, theirs, mac) |> refuse_on_error(t),
          {:ok, their} <- open(contract, :server, theirs) |> refuse_on_error(t),
+         :ok <- intended(opts, their) |> refuse_on_error(t),
          same = their_print == print,
          mine =
            Codec.encode({hello, if(same, do: nil, else: contract.__hermetic__(:shape)), instance}),
@@ -162,6 +175,23 @@ defmodule Hermetic.Handshake do
         _ ->
           refuse(t, :not_ready)
       end
+    end
+  end
+
+  # Whether this is the server the client meant, by its hello, proven and
+  # checked against the contract: before anything of the client's goes.
+  defp intended(opts, their) do
+    case Keyword.get(opts, :authenticate) do
+      nil ->
+        :ok
+
+      fun ->
+        case Callback.run(fun, their, Callback.timeout(opts), "connect's authenticate") do
+          {:ok, :ok} -> :ok
+          {:ok, {:error, reason}} -> {:error, {:server_refused, reason}}
+          {:ok, _} -> {:error, {:server_refused, :not_allowed}}
+          {:error, reason} -> {:error, {:server_refused, reason}}
+        end
     end
   end
 
