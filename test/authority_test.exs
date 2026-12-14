@@ -71,6 +71,7 @@ defmodule Hermetic.AuthorityTest do
     assert Authority.for?(certificate, :client)
     assert {:ok, ^identity} = identity |> Authority.to_pem() |> Authority.from_pem()
     assert_raise FunctionClauseError, fn -> Authority.certify(authority, "x", "not a key") end
+    assert_raise ArgumentError, fn -> Authority.certify(authority, "x", <<4, 1::512>>) end
   end
 
   test "trusting a second root, to text and back" do
@@ -110,28 +111,30 @@ defmodule Hermetic.IdentityTest do
 
   defp listen(opts) do
     Hermetic.listen(
-      [
-        contract: Greeting,
-        router: GreetingRouter,
-        transport: :ssl,
-        ip: "127.0.0.1",
-        port: 0,
-        hello: %{site: "here"},
-        authenticate: fn _hello, identity -> {:ok, identity.name, %{tier: :paid}} end
-      ] ++ opts
+      opts ++
+        [
+          contract: Greeting,
+          router: GreetingRouter,
+          transport: :ssl,
+          ip: "127.0.0.1",
+          port: 0,
+          hello: %{site: "here"},
+          authenticate: fn _hello, identity -> {:ok, identity.name, %{tier: :paid}} end
+        ]
     )
   end
 
   defp connect(listener, opts) do
     {:ok, peer} =
       Hermetic.connect(
-        [
-          contract: Greeting,
-          transport: :ssl,
-          host: "127.0.0.1",
-          port: Hermetic.port(listener),
-          hello: %{id: "whatever I say"}
-        ] ++ opts
+        opts ++
+          [
+            contract: Greeting,
+            transport: :ssl,
+            host: "127.0.0.1",
+            port: Hermetic.port(listener),
+            hello: %{id: "whatever I say"}
+          ]
       )
 
     Hermetic.monitor(peer)
@@ -226,6 +229,41 @@ defmodule Hermetic.IdentityTest do
              listen(identity: :hq)
   end
 
+  test "one certificate of a machine's can be told from another, and refused alone", context do
+    renewed = Authority.issue(context.authority, "main-street")
+    leaked = Authority.fingerprint(context.shop.certificate)
+    assert leaked != Authority.fingerprint(renewed.certificate)
+
+    {:ok, listener} =
+      listen(
+        identity: context.hq,
+        authenticate: fn _hello, %{name: "main-street", fingerprint: print} ->
+          if print == leaked, do: {:error, :revoked}, else: {:ok, "main-street"}
+        end
+      )
+
+    assert {:not_up, _} = connect(listener, identity: context.shop)
+    assert {:up, _} = connect(listener, identity: renewed)
+  end
+
+  test "an identity over a link that shows no certificates is refused at start", context do
+    Process.flag(:trap_exit, true)
+
+    assert {:error, {%ArgumentError{message: "identity: needs transport: :ssl" <> _}, _}} =
+             listen(identity: context.hq, transport: :tcp)
+
+    assert {:error, {%ArgumentError{message: "identity: sets the certificates" <> _}, _}} =
+             listen(identity: context.hq, socket: [partial_chain: fn _ -> :unknown_ca end])
+  end
+
+  test "a machine's private key is not shown in its connection's state", context do
+    {:ok, listener} = listen(identity: context.hq)
+    {:up, peer} = connect(listener, identity: context.shop)
+    refute :erlang.term_to_binary(:sys.get_status(peer)) =~ context.shop.key
+    server = Hermetic.whereis(listener, "main-street")
+    refute :erlang.term_to_binary(:sys.get_status(server)) =~ context.hq.key
+  end
+
   test "without an identity of our own, a certificate's name is not offered", context do
     test = self()
 
@@ -241,7 +279,9 @@ defmodule Hermetic.IdentityTest do
         end
       )
 
-    assert_received {:saw, %{name: nil, certificate: certificate}} when is_binary(certificate)
+    assert_received {:saw, %{name: nil, fingerprint: nil, certificate: certificate}}
+                    when is_binary(certificate)
+
     _ = context
   end
 end

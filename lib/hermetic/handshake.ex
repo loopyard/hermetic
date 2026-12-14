@@ -476,6 +476,18 @@ defmodule Hermetic.Handshake do
     ])
   end
 
+  @doc """
+  Whether `secret` is what `secret:` takes: none, 32 bytes or more, or a
+  list of those with at least one. Never a list with a nil in it: a nil
+  first would make a server prove nothing and take anyone.
+  """
+  @spec secrets?(term()) :: boolean()
+  def secrets?(nil), do: true
+  def secrets?([_ | _] = secrets), do: Enum.all?(secrets, &secret?/1)
+  def secrets?(secret), do: secret?(secret)
+
+  defp secret?(secret), do: is_binary(secret) and byte_size(secret) >= 32
+
   @doc "The secrets `secret:` gives, the current one first; `[nil]` for none."
   @spec secrets(keyword()) :: [binary() | nil, ...]
   def secrets(opts) do

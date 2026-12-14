@@ -41,7 +41,7 @@ defmodule Hermetic.SecurityTest do
   end
 
   defp server_peers(listener) do
-    sup = :sys.get_state(listener).sup
+    sup = Hermetic.Test.Listening.peer_sup(listener)
     for {_, pid, _, _} <- DynamicSupervisor.which_children(sup), is_pid(pid), do: pid
   end
 

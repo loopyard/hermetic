@@ -201,8 +201,27 @@ defmodule Hermetic.EncryptedTest do
       {:ok, old} = connect(listener, secret: @old)
       refute up(old) == :up
 
-      assert {:error, {%ArgumentError{message: "secret must be" <> _}, _}} =
+      assert {:error, {%ArgumentError{}, _}} =
                listen(secret: [@new, "short"])
+    end
+
+    # Found in review: a nil first in a list made a server prove nothing
+    # and take anyone, and got past "needs a way to know the other end".
+    test "a list with a nil in it, or with nothing in it, is refused at start" do
+      Process.flag(:trap_exit, true)
+
+      for bad <- [[nil], [nil, @new], [@new, nil], []] do
+        assert {:error, {%ArgumentError{}, _}} = listen(secret: bad)
+
+        assert {:error, {%ArgumentError{}, _}} =
+                 Hermetic.connect(
+                   contract: Greeting,
+                   host: "127.0.0.1",
+                   port: 1,
+                   hello: %{id: "runner"},
+                   secret: bad
+                 )
+      end
     end
 
     test "the secret a connection was proven with is not shown in its state" do

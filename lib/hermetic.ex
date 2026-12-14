@@ -152,6 +152,13 @@ defmodule Hermetic do
       reading before the connection is closed (`dead_after:`)
     * `max_calls:`, `max_casts:`, `max_frame:`, and `max_hello:` (frames
       before the handshake is done, 64 KB)
+    * `max_cast_bytes:` (16 MB) how many bytes of casts, as they came on
+      the wire, this side holds waiting to be handled; past it the
+      connection is closed as `:overloaded`, as past `max_casts:`
+    * `shutdown_grace:` (5 s) how long calls being answered on this side
+      may take to finish when the peer is stopped in order (their answers
+      are sent); then they are killed. A connection that drops kills them
+      at once
   """
   @spec connect(keyword()) :: GenServer.on_start()
   def connect(opts), do: Peer.start_link(opts)
@@ -163,8 +170,16 @@ defmodule Hermetic do
   listen; never in `socket:`), `hello:`,
   `secret:` (see `connect/1`), `authenticate:`, `authenticate_timeout:`,
   `max_peers:`, `backlog:`
-  (connections the kernel queues before they are accepted, 1,024), and
-  the timing and limit options of `connect/1`.
+  (connections the kernel queues before they are accepted, 1,024),
+  `max_handshakes:` (100, and never more than `max_peers:`) how many
+  connections may be in their handshake at once, having proven nothing
+  yet (one past it is closed as it is accepted), `handshake_timeout:`
+  (10 s) how long each has, TLS, hello, proof and `authenticate:` all
+  told, before it is closed, and the timing and limit options of
+  `connect/1`.
+
+  The listener is a supervisor (see `Hermetic.Listener`): stopping it
+  returns once its peers, and everything they started, have stopped.
 
   `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
   {:error, reason} end`, called once the hello passed the contract and
@@ -226,7 +241,9 @@ defmodule Hermetic do
       if twice is harmless, or ask what it has. Nothing is resent for you.
     * `{:error, :busy}` says a whole window of casts (the other side's
       `max_casts:`) is waiting to be handled there. It was not sent; try
-      again when it has caught up.
+      again when it has caught up. The other side also holds no more than
+      its `max_cast_bytes:` of them, and closes a connection that sends
+      more: keep casts small, or `sync/2` between large ones.
 
   `{:error, :timeout}` says the peer was too busy to send it within 5
   seconds, and it won't be sent later. `{:error, :interrupted}` says the

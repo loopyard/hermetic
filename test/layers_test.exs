@@ -13,7 +13,7 @@ defmodule Hermetic.LayersTest do
   use ExUnit.Case, async: true
 
   @contract [Hermetic.Contract, Hermetic.Codec, Hermetic.Canonical, Hermetic.Router]
-  @rules [Hermetic.Casts, Hermetic.Listener.Registry, Hermetic.Frame]
+  @rules [Hermetic.Calls, Hermetic.Casts, Hermetic.Listener.Registry, Hermetic.Frame]
   @connection [Hermetic, Hermetic.Peer, Hermetic.Listener, Hermetic.Handshake, Hermetic.Callback]
 
   defp ours do

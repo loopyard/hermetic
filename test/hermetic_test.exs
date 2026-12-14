@@ -412,8 +412,11 @@ defmodule HermeticTest do
       assert micros < 100_000
     end
 
+    # A listener stopped in order lets calls being answered finish, for
+    # up to shutdown_grace (see the tight tests); with none, it drops
+    # them as a connection that drops does.
     test "calls waiting when the connection drops are told at once" do
-      {_listener, port, id} = listen()
+      {_listener, port, id} = listen(shutdown_grace: 0)
       peer = connect(port)
 
       task = Task.async(fn -> Hermetic.call(peer, {:slow, 2_000}, 5_000) end)

@@ -135,7 +135,7 @@ defmodule Hermetic.ShapesAttackTest do
   defp up?(peer), do: Hermetic.info(peer).status == :up
 
   defp server_peers(listener) do
-    sup = :sys.get_state(listener).sup
+    sup = Hermetic.Test.Listening.peer_sup(listener)
     for {_, pid, _, _} <- DynamicSupervisor.which_children(sup), is_pid(pid), do: pid
   end
 

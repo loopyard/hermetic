@@ -27,15 +27,18 @@ defmodule Hermetic.Authority do
   root signed it and it was issued for that role: a certificate issued to
   a client is refused as a server's, so one machine cannot stand in for
   the server to another. The name dialled is not compared with anything;
-  a machine is who its certificate says.
+  a machine is who its certificate says. With more than one server, a
+  client that must reach a particular one checks `name` in its own
+  `authenticate:`.
 
   ## Expiry and taking one back
 
   A certificate does not expire unless you ask (`days:`), because a fleet
   that stops at midnight on a date nobody remembers is the usual way this
-  goes wrong. To take a machine's certificate back, refuse its name in
-  `authenticate:`, and stop its connection if it has one. To take them
-  all back, make a new authority.
+  goes wrong. To take a machine back, refuse its name in `authenticate:`,
+  and stop its connection if it has one. To take back one certificate
+  and not the machine's others (a key that leaked, after it was renewed),
+  refuse its `fingerprint`. To take them all back, make a new authority.
 
   ## Changing certificates with nothing stopping
 
@@ -148,6 +151,8 @@ defmodule Hermetic.Authority do
         opts
       )
       when is_binary(name) and role in [:server, :client] do
+    on_curve!(public)
+
     sign(name, public, name(root), :public_key.der_decode(:ECPrivateKey, root_key), opts, [
       extension(extnID: @basic_constraints, critical: true, extnValue: basic(cA: false)),
       extension(extnID: @key_usage, critical: true, extnValue: [:digitalSignature]),
@@ -183,6 +188,11 @@ defmodule Hermetic.Authority do
         nil
     end)
   end
+
+  @doc "What tells this certificate from every other: the SHA-256 of it, in hex."
+  @spec fingerprint(binary()) :: String.t()
+  def fingerprint(certificate) when is_binary(certificate),
+    do: :crypto.hash(:sha256, certificate) |> Base.encode16(case: :lower)
 
   @doc "Whether `certificate` was issued for `role`."
   @spec for?(binary() | tuple(), role()) :: boolean()
@@ -238,6 +248,16 @@ defmodule Hermetic.Authority do
     end
   end
 
+  # A public half that is no point on the curve gets no certificate:
+  # agreeing a key with it raises.
+  defp on_curve!(public) do
+    {_public, private} = :crypto.generate_key(:ecdh, :secp256r1)
+    :crypto.compute_key(:ecdh, public, private, :secp256r1)
+    :ok
+  rescue
+    _ -> raise ArgumentError, "public: is not a key from Hermetic.Authority.key/0"
+  end
+
   defp usage(:server), do: @server_auth
   defp usage(:client), do: @client_auth
 
@@ -274,8 +294,11 @@ defmodule Hermetic.Authority do
   defp time(days) do
     DateTime.utc_now()
     |> DateTime.add(days * 86_400, :second)
-    |> Calendar.strftime("%Y%m%d%H%M%SZ")
-    |> String.to_charlist()
-    |> then(&{:generalTime, &1})
+    |> then(fn at ->
+      # RFC 5280: dates through 2049 are written with a two-digit year.
+      if at.year < 2050,
+        do: {:utcTime, at |> Calendar.strftime("%y%m%d%H%M%SZ") |> String.to_charlist()},
+        else: {:generalTime, at |> Calendar.strftime("%Y%m%d%H%M%SZ") |> String.to_charlist()}
+    end)
   end
 end

@@ -341,7 +341,16 @@ defmodule Hermetic.Transport do
   binds loopback).
   """
   @spec private!(kind(), host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
-  def private!(kind, where, opts, role), do: link!(kind).private!(where, opts, role)
+  def private!(kind, where, opts, role) do
+    link = link!(kind)
+
+    # Only TLS shows and checks certificates. Taken and ignored anywhere
+    # else, an identity would look like protection that isn't there.
+    if Keyword.has_key?(opts, :identity) and link != Hermetic.Transport.TLS,
+      do: raise(ArgumentError, "identity: needs transport: :ssl, which is the default")
+
+    link.private!(where, opts, role)
+  end
 
   @doc false
   # An option that must be given. Missing, it is named alone: Keyword.fetch!

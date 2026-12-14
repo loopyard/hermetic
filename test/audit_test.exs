@@ -263,17 +263,19 @@ defmodule Hermetic.AuditTest do
       {:ok, listener} =
         Hermetic.listen(contract: V1, transport: :tcp, port: 0)
 
+      # The listener's registrar takes peers' registrations.
+      registrar = Hermetic.Test.Listening.registrar(listener)
       reaper = spawn(fn -> Process.sleep(:infinity) end)
       run = fn -> spawn(fn -> Process.sleep(:infinity) end) end
 
       old = run.()
-      assert :ok = GenServer.call(listener, {:register, "x", old, reaper, "run-a"})
+      assert :ok = GenServer.call(registrar, {:register, "x", old, reaper, "run-a"})
 
       new = run.()
-      assert :ok = GenServer.call(listener, {:register, "x", new, reaper, "run-b"})
+      assert :ok = GenServer.call(registrar, {:register, "x", new, reaper, "run-b"})
 
       assert {:error, :replaced} =
-               GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
+               GenServer.call(registrar, {:register, "x", run.(), reaper, "run-a"})
 
       # run-b drops, comes back, and drops again. The timer set when it
       # first went fires now, said here by hand so no clock is raced: it
@@ -281,19 +283,19 @@ defmodule Hermetic.AuditTest do
       Process.exit(new, :kill)
       assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
       again = run.()
-      assert :ok = GenServer.call(listener, {:register, "x", again, reaper, "run-b"})
+      assert :ok = GenServer.call(registrar, {:register, "x", again, reaper, "run-b"})
       Process.exit(again, :kill)
       assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
 
-      %{away: %{"x" => last}} = :sys.get_state(listener)
-      send(listener, {:forget, "x", make_ref()})
+      %{away: %{"x" => last}} = Hermetic.Test.Listening.state(listener)
+      send(registrar, {:forget, "x", make_ref()})
 
       assert {:error, :replaced} =
-               GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
+               GenServer.call(registrar, {:register, "x", run.(), reaper, "run-a"})
 
       # The last going's does.
-      send(listener, {:forget, "x", last})
-      assert :ok = GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
+      send(registrar, {:forget, "x", last})
+      assert :ok = GenServer.call(registrar, {:register, "x", run.(), reaper, "run-a"})
 
       GenServer.stop(listener)
     end
@@ -754,17 +756,19 @@ defmodule Hermetic.AuditTest do
       port = Hermetic.port(listener)
       assert is_integer(port)
 
-      :sys.suspend(listener)
-      %{listen: listen} = :sys.get_state(listener)
-      # Asked first, so the question is ahead of the acceptor's exit.
+      # The listener's registrar answers where it listens.
+      registrar = Hermetic.Test.Listening.registrar(listener)
+      %{listen: listen} = Hermetic.Test.Listening.state(listener)
+      :sys.suspend(registrar)
+      # Asked first, so the question is ahead of the acceptor's word.
       task = Task.async(fn -> Hermetic.port(listener) end)
 
       assert eventually(fn ->
-               Process.info(listener, :message_queue_len) == {:message_queue_len, 1}
+               Process.info(registrar, :message_queue_len) == {:message_queue_len, 1}
              end)
 
       Hermetic.Transport.close(listen)
-      :sys.resume(listener)
+      :sys.resume(registrar)
       assert Task.await(task) == port
     end
   end

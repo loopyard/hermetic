@@ -183,8 +183,8 @@ defmodule Hermetic.Round2StressTest do
     test "does not leave Hermetic.Listener a zombie that accepts nothing" do
       at = address()
       listener = listen(address: at)
-      acceptor = :sys.get_state(listener).acceptor
-      %Transport{socket: {listen, _}} = :sys.get_state(listener).listen
+      acceptor = Hermetic.Test.Listening.acceptor(listener)
+      %Transport{socket: {listen, _}} = Hermetic.Test.Listening.state(listener).listen
 
       :erlang.suspend_process(acceptor)
 
@@ -644,7 +644,7 @@ defmodule Hermetic.Round2StressTest do
       File.write!(path, "precious")
 
       result =
-        GenServer.start(Hermetic.Listener,
+        Hermetic.Test.Listening.start(
           transport: :local,
           path: path,
           contract: Contract,
@@ -684,7 +684,7 @@ defmodule Hermetic.Round2StressTest do
           results =
             [1, 2]
             |> Enum.map(fn _ ->
-              Task.async(fn -> GenServer.start(Hermetic.Listener, opts) end)
+              Task.async(fn -> Hermetic.Test.Listening.start(opts) end)
             end)
             |> Enum.map(&Task.await/1)
 
@@ -718,8 +718,8 @@ defmodule Hermetic.Round2StressTest do
         trials(10, fn i ->
           path = Path.join(private_dir(), "busy-#{i}.sock")
           base = [transport: :local, path: path, contract: Contract, router: ServerRouter]
-          {:ok, first} = GenServer.start(Hermetic.Listener, base ++ [backlog: 1])
-          acceptor = :sys.get_state(first).acceptor
+          {:ok, first} = Hermetic.Test.Listening.start(base ++ [backlog: 1])
+          acceptor = Hermetic.Test.Listening.acceptor(first)
           :erlang.suspend_process(acceptor)
 
           # Fill the backlog: connects that nobody accepts.
@@ -733,7 +733,7 @@ defmodule Hermetic.Round2StressTest do
 
           # What clear/1 will see.
           probe = :gen_tcp.connect({:local, path}, 0, [:binary, active: false], 500)
-          second = GenServer.start(Hermetic.Listener, base)
+          second = Hermetic.Test.Listening.start(base)
           :erlang.resume_process(acceptor)
           for s <- held, s, do: :gen_tcp.close(s)
           GenServer.stop(first)
@@ -759,10 +759,10 @@ defmodule Hermetic.Round2StressTest do
       dir = private_dir()
       path = Path.join(dir, "mine.sock")
       base = [transport: :local, path: path, contract: Contract, router: ServerRouter]
-      {:ok, first} = GenServer.start(Hermetic.Listener, base)
+      {:ok, first} = Hermetic.Test.Listening.start(base)
       # The path is taken over (here by hand, as clear/1 does above).
       File.rm!(path)
-      {:ok, second} = GenServer.start(Hermetic.Listener, base)
+      {:ok, second} = Hermetic.Test.Listening.start(base)
       GenServer.stop(first)
 
       reachable = match?({:ok, _}, :gen_tcp.connect({:local, path}, 0, [], 500))
@@ -1021,7 +1021,7 @@ defmodule Hermetic.Round2StressTest do
         # The survivor's calls reach the registered server.
         [survivor] = for {c, :up} <- Enum.zip(clients, statuses), do: c
         assert {:ok, {:echo, 7}} = Hermetic.call(survivor, {:echo, 7})
-        assert map_size(:sys.get_state(listener).pids) == 1
+        assert map_size(Hermetic.Test.Listening.state(listener).pids) == 1
 
         for c <- clients, do: stop_supervised(find_child_id(c))
         stop_supervised(find_child_id(listener))
@@ -1081,7 +1081,7 @@ defmodule Hermetic.Round2StressTest do
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
       Process.sleep(300)
 
-      state = :sys.get_state(listener)
+      state = Hermetic.Test.Listening.state(listener)
       assert state.ids == %{}
       assert state.pids == %{}
 

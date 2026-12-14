@@ -40,6 +40,8 @@ if peer = Hermetic.whereis(listener, "main-street"), do: GenServer.stop(peer)
 
 There is no revocation list to publish. The server decides on every connection.
 
+A name covers every certificate that machine has ever been issued. To refuse one certificate and keep the machine (its key leaked, and you have since renewed it), refuse by fingerprint. `authenticate:` is given `fingerprint` beside `name`, and `Hermetic.Authority.fingerprint/1` gives the same value for a certificate you hold.
+
 ## Certificates don't expire unless you ask
 
 `issue/4` and `new/2` take `days:`. Without it a certificate has no end date, so nothing stops working on a day nobody remembered. If your policy needs expiry, set it and renew before the date, as below.
@@ -67,7 +69,7 @@ The server signs it for the name the connection was authenticated as. Never sign
 def renew(public, peer), do: {:issued, Hermetic.Authority.certify(authority(), peer.id, public)}
 ```
 
-The old certificate keeps working until you refuse it, so there is no moment without one.
+The old certificate keeps working until you refuse its fingerprint, so there is no moment without one.
 
 ## Change the root with nothing stopping
 
@@ -90,8 +92,28 @@ A test in `test/authority_test.exs` walks these four steps over real connections
 
 Do them in that order. A client that only knows the old secret can't reach a server that has moved on.
 
+A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a passphrase. Anyone who can reach the port is shown a proof they can test guesses against, so a guessable secret can be guessed. A list with an empty entry, as from an environment variable that isn't set, is refused at start.
+
 ## What gets logged
 
 Hermetic logs through Elixir's `Logger`, which writes to the console unless your application sends it elsewhere. It never opens a file of its own.
 
 A peer can't make it log without limit. The first message a connection has refused is logged, and after that they are counted. Every refusal is also a `:telemetry` event, which is the place to watch for a peer that keeps trying.
+
+## Limits, and what happens at each
+
+Every table and queue has a limit, so nothing a peer does can make a connection grow without end.
+
+| Option | Default | Past it |
+|---|---|---|
+| `max_peers` | 1,000 | A new connection is turned away |
+| `max_handshakes` | 100 | A connection that hasn't proven itself yet is turned away |
+| `handshake_timeout` | 10 s | A connection still not proven is closed |
+| `max_calls` | 100 | A call from the other side is answered `:busy` |
+| `max_casts` | 1,000 | Your `cast/2` returns `:busy`; a peer that ignores it is closed |
+| `max_cast_bytes` | 16 MB | A peer with that much waiting unhandled is closed |
+| `max_waiting` | 10,000 | Your `call/3` returns `:busy` |
+| `max_frame` | 1 MB | The connection is closed |
+| `shutdown_grace` | 5 s | Handlers still running at a stop are killed |
+
+When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.

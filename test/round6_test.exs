@@ -253,7 +253,7 @@ defmodule Hermetic.Round6Test do
       assert eventually(fn -> up?(b) and Hermetic.info(a).status == :replaced end)
       GenServer.stop(b)
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
-      assert eventually(fn -> map_size(:sys.get_state(listener).retired) == 0 end)
+      assert eventually(fn -> map_size(Hermetic.Test.Listening.state(listener).retired) == 0 end)
     end
   end
 
@@ -288,7 +288,11 @@ defmodule Hermetic.Round6Test do
       assert_receive {:hermetic, ^c, :down}, 2_000
 
       instance = :sys.get_state(c).instance
-      :sys.replace_state(listener, &%{&1 | retired: Map.put(&1.retired, "x", [instance])})
+
+      Hermetic.Test.Listening.replace_state(
+        listener,
+        &%{&1 | retired: Map.put(&1.retired, "x", [instance])}
+      )
 
       assert_receive {:hermetic, ^c, :replaced}, 2_000
       assert_receive {:replaced_event, %{reason: :replaced}}, 500
