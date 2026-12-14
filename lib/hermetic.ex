@@ -1,6 +1,12 @@
 defmodule Hermetic do
   @moduledoc """
-  Erlang's messaging, for nodes that do not trust each other.
+  Call, cast and monitor between Elixir applications that do not trust
+  each other.
+
+  This is not distributed Erlang, and does not use it: the two are never
+  connected as nodes (no cookie, no EPMD, `Node.list/0` stays empty), so
+  neither can call, spawn or see anything on the other. They share one
+  TCP or TLS socket that carries only what a contract describes.
 
   Two Elixir applications agree on a contract (`Hermetic.Contract`): the
   messages each may send, their fields and types, and the replies to each
