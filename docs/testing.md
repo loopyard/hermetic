@@ -11,7 +11,7 @@ only a longer integration test.
 | 1. types | every public function's inputs and outputs | `@spec` on each, Elixir's type checker (`mix compile --warnings-as-errors`), Dialyzer (`mix dialyzer`) | at compile; Dialyzer a minute |
 | 2. contract | a contract compiles to what it says; bad contracts and routers do not compile | unit tests, `Code.compile_string` | milliseconds |
 | 3. the seal (codec) | anything valid passes; anything else is refused; nothing crashes it | property tests generated from the contract, and hostile terms | milliseconds |
-| 3a. the seal, proven | laws that hold for every input, not the ones a generator thought of: the seal never raises and keeps each bound, plain data holds nothing else, the handshake's frame reader never raises, the canonical bytes tell types apart (`test/laws`) | Lean, through Lynx, which reads the compiled code itself, not a model of it | a minute; needs Lean |
+| 3a. the seal, proven | laws that hold for every input, not the ones a generator thought of: the seal never raises and keeps each bound, plain data holds nothing else, the handshake's frame reader never raises, the canonical bytes tell types apart (`laws/`) | Lean, through Lynx, which reads the compiled code itself, not a model of it | a minute; needs Lean |
 | 4. transport | frames whole or not at all, size caps, close after the last frame, owners; each link (`memory_test.exs`, `local_test.exs`, `listener_test.exs`); a listener keeps accepting whatever strangers do; plain TCP refused off loopback | in-BEAM sockets, Unix sockets in a private folder, sockets on loopback, a test certificate authority | seconds |
 | 5. peer | call, cast, monitor, shared shapes, identity, reconnects, heartbeats; across reconnects, stops and crashes, every answer reaches its own call (`lifecycle_test.exs`) | two peers on loopback, or in one BEAM over `:memory` when the socket is beside the point; a raw client saying what a real one never would | under two seconds |
 | 5a. attacks | each attack a security review found, tried for real and failing: fake servers, relays, trimmed offers, expensive hellos, short proofs, weak secrets (`security_test.exs`) | real sockets, TLS with a test authority | seconds |
@@ -22,8 +22,8 @@ only a longer integration test.
 
 Layers 2 to 6 run on every `mix test`. CI runs every layer, each as a
 job of its own (`.github/workflows/ci.yml`), and the long fuzz nightly.
-On your machine, 3a runs with `mix test` when Lean is installed (`lake`
-on the path) and is left out when it isn't; 7 and 8 are
+On your machine, 3a is `MIX_ENV=laws mix test`, which needs Lean
+(`lake` on the path; `mix test` does not); 7 and 8 are
 `formal/handshake/run.sh` and `formal/tla/run.sh`.
 
 The proofs are of models, except 3a: Tamarin and TLC check what the

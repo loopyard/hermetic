@@ -453,7 +453,7 @@ defmodule Hermetic.AuditTest do
     end
   end
 
-  describe "found by Lean (test/laws)" do
+  describe "found by Lean (laws/)" do
     defp compile(body) do
       Code.compile_string("""
       defmodule Hermetic.AuditTest.C#{System.unique_integer([:positive])} do

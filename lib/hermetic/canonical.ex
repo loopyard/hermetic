@@ -38,7 +38,7 @@ defmodule Hermetic.Canonical do
 
   # A size is 32 bits. One that doesn't fit is refused, not wrapped: two
   # terms 4 GB apart in size would otherwise share their bytes. (Lean
-  # found this, proving that no two terms do: test/laws.)
+  # found this, proving that no two terms do: laws/.)
   @sizes 0x100000000
   defp size(n) when n < @sizes, do: <<n::32>>
 

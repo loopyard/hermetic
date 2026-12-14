@@ -35,7 +35,7 @@ jobs:
       - run: mix deps.get
       - run: mix format --check-formatted
       - run: mix compile --warnings-as-errors
-      - run: mix test --warnings-as-errors --exclude laws
+      - run: mix test --warnings-as-errors
 
   # Layer 1: types. Elixir's own checker runs with the compile above;
   # this is Dialyzer over every spec.
@@ -79,10 +79,8 @@ jobs:
             _build
             ~/.elan
           key: laws-${{ runner.os }}-${{ hashFiles('mix.lock', 'lean-toolchain') }}
-      - run: mix deps.get
-      # Lynx's own Lean library, built once and kept with deps.
-      - run: cd deps/lynx/Lean && lake build Lynx.Runner
-      - run: mix test test/laws --only laws
+      - run: MIX_ENV=laws mix deps.get
+      - run: MIX_ENV=laws mix test
 
   # Layer 8: the peer's calls across reconnects, every interleaving (TLC).
   model-peer:
