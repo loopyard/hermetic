@@ -35,7 +35,6 @@ defmodule Hermetic.Round7Test do
   # Severity: MEDIUM
   # Fix: in __before_compile__, refuse any key in opts other than :name
   # and :pins (CompileError naming the unknown keys), as message!/2 does.
-  @tag :red
   test "an unknown option to use Hermetic.Contract is a compile error" do
     assert_raise CompileError, fn -> contract(@cast, "name: :r7, pin: [amount: :cents]") end
   end
@@ -52,7 +51,6 @@ defmodule Hermetic.Round7Test do
   # Severity: MEDIUM
   # Fix: in type!/3, `{:one_of, values |> Enum.uniq() |> Enum.sort()}`
   # (Erlang term order is total and the same on every node).
-  @tag :red
   test "one_of in another order is the same type" do
     a = contract("cast :level, [l: {:one_of, [:low, :high]}], from: :client", "name: :r7")
     b = contract("cast :level, [l: {:one_of, [:high, :low]}], from: :client", "name: :r7")
@@ -73,7 +71,6 @@ defmodule Hermetic.Round7Test do
   # Severity: LOW
   # Fix: in hellos!/2, sort the fields (`fields!(...) |> Enum.sort()`), as
   # type!/3 does for `{:map, fields}`.
-  @tag :red
   test "a hello's fields in another order are the same contract" do
     a =
       contract(@cast <> "\nhello [machine: :string, region: :string], from: :client", "name: :r7")
@@ -96,7 +93,6 @@ defmodule Hermetic.Round7Test do
   # Fix: normalise keyword lists in pins recursively (or document that
   # only the top level is order-free and nested values are compared as
   # written).
-  @tag :red
   test "nested keyword pins in another order are the same pins" do
     a = contract(@cast, "name: :r7, pins: [units: [amount: :cents, time: :ms]]")
     b = contract(@cast, "name: :r7, pins: [units: [time: :ms, amount: :cents]]")

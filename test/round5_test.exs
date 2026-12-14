@@ -283,7 +283,15 @@ defmodule Hermetic.Round5Test do
       :telemetry.attach(
         handler,
         [:hermetic, :connection, :down],
-        fn _, _, meta, _ -> send(test, {:down, meta.reason}) end,
+        # Only this contract's: a peer another test left behind can still
+        # be going down while this one runs.
+        fn
+          _, _, %{name: name} = meta, _ when name in [:round5, "round5"] ->
+            send(test, {:down, meta.reason})
+
+          _, _, _, _ ->
+            :ok
+        end,
         nil
       )
 
