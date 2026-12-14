@@ -17,7 +17,7 @@ source "$(dirname "$0")/tools.sh"
 
 out="${1:-$here/traces}"
 base_seed="${2:-20261214}"
-elixir="${ELIXIR:-elixir}"
+elixir="${ELIXIR_BIN:-elixir}"
 scale="${TRACE_SCALE:-1}"
 mkdir -p "$out"
 

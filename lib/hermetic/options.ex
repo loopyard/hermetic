@@ -105,7 +105,7 @@ defmodule Hermetic.Options do
   @doc "As `check!/1`, for a listener's own options."
   @spec check_listener!(term()) :: :ok
   def check_listener!(opts) when is_list(opts), do: check!(Keyword.put_new(opts, :role, :server))
-  def check_listener!(opts), do: check!(opts)
+  def check_listener!(_opts), do: raise(ArgumentError, "options must be a keyword list")
 
   defp links_own(link) when is_atom(link) and link not in [nil, :ssl, :tcp, :local, :memory] do
     if Code.ensure_loaded?(link) and function_exported?(link, :options, 0),
