@@ -10,6 +10,23 @@ defmodule Hermetic.Transport.TLS do
   that. A `socket:` that offers any other version is refused, and so is
   a session that comes up as anything else (`:not_tls13`).
 
+  ## With no certificates
+
+  Certificates are optional. A listener given none makes its own when it
+  starts (a key and a self-signed certificate, kept in memory, new each
+  start), and a client given nothing to check a certificate against
+  doesn't check it. What proves each end is then `secret:`, which both
+  must have: each side's proof covers keying material exported from this
+  TLS session, so someone in the middle, who has a different session
+  with each side, can pass neither proof along. With neither a secret
+  nor a certificate, starting is refused: that would be encryption to
+  whoever answered.
+
+  Give a listener `socket: [certfile:, keyfile:]` and a client
+  `socket: [cacertfile:]` and the certificate is checked as well, in the
+  usual way; ask the client for one too (`verify: :verify_peer,
+  fail_if_no_peer_cert: true`) and `authenticate:` is given it.
+
   Accepting a connection does not wait for its TLS handshake: `accept/2`
   takes the connection, and `handshake/2` finishes it, in the process
   that will own it. One client that connects and says nothing holds up
@@ -23,11 +40,24 @@ defmodule Hermetic.Transport.TLS do
 
   @tls13 [versions: [:"tlsv1.3"]]
 
+  # Options that give a client something to check a certificate against
+  # (or say not to), and ones that give a listener a certificate to show.
+  @checks [:cacertfile, :cacerts, :verify, :verify_fun]
+  @shows [:certfile, :cert, :certs_keys, :sni_fun, :sni_hosts]
+
   @impl true
   @spec connect(Transport.host(), :inet.port_number(), keyword(), timeout()) ::
           {:ok, :ssl.sslsocket()} | {:error, Transport.reason()}
   def connect(host, port, opts, timeout) do
-    with {:ok, socket} <- TCP.dial(:ssl, host, port, @tls13 ++ name(host, opts), opts, timeout),
+    with {:ok, socket} <-
+           TCP.dial(
+             :ssl,
+             host,
+             port,
+             @tls13 ++ name(host, opts) ++ unchecked(opts),
+             opts,
+             timeout
+           ),
          do: tls13(socket)
   end
 
@@ -56,7 +86,37 @@ defmodule Hermetic.Transport.TLS do
   @impl true
   @spec listen(:inet.port_number(), keyword()) ::
           {:ok, :ssl.sslsocket()} | {:error, Transport.reason()}
-  def listen(port, opts), do: TCP.bind(:ssl, port, [], @tls13, opts)
+  def listen(port, opts), do: TCP.bind(:ssl, port, [], @tls13 ++ own(opts), opts)
+
+  defp given?(opts, keys), do: Enum.any?(keys, &Keyword.has_key?(Options.socket(opts), &1))
+
+  # Nothing to check the server's certificate against: don't, and let the
+  # secret prove the session (private!/3 has seen there is one).
+  defp unchecked(opts), do: if(given?(opts, @checks), do: [], else: [verify: :verify_none])
+
+  # No certificate given: one of the listener's own, which nobody checks.
+  # TLS 1.3 has no way to go without one, and it carries no trust here,
+  # so it names nothing and never runs out. (`pkix_test_root_cert/2` is
+  # OTP's maker of self-signed certificates; "test" is its name, and all
+  # that is asked of it is a well-formed certificate over a fresh key.)
+  defp own(opts) do
+    if given?(opts, @shows) do
+      []
+    else
+      %{cert: cert, key: key} =
+        :public_key.pkix_test_root_cert(~c"hermetic",
+          key: {:namedCurve, :secp256r1},
+          digest: :sha256,
+          validity: {{2000, 1, 1}, {9999, 12, 31}}
+        )
+
+      [
+        certs_keys: [
+          %{cert: cert, key: {:ECPrivateKey, :public_key.der_encode(:ECPrivateKey, key)}}
+        ]
+      ]
+    end
+  end
 
   @impl true
   @spec accept(:ssl.sslsocket(), timeout()) ::
@@ -130,6 +190,19 @@ defmodule Hermetic.Transport.TLS do
   @spec private!(Transport.host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
   def private!(_where, opts, role) do
     Options.bind_with_ip!(opts, role)
+
+    keys = if role == :server, do: @shows, else: @checks
+
+    unless given?(opts, keys) or is_binary(Keyword.get(opts, :secret)),
+      do:
+        raise(
+          ArgumentError,
+          "transport: :ssl needs a way to know the other end: secret:, or " <>
+            if(role == :server,
+              do: "a certificate to show (socket: [certfile: ..., keyfile: ...])",
+              else: "something to check its certificate against (socket: [cacertfile: ...])"
+            )
+        )
 
     # Every versions: given, since :ssl takes the last and Keyword.get the first.
     asked = Keyword.get_values(Options.socket(opts), :versions)

@@ -128,7 +128,8 @@ defmodule Hermetic.LocalTest do
 
   describe "TLS" do
     test "may go anywhere" do
-      assert {:ok, _, _} = client(host: "10.0.1.77", transport: :ssl)
+      assert {:ok, _, _} =
+               client(host: "10.0.1.77", transport: :ssl, secret: String.duplicate("s", 32))
     end
   end
 end

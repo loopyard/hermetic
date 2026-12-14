@@ -1,24 +1,6 @@
 # Prior art
 
-Hermetic is old ideas put together for the BEAM. This page says what we looked at before writing it, and who had each idea first.
-
-## What we looked at
-
-**Distributed Erlang.** The obvious answer, and the reason this library exists. Connecting two nodes with a shared cookie gives each full control of the other: spawn anywhere, call any function, send closures to run, create atoms until the VM falls over. It's built for one system spread over machines you own. There is no "this peer is untrusted" setting. It also runs everything over one connection; since OTP 22 a big message goes in fragments, so it holds up the small ones behind it less than it did, but it is still one queue.
-
-**Partisan.** A research replacement for Erlang distribution with pluggable topologies and several connections per peer, which fixes the head-of-line problem. It keeps distribution's model of trust, though: peers are members of one system.
-
-**gen_rpc.** RPC over its own TCP connections, out of band from distribution, so it scales better than `:rpc`. But you call any module and function on the other side. That's exactly the power we needed to take away.
-
-**UBF, by Joe Armstrong.** The closest in spirit, and around twenty years earlier. Two parties agree on a contract of message types and states, and a checker on the connection rejects anything outside it. This is the idea Hermetic is built on. UBF never became something you'd reach for in a modern Elixir project, and isn't maintained.
-
-**HTTP with JSON, or with Erlang terms.** What we started with. It works for one question. Then you want the other side to tell you something, and need an endpoint over there, its address, retries, and a second secret check. Every new message is a new endpoint and another place to get trust wrong. JSON also throws away Elixir's types.
-
-**gRPC and Protocol Buffers.** Good contracts, good versioning rules, and we borrowed the discipline: fields never move or change meaning. But it's a code generator, an HTTP/2 stack and a foreign type system, for two Elixir applications that already share a language.
-
-**MQTT (EMQX, VerneMQ) and NATS.** Real message brokers, made for flaky devices, with delivery levels that map neatly onto what we needed. They put a broker between the two sides, and the broker accepting a message isn't your application handling it, so you still need ids and acknowledgements at the ends. Right for thousands of devices; too much machinery for a link between two applications you write.
-
-**Phoenix Channels.** Excellent over WebSockets, with heartbeats and reconnects. But payloads are free-form and nothing checks a message against a contract. A Channel is a good thing to carry Hermetic, not a replacement for it.
+Hermetic is old ideas put together for the BEAM. This page says who had each idea first, and why it didn't last. The README says what else was tried before writing it.
 
 ## This has been tried before
 

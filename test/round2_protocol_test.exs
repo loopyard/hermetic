@@ -304,7 +304,7 @@ defmodule Hermetic.Round2ProtocolTest do
                Hermetic.Transport.private!(
                  :ssl,
                  "example.com",
-                 [socket: [versions: [:"tlsv1.3"]]],
+                 [secret: String.duplicate("s", 32), socket: [versions: [:"tlsv1.3"]]],
                  :client
                )
     end

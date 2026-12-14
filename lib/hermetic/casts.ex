@@ -113,7 +113,7 @@ defmodule Hermetic.Casts do
   @spec arrived(receiver(), term()) :: {:ok, receiver()} | {:error, :gap | :overloaded}
   def arrived(%{received: received, handled: handled, window: window} = r, seq) do
     cond do
-      seq != received + 1 -> {:error, :gap}
+      seq !== received + 1 -> {:error, :gap}
       received - handled >= window -> {:error, :overloaded}
       true -> {:ok, %{r | received: seq}}
     end
@@ -125,7 +125,7 @@ defmodule Hermetic.Casts do
   even when the cast lost was the last one sent.
   """
   @spec check(receiver(), term()) :: :ok | {:error, :gap}
-  def check(%{received: received}, sent), do: if(sent == received, do: :ok, else: {:error, :gap})
+  def check(%{received: received}, sent), do: if(sent === received, do: :ok, else: {:error, :gap})
 
   @doc "Cast `seq` has been handled. They are handled in order, one at a time."
   @spec handled(receiver(), pos_integer()) :: receiver()

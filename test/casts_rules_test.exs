@@ -50,6 +50,9 @@ defmodule Hermetic.CastsRulesTest do
       assert {:error, :gap} = Casts.arrived(r, 2)
       assert {:error, :gap} = Casts.arrived(r, 0)
       assert {:error, :gap} = Casts.arrived(r, :one)
+      # Found by the Lean proof: 1.0 == 1, and a float is no cast's number.
+      assert {:error, :gap} = Casts.arrived(r, 1.0)
+      assert {:error, :gap} = Casts.check(r, 0.0)
       {:ok, r} = Casts.arrived(r, 1)
       assert {:error, :gap} = Casts.arrived(r, 1)
       assert {:error, :gap} = Casts.arrived(r, 3)
