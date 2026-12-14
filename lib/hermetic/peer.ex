@@ -774,8 +774,14 @@ defmodule Hermetic.Peer do
   end
 
   # Turned away as a connection already replaced: stop, as if told so.
-  def handle_info({:not_connected, pid, {:refused, :replaced}}, %{connector: pid} = state),
-    do: {:noreply, down(%{state | connector: nil}, :replaced)}
+  def handle_info({:not_connected, pid, {:refused, :replaced}}, %{connector: pid} = state) do
+    state = down(%{state | connector: nil}, :replaced)
+    # down/2 tells only of a connection that was up; this one never came
+    # up, but the client stops for good, and its watchers must hear it.
+    tell(state, :replaced)
+    Hermetic.Telemetry.connection(state, :replaced, :replaced)
+    {:noreply, state}
+  end
 
   def handle_info({:not_connected, pid, reason}, %{connector: pid} = state) do
     Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")

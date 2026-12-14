@@ -7,6 +7,8 @@ defmodule Hermetic.Application do
   # listeners in this BEAM hold, by path, with the file's inode.
   @impl true
   def start(_type, _args) do
+    Hermetic.Sealed.start()
+
     Supervisor.start_link(
       [
         {Registry, keys: :unique, name: Hermetic.Memory},

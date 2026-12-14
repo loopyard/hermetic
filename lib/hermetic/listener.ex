@@ -114,8 +114,15 @@ defmodule Hermetic.Listener do
     state =
       case Map.get(state.ids, id) do
         old when is_pid(old) and old != pid ->
-          {_id, _reaper, old_instance} = Map.get(state.pids, old, {nil, nil, nil})
-          %{state | retired: Map.put(state.retired, id, old_instance)}
+          # A run replacing its own stale connection (its network dropped
+          # before the server noticed) isn't retired: it is the one here.
+          case Map.get(state.pids, old, {nil, nil, nil}) do
+            {_id, _reaper, ^instance} ->
+              state
+
+            {_id, _reaper, old_instance} ->
+              %{state | retired: Map.put(state.retired, id, old_instance)}
+          end
 
         _ ->
           state
@@ -149,13 +156,15 @@ defmodule Hermetic.Listener do
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
     {{id, _reaper, _instance}, pids} = Map.pop(state.pids, pid, {nil, nil, nil})
 
-    ids =
+    # When an id's connection goes, nothing of it is kept: not even which
+    # run of it was replaced, so `retired` holds only ids connected now.
+    {ids, retired} =
       case Map.get(state.ids, id) do
-        ^pid -> Map.delete(state.ids, id)
-        _ -> state.ids
+        ^pid -> {Map.delete(state.ids, id), Map.delete(state.retired, id)}
+        _ -> {state.ids, state.retired}
       end
 
-    {:noreply, %{state | ids: ids, pids: pids}}
+    {:noreply, %{state | ids: ids, pids: pids, retired: retired}}
   end
 
   # The acceptor ends only when the listening socket has gone, whatever
