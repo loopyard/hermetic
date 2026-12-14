@@ -319,8 +319,9 @@ defmodule Hermetic.ShapesAttackTest do
 
           {:ok, ready} = :gen_tcp.recv(up, 0, 5_000)
           {:ready, bytes, mac} = :erlang.binary_to_term(ready)
-          shape = update_in(:erlang.binary_to_term(bytes)["messages"], &Map.take(&1, ["whoami"]))
-          :ok = Wire.send_term(c, {:ready, :erlang.term_to_binary(shape), mac})
+          {shape, window} = :erlang.binary_to_term(bytes)
+          shape = update_in(shape["messages"], &Map.take(&1, ["whoami"]))
+          :ok = Wire.send_term(c, {:ready, :erlang.term_to_binary({shape, window}), mac})
 
           # Then pass everything through, both ways.
           :ok = :inet.setopts(c, active: true)
@@ -470,7 +471,7 @@ defmodule Hermetic.ShapesAttackTest do
           )
 
         {:ok, {:proof, nil, bytes}} = Wire.recv_term(s, 2_000)
-        assert {%{}, ^shape, _instance} = :erlang.binary_to_term(bytes)
+        assert {%{}, ^shape, _instance, _window} = :erlang.binary_to_term(bytes)
         ready = with {:ready, shape} <- ready, do: Wire.ready(shape)
         :ok = Wire.send_term(s, ready)
         assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000), inspect(ready)
@@ -492,7 +493,7 @@ defmodule Hermetic.ShapesAttackTest do
         )
 
       {:ok, {:proof, nil, bytes}} = Wire.recv_term(s, 2_000)
-      assert {%{}, nil, _instance} = :erlang.binary_to_term(bytes)
+      assert {%{}, nil, _instance, _window} = :erlang.binary_to_term(bytes)
       :ok = Wire.send_term(s, Wire.ready(V1.__hermetic__(:shape)))
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
       refute up?(client)
@@ -574,8 +575,9 @@ defmodule Hermetic.ShapesAttackTest do
 
         case Wire.recv_term(s) do
           {:ok, {:ready, bytes, _}} ->
-            theirs = :erlang.binary_to_term(bytes)
+            assert {theirs, window} = :erlang.binary_to_term(bytes)
             assert theirs == nil or theirs == mine
+            assert is_integer(window) and window > 0
 
           {:ok, {:refused, r}} ->
             assert is_atom(r)
@@ -655,18 +657,12 @@ defmodule Hermetic.ShapesAttackTest do
 
   defp ask(s, term) do
     :ok = Wire.send_term(s, term)
-
-    case Wire.recv_term(s) do
-      {:ok, :ping} -> ask_again(s)
-      {:ok, t} -> t
-      e -> e
-    end
+    ask_again(s)
   end
 
   defp ask_again(s) do
     case Wire.recv_term(s) do
-      {:ok, :ping} -> ask_again(s)
-      {:ok, t} -> t
+      {:ok, t} -> if Wire.unasked?(t), do: ask_again(s), else: t
       e -> e
     end
   end

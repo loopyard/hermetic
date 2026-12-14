@@ -330,13 +330,15 @@ defmodule Hermetic.Round2DocsTest do
 
       capture_log(fn ->
         :ok = Wire.send_term(s, {:call, 0, {:launch, :missiles}})
-        :ok = Wire.send_term(s, {:cast, {:launch, :missiles}})
+        :ok = Wire.send_term(s, {:cast, 1, {:launch, :missiles}})
         :ok = Wire.send_term(s, {:call, 1, {:grant, "a"}})
         Process.sleep(100)
       end)
 
-      # Ignoring pings, what comes back is the refusal and then the
-      # answer to the honest call that followed it, on the same socket.
+      # Ignoring heartbeats and acknowledgements (the dropped cast still
+      # takes its number, and is acknowledged), what comes back is the
+      # refusal and then the answer to the honest call that followed it,
+      # on the same socket.
       assert {:ok, {:reply, 1, _}} = until_closed(s),
              "the connection closed after a message the contract doesn't describe"
     end
@@ -699,7 +701,7 @@ defmodule Hermetic.Round2DocsTest do
       assert {:ok, {:you, "honest", :paid}} = Hermetic.call(client, :me)
 
       capture_log(fn ->
-        send_raw_over(client, {:cast, {:shout, String.duplicate("x", 5_000)}})
+        send_raw_over(client, {:cast, 1, {:shout, String.duplicate("x", 5_000)}})
       end)
 
       assert_receive {:hermetic, ^client, :down}, 2_000
@@ -735,8 +737,8 @@ defmodule Hermetic.Round2DocsTest do
   # The connection closing, or the first answer to an honest call.
   defp until_closed(s) do
     case Wire.recv_term(s, 1_000) do
-      {:ok, :ping} -> until_closed(s)
       {:ok, {:fail, 0, :refused}} -> until_closed(s)
+      {:ok, term} -> if Wire.unasked?(term), do: until_closed(s), else: {:ok, term}
       other -> other
     end
   end
@@ -751,8 +753,9 @@ defmodule Hermetic.Round2DocsTest do
             :ok = Wire.send_term(s, {:fail, ref, reason})
             fake(s, rest)
 
-          :ping ->
-            :ok = Wire.send_term(s, :pong)
+          # It sends no casts and so handles none: 0, 0.
+          {:ping, _sent, _handled} ->
+            :ok = Wire.send_term(s, Wire.beat(:pong))
             fake(s, reasons)
 
           _ ->

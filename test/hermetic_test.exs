@@ -68,10 +68,8 @@ defmodule HermeticTest do
   defp answer(s) do
     case :gen_tcp.recv(s, 0, 1_000) do
       {:ok, frame} ->
-        case :erlang.binary_to_term(frame) do
-          :ping -> answer(s)
-          term -> term
-        end
+        term = :erlang.binary_to_term(frame)
+        if Hermetic.Test.Wire.unasked?(term), do: answer(s), else: term
 
       error ->
         error
@@ -219,7 +217,10 @@ defmodule HermeticTest do
       {s, _} = raw(port)
 
       :ok =
-        :gen_tcp.send(s, :erlang.term_to_binary({:cast, {:note, String.duplicate("x", 5_000)}}))
+        :gen_tcp.send(
+          s,
+          :erlang.term_to_binary({:cast, 1, {:note, String.duplicate("x", 5_000)}})
+        )
 
       assert {:error, :closed} = answer(s)
     end

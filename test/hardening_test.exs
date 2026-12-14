@@ -229,7 +229,13 @@ defmodule Hermetic.HardeningTest do
       assert_receive {:revoked, "x.example"}
     end
 
-    test "casts arriving faster than they are handled close the connection, not fill memory" do
+    # Casts faster than they are handled once queued without bound on the
+    # receiver, and then closed the connection at max_casts. Now the
+    # receiver gives its max_casts as a window in the handshake: an honest
+    # sender is told :busy at the window and nothing is lost or queued
+    # past it; one that ignores the window (frames written by hand) is
+    # still closed :overloaded rather than fill memory.
+    test "an honest sender of casts faster than they are handled is told :busy, not queued" do
       test = self()
 
       {_listener, port} =
@@ -243,8 +249,56 @@ defmodule Hermetic.HardeningTest do
       Hermetic.monitor(peer)
       assert_receive {:hermetic, ^peer, :up}
 
-      for i <- 1..50, do: Hermetic.cast(peer, {:shout, "#{i}"})
-      assert_receive {:hermetic, ^peer, :down}, 2_000
+      results = for i <- 1..50, do: {i, Hermetic.cast(peer, {:shout, "#{i}"})}
+      sent = for {i, :ok} <- results, do: "#{i}"
+
+      assert {:error, :busy} in Enum.map(results, &elem(&1, 1))
+      assert length(sent) >= 5 and length(sent) < 50
+      assert Enum.all?(results, fn {_, r} -> r in [:ok, {:error, :busy}] end)
+
+      # Every cast it was told :ok on is handled, in order, and the
+      # connection stays up through it.
+      for text <- sent, do: assert_receive({:shouted, ^text}, 3_000)
+      refute_received {:hermetic, ^peer, _}
+      assert Hermetic.info(peer).status == :up
+    end
+
+    test "a sender that ignores the window is closed :overloaded, not queued" do
+      test = self()
+      ref = make_ref()
+
+      :telemetry.attach(
+        "hardening-overloaded-#{inspect(ref)}",
+        [:hermetic, :connection, :down],
+        fn _event, _measurements, meta, _ -> send(test, {ref, meta.role, meta.reason}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach("hardening-overloaded-#{inspect(ref)}") end)
+
+      {_listener, port} =
+        listen(
+          max_casts: 5,
+          authenticate: fn hello -> {:ok, hello.id, %{tier: :free, shout_ms: 200, test: test}} end
+        )
+
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Greeting, hello: %{id: "flood"})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        for i <- 1..50, do: Wire.send_term(s, {:cast, i, {:shout, "#{i}"}})
+        assert_receive {^ref, :server, :overloaded}, 2_000
+      end)
+
+      assert closed?(s)
+    end
+  end
+
+  # Reads past heartbeats and acknowledgements until the socket closes.
+  defp closed?(s) do
+    case Wire.recv_term(s, 2_000) do
+      {:ok, term} -> Wire.unasked?(term) and closed?(s)
+      {:error, :closed} -> true
+      _ -> false
     end
   end
 end
