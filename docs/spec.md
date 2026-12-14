@@ -60,6 +60,8 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 **P1. The peer's life across reconnects is modelled and checked.** A TLA+ model of two peers and a connection that drops (`formal/tla`), checked by TLC for C1, C2, C3, F4 and L2 under every interleaving of two calls over three connections, whichever side asks. With the handlers left running across a drop, as they once were, it finds C2's bug in fourteen steps. C3 holds one way only: an answer that says "never left" is never wrong, while one that says "it may have" is sometimes said of a call that didn't (a write that failed, a peer that ended with the request still waiting), which errs on the safe side. Not modelled yet: casts, heartbeats, `:replaced`, more than one handler at once.
 
-**P2. The races in the small pieces are explored exhaustively.** **Red.** Concuerror on the listener's register/replace and the peer's answer/DOWN ordering.
+**P2. The races in the small pieces are explored exhaustively.** **Red.** The listener's register and replace, and the reaper, in every order: Lynx's `server_law` or Concuerror. (The peer's answer/DOWN ordering is in P1's model.)
 
-**P3. Types.** **Red.** Every public function has a spec that Dialyzer and Elixir's type checker hold in CI.
+**P3. Types.** Every public function has a spec, and Dialyzer and Elixir's type checker hold them in CI.
+
+**P4. The seal's laws are proven of the code itself.** Lean, through Lynx, checks laws over every input (`test/laws`): the seal never raises, whatever it is given; what it passes is within its bound; plain data holds no atoms, tuples, pids or functions and is at most 16 deep; the handshake's frame reader never raises on bytes. **Red:** that no two terms share canonical bytes (it was false past 4 GB, now refused; the proof is in hand), and the frame reader's atom fields, which need a function Lynx does not model yet.

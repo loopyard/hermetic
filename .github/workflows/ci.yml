@@ -80,7 +80,9 @@ jobs:
             ~/.elan
           key: laws-${{ runner.os }}-${{ hashFiles('mix.lock', 'lean-toolchain') }}
       - run: mix deps.get
-      - run: mix test --only laws
+      # Lynx's own Lean library, built once and kept with deps.
+      - run: cd deps/lynx/Lean && lake build Lynx.Runner
+      - run: mix test test/laws --only laws
 
   # Layer 8: the peer's calls across reconnects, every interleaving (TLC).
   model-peer:

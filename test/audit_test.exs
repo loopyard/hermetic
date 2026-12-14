@@ -453,6 +453,35 @@ defmodule Hermetic.AuditTest do
     end
   end
 
+  describe "found by Lean (test/laws)" do
+    defp compile(body) do
+      Code.compile_string("""
+      defmodule Hermetic.AuditTest.C#{System.unique_integer([:positive])} do
+        use Hermetic.Contract
+        #{body}
+      end
+      """)
+    end
+
+    # `{:list, :integer, max: -1}` compiled, and the seal then let `[]`
+    # through a bound of minus one.
+    test "a size below zero, or a range that holds nothing, doesn't compile" do
+      for body <- [
+            "cast :a, [l: {:list, :integer, max: -1}], from: :client",
+            "cast :a, [s: {:string, max: -1}], from: :client",
+            "cast :a, [b: {:binary, max: -5}], from: :client",
+            "cast :a, [m: {:map_of, :string, :integer, max: -1}], from: :client",
+            "cast :a, [p: {:plain, max: -1}], from: :client",
+            "cast :a, [n: {:integer, min: 5, max: 4}], from: :client"
+          ] do
+        assert_raise CompileError, ~r/is not an option/, fn -> compile(body) end
+      end
+
+      assert [_ | _] = compile("cast :a, [n: {:integer, min: -5, max: -1}], from: :client")
+      assert [_ | _] = compile("cast :a, [l: {:list, :integer, max: 0}], from: :client")
+    end
+  end
+
   describe "small things" do
     test "a role that is neither is refused by name, not a crash in init" do
       Process.flag(:trap_exit, true)

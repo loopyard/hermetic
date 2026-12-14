@@ -612,6 +612,16 @@ defmodule Hermetic.Contract do
     end)
 
     unique!(module, name, "option", Keyword.keys(opts))
+
+    # A size is never negative, and a range holds something: `max: -1`
+    # on a list would otherwise be a bound that the empty list passes.
+    if type != :integer and Keyword.get(opts, :max, 0) < 0,
+      do: bad_option!(module, name, type, {:max, opts[:max]})
+
+    if type == :integer and is_integer(opts[:min]) and is_integer(opts[:max]) and
+         opts[:min] > opts[:max],
+       do: bad_option!(module, name, type, {:min, opts[:min]})
+
     defaults = Map.get(Hermetic.Codec.defaults(), type, [])
 
     # Sorted, so the same options written in another order are the same
