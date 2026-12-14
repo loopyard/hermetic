@@ -10,6 +10,9 @@ defmodule Hermetic.Telemetry do
       failed, timed out or was cut off. Measurements: `:duration` (native
       time units). Metadata: `:name`, `:role`, `:message`, `:result`
       (`:ok` or the error reason).
+    * `[:hermetic, :cast, :unacknowledged]`: a connection ended with casts
+      sent on it and not acknowledged. Measurements: `%{count: n}`.
+      Metadata: `:name`, `:role`, `:id`.
     * `[:hermetic, :refused]`: something the other side sent was refused.
       Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:what`
       (`:hello`, `:call` or `:cast`), `:reason`.
@@ -42,6 +45,12 @@ defmodule Hermetic.Telemetry do
       %{duration: duration},
       meta(state, %{message: message, result: result})
     )
+  end
+
+  @doc false
+  @spec unacknowledged(map(), pos_integer()) :: :ok
+  def unacknowledged(state, count) do
+    :telemetry.execute([:hermetic, :cast, :unacknowledged], %{count: count}, meta(state, %{}))
   end
 
   @doc false

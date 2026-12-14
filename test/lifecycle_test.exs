@@ -73,6 +73,7 @@ defmodule Hermetic.LifecycleTest do
         [
           contract: Contract,
           router: ServerRouter,
+          transport: :tcp,
           port: 0,
           authenticate: fn h -> {:ok, h[:id] || make_ref(), %{test: test}} end
         ] ++ @fast,
@@ -89,6 +90,7 @@ defmodule Hermetic.LifecycleTest do
         [
           contract: Contract,
           router: ClientRouter,
+          transport: :tcp,
           host: "127.0.0.1",
           port: port,
           hello: %{id: "c"},

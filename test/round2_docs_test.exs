@@ -157,7 +157,7 @@ defmodule Hermetic.Round2DocsTest do
   defp up?(peer), do: Hermetic.info(peer).status == :up
 
   defp listen(opts) do
-    defaults = [contract: V1, router: ServerRouter, port: 0]
+    defaults = [contract: V1, router: ServerRouter, transport: :tcp, port: 0]
 
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
@@ -168,7 +168,7 @@ defmodule Hermetic.Round2DocsTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: V1, host: "127.0.0.1", port: port]
+    defaults = [contract: V1, transport: :tcp, host: "127.0.0.1", port: port]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -286,6 +286,7 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Relay.Router,
           host: "mothership.internal",
           port: 4900,
+          transport: :tcp,
           unencrypted: :network_encrypts,
           secret: @secret,
           hello: %{node: "machine-1", region: "sjc"}
@@ -306,6 +307,7 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Mothership.Router,
           port: 0,
           ip: "fly-local-6pn",
+          transport: :tcp,
           unencrypted: :network_encrypts,
           secret: @secret,
           authenticate: fn hello -> {:ok, hello.node} end
@@ -330,15 +332,34 @@ defmodule Hermetic.Round2DocsTest do
 
       capture_log(fn ->
         :ok = Wire.send_term(s, {:call, 0, {:launch, :missiles}})
-        :ok = Wire.send_term(s, {:cast, {:launch, :missiles}})
+        :ok = Wire.send_term(s, {:cast, 1, {:launch, :missiles}})
         :ok = Wire.send_term(s, {:call, 1, {:grant, "a"}})
         Process.sleep(100)
       end)
 
-      # Ignoring pings, what comes back is the refusal and then the
-      # answer to the honest call that followed it, on the same socket.
+      # Ignoring heartbeats and acknowledgements (the dropped cast still
+      # takes its number, and is acknowledged), what comes back is the
+      # refusal and then the answer to the honest call that followed it,
+      # on the same socket.
       assert {:ok, {:reply, 1, _}} = until_closed(s),
              "the connection closed after a message the contract doesn't describe"
+    end
+
+    # The other side decides how many messages are refused, so it must
+    # not decide how many lines are logged (docs/operations.md).
+    test "a peer that keeps sending what the contract refuses is logged once" do
+      {_listener, port} = listen([])
+      {s, {:ready, nil}} = Wire.handshake(port, contract: V1)
+
+      log =
+        capture_log(fn ->
+          for n <- 1..50, do: :ok = Wire.send_term(s, {:call, n, {:launch, :missiles}})
+          for n <- 1..50, do: :ok = Wire.send_term(s, {:cast, n, {:launch, :missiles}})
+          :ok = Wire.send_term(s, {:call, 51, {:grant, "a"}})
+          Process.sleep(300)
+        end)
+
+      assert length(String.split(log, "refused a")) == 2, log
     end
 
     # docs/spec.md:21 (S2)
@@ -430,6 +451,7 @@ defmodule Hermetic.Round2DocsTest do
           {Hermetic.Peer,
            contract: V1,
            router: ClientRouter,
+           transport: :tcp,
            host: "127.0.0.1",
            port: port,
            heartbeat: 1_000,
@@ -542,6 +564,7 @@ defmodule Hermetic.Round2DocsTest do
         start_quietly_keep(Hermetic.Listener,
           contract: V1,
           router: ServerRouter,
+          transport: :tcp,
           port: 0,
           socket: [ip: {0, 0, 0, 0}]
         )
@@ -699,7 +722,7 @@ defmodule Hermetic.Round2DocsTest do
       assert {:ok, {:you, "honest", :paid}} = Hermetic.call(client, :me)
 
       capture_log(fn ->
-        send_raw_over(client, {:cast, {:shout, String.duplicate("x", 5_000)}})
+        send_raw_over(client, {:cast, 1, {:shout, String.duplicate("x", 5_000)}})
       end)
 
       assert_receive {:hermetic, ^client, :down}, 2_000
@@ -735,8 +758,8 @@ defmodule Hermetic.Round2DocsTest do
   # The connection closing, or the first answer to an honest call.
   defp until_closed(s) do
     case Wire.recv_term(s, 1_000) do
-      {:ok, :ping} -> until_closed(s)
       {:ok, {:fail, 0, :refused}} -> until_closed(s)
+      {:ok, term} -> if Wire.unasked?(term), do: until_closed(s), else: {:ok, term}
       other -> other
     end
   end
@@ -751,8 +774,9 @@ defmodule Hermetic.Round2DocsTest do
             :ok = Wire.send_term(s, {:fail, ref, reason})
             fake(s, rest)
 
-          :ping ->
-            :ok = Wire.send_term(s, :pong)
+          # It sends no casts and so handles none: 0, 0.
+          {:ping, _sent, _handled} ->
+            :ok = Wire.send_term(s, Wire.beat(:pong))
             fake(s, reasons)
 
           _ ->

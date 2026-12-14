@@ -23,6 +23,7 @@ defmodule Hermetic.FuzzTest do
     defaults = [
       contract: Greeting,
       router: GreetingRouter,
+      transport: :tcp,
       port: 0,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -37,7 +38,14 @@ defmodule Hermetic.FuzzTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: Greeting, host: "127.0.0.1", port: port, hello: %{id: "honest"}]
+    defaults = [
+      contract: Greeting,
+      transport: :tcp,
+      host: "127.0.0.1",
+      port: port,
+      hello: %{id: "honest"}
+    ]
+
     id = make_ref()
     pid = start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: id)
     {id, pid}
@@ -87,8 +95,9 @@ defmodule Hermetic.FuzzTest do
     end
   end
 
-  defp allowed?(:ping), do: true
-  defp allowed?(:pong), do: true
+  defp allowed?({:ping, sent, handled}) when is_integer(sent) and is_integer(handled), do: true
+  defp allowed?({:pong, sent, handled}) when is_integer(sent) and is_integer(handled), do: true
+  defp allowed?({:ack, n}) when is_integer(n), do: true
   defp allowed?({:ready, _shape, _proof}), do: true
   defp allowed?({:refused, _}), do: true
   defp allowed?({:welcome, _, _, _, _}), do: true
@@ -143,10 +152,16 @@ defmodule Hermetic.FuzzTest do
       tuple({constant(:call), integer(), tuple({constant(:me)})}),
       tuple({constant(:call), integer(), any_term()}),
       tuple({constant(:cast), any_term()}),
-      tuple({constant(:cast), tuple({constant(:shout), any_term()})}),
+      tuple({constant(:cast), integer(), any_term()}),
+      tuple({constant(:cast), constant(1), tuple({constant(:shout), any_term()})}),
+      tuple({constant(:ack), any_term()}),
+      tuple({constant(:ack), integer()}),
       tuple({constant(:reply), integer(), any_term()}),
+      # Bare, as heartbeats once were: now not an envelope.
       constant(:ping),
-      constant(:pong)
+      constant(:pong),
+      tuple({member_of([:ping, :pong]), any_term(), any_term()}),
+      tuple({member_of([:ping, :pong]), integer(), integer()})
     ])
   end
 
@@ -251,7 +266,7 @@ defmodule Hermetic.FuzzTest do
       spray(
         s,
         Enum.map(
-          [{:call, 1, {:me}}, {:call, 2, {:nope}}, {:cast, :me}],
+          [{:call, 1, {:me}}, {:call, 2, {:nope}}, {:cast, 1, :me}],
           &:erlang.term_to_binary/1
         )
       )
@@ -326,7 +341,8 @@ defmodule Hermetic.FuzzTest do
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
         {:ok, ready} = :gen_tcp.recv(s, 0, 1_000)
         assert {:ready, shape, _} = :erlang.binary_to_term(ready)
-        assert :erlang.binary_to_term(shape) == nil
+        assert {nil, window} = :erlang.binary_to_term(shape)
+        assert is_integer(window) and window > 0
 
         spray(s, frames)
         :gen_tcp.close(s)

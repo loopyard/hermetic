@@ -10,8 +10,8 @@ under it for one thing, and is tested on its own (see
 | router | which function answers which message | `Hermetic.Router` |
 | contract | what may cross: every message, field and reply, with sizes, and a fingerprint of all of it | `Hermetic.Contract` |
 | codec | bytes to terms and back, refusing anything the contract doesn't describe; never makes an atom | `Hermetic.Codec` |
-| handshake | whether the two contracts match and what they share, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Peer` |
-| link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` |
+| handshake | whether the two contracts match and what they share, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Handshake` |
+| link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` (the behaviour), one module per link: `Hermetic.Transport.InMemory` (`:memory`), `.Local` (`:local`), `.TCP` (`:tcp`), `.TLS` (`:ssl`) |
 
 The layers above the link are the same whatever the link is. A peer in
 the same BEAM goes through the same handshake, codec and contract as one
@@ -26,7 +26,8 @@ and does less.
 release and you trust it, a function call is the fastest and simplest
 thing there is.
 
-**Same BEAM, through the contract: `transport: :memory`.** For when you
+**Same BEAM, through the contract: `transport: :memory`
+(`Hermetic.Transport.InMemory`).** For when you
 want the boundary without the distance: a part that might move to its
 own machine later, or tests of the layers above the link with nothing in
 between to fail or wait on. Each end of a connection is a process;
@@ -37,7 +38,8 @@ it. Use it with code you trust. It reaches one node only: nodes in an
 Erlang cluster already trust each other completely, so between them use
 Erlang's own messaging.
 
-**Same machine, separate programs: `transport: :local`.** You trust the
+**Same machine, separate programs: `transport: :local`
+(`Hermetic.Transport.Local`).** You trust the
 machine and the user account, but not the other program: it runs as its
 own OS process, can crash on its own, and reaches you only through the
 contract. The link is a Unix socket in a folder only its owner can open,
@@ -45,15 +47,21 @@ so the operating system decides who can reach it. Not encrypted;
 nothing leaves the machine. Add a `secret:` to prove which program
 answered.
 
-**Same machine, over a port: `transport: :tcp` on loopback.** Like
+**Same machine, over a port: `transport: :tcp` on loopback
+(`Hermetic.Transport.TCP`).** Like
 `:local`, but any user on the machine can open a port on loopback, so
 the folder's protection is gone. Use a `secret:`. Prefer `:local` where
 both sides can share a folder.
 
-**Across a network, LAN included: `transport: :ssl`.** You trust nothing
-between the two machines. TLS 1.3 (only: Hermetic refuses older) encrypts, the certificate says who the
-server is, and the handshake's proof is bound to the TLS session, so a
-relay in the middle can't pass it on.
+**Across a network, LAN included: `transport: :ssl`
+(`Hermetic.Transport.TLS`).** You trust nothing
+between the two machines. TLS 1.3 (only: Hermetic refuses older) encrypts,
+and the handshake's proof is bound to the TLS session, so a relay in the
+middle can't pass it on. It needs no certificates: a listener given none
+makes its own, a client given nothing to check one against doesn't, and
+the `secret:` proves each end. Give certificates and they are checked as
+well, and say who the server (and, asked for, the client) is. With
+neither a secret nor certificates it won't start.
 
 **Across a network that encrypts already: `transport: :tcp,
 unencrypted: :network_encrypts`.** WireGuard, Fly's private network. The
@@ -69,8 +77,34 @@ That's how a stronger link can be added later (mutual TLS, a
 WebSocket for networks that only carry HTTPS) without changing a
 contract, a router or a test above the link.
 
+## A link of your own
+
+A link is a module that implements the `Hermetic.Transport` behaviour,
+and `transport:` takes one as readily as it takes `:tcp`. Pass the same
+module to a listener and to a client, and the two peers run the whole
+stack over it: the handshake, the codec, the contract and the router
+never learn the difference. That is how a WebSocket link, for networks
+that only carry HTTPS, can live outside this library.
+
+The callbacks deal in the link's own sockets: dial, listen, accept,
+send and read one frame, hand a socket to another process, cap the frame
+size, and say which messages are its frames. The facade wraps what they
+return. A link that needs nothing after accepting, has no channel
+binding, and knows nothing of who is at the other end can leave
+`handshake`, `binding` and `identity` out. The one callback it must think
+hard about is `private!`: it is the only thing standing between an
+option and a link that isn't private, and Hermetic asks nothing else of
+it. Peers dial a link of your own with `host:` and `port:`, and the
+built-in links' helpers in `Hermetic.Transport.Options` are there to
+make its sockets behave like theirs.
+
+`Hermetic.Transport.identity/1` says who the other end is, as the link
+knows it: over TLS, the certificate it presented, if any. Nothing in
+Hermetic acts on it yet.
+
 ## Telling which is which
 
 `Hermetic.info/1` gives each peer's `link:`, `:memory`, `:local`,
-`:tcp` or `:ssl`, so an application can show which peers share its
-BEAM, which share its machine, and which are elsewhere.
+`:tcp`, `:ssl`, or the module of a link of your own, so an application
+can show which peers share its BEAM, which share its machine, and which
+are elsewhere.

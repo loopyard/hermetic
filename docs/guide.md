@@ -74,16 +74,16 @@ end
  router: Mothership.Router,
  port: 4900,
  ip: "fly-local-6pn",
- unencrypted: :network_encrypts,
  secret: System.fetch_env!("RELAY_SECRET"),
  authenticate: fn hello -> {:ok, hello.node} end}
 ```
 
 `ip:` binds to one address; on Fly, `fly-local-6pn` is the private network
-only. That network encrypts between machines with WireGuard, so this runs
-plain TCP and says so with `unencrypted: :network_encrypts`; without the
-claim Hermetic refuses plain TCP off loopback. Anywhere else, use
-`transport: :ssl`. `authenticate:` runs after the secret is proven and the hello
+only. That network encrypts between machines already, and Hermetic encrypts
+anyway: with no `transport:` the link is TLS 1.3, proven by the secret, so a
+mistake in the network's setup doesn't put anything on the wire in the clear.
+(`transport: :tcp, unencrypted: :network_encrypts` turns that off, for a
+network you trust to encrypt.) `authenticate:` runs after the secret is proven and the hello
 checked; the id it gives names the connection, and it may also give
 assigns (`{:ok, id, %{tier: :paid}}`) that handlers routed with `peer: true`
 receive as `peer.assigns`.
@@ -97,7 +97,6 @@ receive as `peer.assigns`.
  router: Relay.Router,
  host: "mothership.internal",
  port: 4900,
- unencrypted: :network_encrypts,
  secret: System.fetch_env!("RELAY_SECRET"),
  hello: %{node: System.fetch_env!("FLY_MACHINE_ID"), region: System.get_env("FLY_REGION")}}
 ```

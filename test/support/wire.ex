@@ -27,8 +27,10 @@ defmodule Hermetic.Test.Wire do
   A client by hand, holding no secret: says hello, and when welcomed
   sends `hello` (and `shape:`, nil by default) with its proof (nil unless
   `proof:` says otherwise). Gives the socket and what the server said
-  last: `{:ready, shape}` (its shape decoded, its proof dropped), or
-  `{:refused, reason}` at either step.
+  last: `{:ready, shape}` (its shape decoded from the `{shape, window}`
+  the server says, its window and proof dropped), or `{:refused, reason}`
+  at either step. A `:ready` that says no window is given as
+  `{:ready, {:no_window, said}}`, so no test mistakes it for one.
 
   Options: `contract:` (whose name and fingerprint to send), `name:`,
   `print:`, `first:` (a whole first frame instead), `hello:`, `shape:`,
@@ -51,7 +53,7 @@ defmodule Hermetic.Test.Wire do
         :ok = send_term(s, {:proof, Keyword.get(opts, :proof), bytes})
 
         case recv_term(s) do
-          {:ok, {:ready, shape, _mac}} -> {s, {:ready, :erlang.binary_to_term(shape)}}
+          {:ok, {:ready, bytes, _mac}} -> {s, {:ready, shape(:erlang.binary_to_term(bytes))}}
           {:ok, answer} -> {s, answer}
           error -> {s, error}
         end
@@ -76,6 +78,33 @@ defmodule Hermetic.Test.Wire do
     :ok
   end
 
-  @doc "A server's `:ready`, unproven: with `shape` when fingerprints differ."
-  def ready(shape \\ nil), do: {:ready, :erlang.term_to_binary(shape), nil}
+  defp shape({shape, window}) when is_integer(window) and window > 0, do: shape
+  defp shape(said), do: {:no_window, said}
+
+  @doc """
+  A server's `:ready`, unproven: with `shape` when fingerprints differ,
+  and the `window` of casts it holds unhandled (a real server's default).
+  """
+  def ready(shape \\ nil, window \\ 1_000),
+    do: {:ready, :erlang.term_to_binary({shape, window}), nil}
+
+  @doc """
+  A heartbeat by hand: `kind` is `:ping` or `:pong`, `sent` how many casts
+  this side has sent on the connection, `handled` how far it has handled
+  the other side's. A hand-written peer that has done neither says 0, 0.
+  """
+  def beat(kind, sent \\ 0, handled \\ 0) when kind in [:ping, :pong],
+    do: {kind, sent, handled}
+
+  @doc """
+  What a real peer says on its own, unasked: heartbeats, and
+  acknowledgements of casts it has handled. A hand-written peer waiting
+  for an answer reads past these.
+  """
+  def unasked?({kind, sent, handled})
+      when kind in [:ping, :pong] and is_integer(sent) and is_integer(handled),
+      do: true
+
+  def unasked?({:ack, n}) when is_integer(n), do: true
+  def unasked?(_), do: false
 end

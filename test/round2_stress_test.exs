@@ -859,7 +859,10 @@ defmodule Hermetic.Round2StressTest do
     # can't resend what it doesn't know was lost (C3/L5 in small).
     # Severity: low-medium.
     # Fix: in handle_call({:cast, ...}), reply {:error, :disconnected}
-    # when send_frame returns {:error, _}.
+    # when send_frame returns {:error, _}. Since casts are numbered and
+    # acknowledged (Hermetic.Casts) the answer is {:error, :interrupted}:
+    # the write may be half out, so it is not "never sent", and it is not
+    # held to be handed back either, so it is told here, once.
     test "is not answered :ok when the socket refused it" do
       at = address()
       listener = listen(address: at)
@@ -876,7 +879,7 @@ defmodule Hermetic.Round2StressTest do
       assert eventually(fn -> not Process.alive?(end_pid) end)
       :sys.resume(client)
 
-      assert Task.await(caster) == {:error, :disconnected}
+      assert Task.await(caster) == {:error, :interrupted}
     end
   end
 

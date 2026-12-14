@@ -19,7 +19,7 @@ defmodule HermeticTest do
     end
 
     opts =
-      Keyword.merge([contract: V1, router: ServerRouter, port: 0] ++ @fast, opts)
+      Keyword.merge([contract: V1, router: ServerRouter, transport: :tcp, port: 0] ++ @fast, opts)
       |> Keyword.put(:authenticate, authenticate)
 
     id = make_ref()
@@ -33,6 +33,7 @@ defmodule HermeticTest do
         [
           contract: V1,
           router: ClientRouter,
+          transport: :tcp,
           host: "127.0.0.1",
           port: port,
           assigns: %{test: self()}
@@ -68,10 +69,8 @@ defmodule HermeticTest do
   defp answer(s) do
     case :gen_tcp.recv(s, 0, 1_000) do
       {:ok, frame} ->
-        case :erlang.binary_to_term(frame) do
-          :ping -> answer(s)
-          term -> term
-        end
+        term = :erlang.binary_to_term(frame)
+        if Hermetic.Test.Wire.unasked?(term), do: answer(s), else: term
 
       error ->
         error
@@ -219,7 +218,10 @@ defmodule HermeticTest do
       {s, _} = raw(port)
 
       :ok =
-        :gen_tcp.send(s, :erlang.term_to_binary({:cast, {:note, String.duplicate("x", 5_000)}}))
+        :gen_tcp.send(
+          s,
+          :erlang.term_to_binary({:cast, 1, {:note, String.duplicate("x", 5_000)}})
+        )
 
       assert {:error, :closed} = answer(s)
     end
@@ -393,7 +395,7 @@ defmodule HermeticTest do
       # Watched from before it connects, so a busy machine can't hide the
       # short time it is up between two looks.
       opts =
-        [contract: V1, router: ClientRouter, host: "127.0.0.1", port: port] ++
+        [contract: V1, router: ClientRouter, transport: :tcp, host: "127.0.0.1", port: port] ++
           Keyword.merge(@fast, heartbeat: 50, dead_after: 300)
 
       peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())

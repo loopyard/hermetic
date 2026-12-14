@@ -1,11 +1,40 @@
 # Hermetic
 
-Erlang's messaging, for nodes that don't trust each other.
+**Erlang's messaging, for applications that don't trust each other.**
 
-A chain of coffee shops. Each shop has a small computer in the back office, on the shop's Wi-Fi, that runs the tills. Headquarters keeps the gift card balances and the menu. The shop asks headquarters to charge a card; headquarters tells every shop when a price changes.
+Two Elixir applications need to talk, and one of them runs somewhere you don't control: a customer's machine, an edge box, a partner's server. Distributed Erlang is out, because connecting two nodes gives each full control of the other. What's left is usually HTTP and JSON, with the retries, the heartbeats and the validation written by hand.
+
+Hermetic is a library for that gap. The two applications share one TCP or TLS socket and a contract that lists every message either side may send. Anything else is refused before your code sees it. On your side of the socket it feels like OTP: a call with a timeout, a cast, a monitor. When the network fails, it tells you what it knows: this call never left, this one may have run, these casts were never acknowledged.
+
+## The problem: machines you half trust, on networks that drop
+
+Hermetic was written for [Loopyard](https://loopyard.ai). Loopyard has one server that is the control plane, and a small agent you install on every other machine you want it to use. Each agent dials back to the server and stays connected.
+
+```
+            Loopyard server
+          (the control plane)
+            ▲       ▲       ▲
+            │       │       │
+   Wi-Fi    │       │       │   internet
+            │       │       │
+         agent    agent    agent
+        a laptop  a Mac    a rented
+       on the LAN at home   server
+```
+
+Those machines are trusted to do their job, not to reach into the server's memory, which is what joining them to an Erlang cluster would allow. They also come and go. A laptop sleeps, the Wi-Fi drops, a machine crashes halfway through a job. Some are across the internet, so the link has to be encrypted and each end has to prove who it is.
+
+So the server and an agent need three things from the link: only agreed messages get through, both ends always know whether the other is there, and when a message might not have arrived, the sender is told.
+
+## What it looks like
+
+Say you run a chain of coffee shops. Headquarters keeps the gift card balances and sets the prices. Every shop runs your Elixir application on a computer in the back, on the shop's Wi-Fi, which drops out and which you don't control. A shop needs to ask headquarters to charge a gift card. Headquarters needs to tell every shop when a price changes.
+
+### 1. Both sides agree on a contract
+
+The contract lists every message, who may send it, how big each field may be, and what may come back. Both applications depend on this one module.
 
 ```elixir
-# One contract, shared by both sides. This is the seal.
 defmodule Coffee.Protocol do
   use Hermetic.Contract
 
@@ -19,8 +48,11 @@ defmodule Coffee.Protocol do
 end
 ```
 
+### 2. Headquarters listens
+
+Its router says which function answers each message a shop may send. A shop can ask for `:charge` and nothing else, because no other function has a route.
+
 ```elixir
-# Headquarters listens, and says which function answers what.
 defmodule Coffee.Headquarters do
   use Hermetic.Router, contract: Coffee.Protocol, role: :server
 
@@ -29,77 +61,350 @@ end
 
 {:ok, headquarters} =
   Hermetic.listen(contract: Coffee.Protocol, router: Coffee.Headquarters, port: 4100,
-    transport: :ssl, socket: [certfile: "hq.pem", keyfile: "hq.key"],
     secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
-
-Hermetic.broadcast(headquarters, {:price, "latte", 525})   # every shop, at once
 ```
 
+### 3. Headquarters tells every shop
+
+When a price changes, one line reaches every shop that is connected.
+
 ```elixir
-# A shop dials, and gets Erlang back: call, cast, monitor.
+Hermetic.broadcast(headquarters, {:price, "latte", 525})
+```
+
+### 4. Each shop dials in, and calls
+
+A shop has a router too, for the one message headquarters may send it. Then it dials headquarters and gets back a process it can call like any other.
+
+```elixir
+defmodule Coffee.Shop do
+  use Hermetic.Router, contract: Coffee.Protocol, role: :client
+
+  cast :price, Menu, :price     # Menu.price(item, cents)
+end
+
 {:ok, hq} =
   Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
-    host: "hq.example", port: 4100, transport: :ssl, socket: [cacertfile: "ca.pem"],
-    secret: secret, hello: %{shop: "Main Street"})
+    host: "hq.example", port: 4100, secret: secret,
+    hello: %{shop: "Main Street"})
 
 case Hermetic.call(hq, {:charge, card, 450}) do
   {:ok, {:approved, balance}} -> receipt(balance)
   {:ok, {:declined, reason}} -> decline(reason)
-  {:error, _} -> take_cash()   # the Wi-Fi is down, or headquarters is
+  {:error, _} -> take_cash()
 end
-
-Hermetic.monitor(hq)   # {:hermetic, pid, :up}, then each change
 ```
 
-That's the whole thing. Your modules stay plain Elixir; they never see a socket, a frame, or a message the contract doesn't allow. `elixir examples/coffee.exs` runs both sides in one script: charges, a price change pushed to the shop, and headquarters restarting while the shop carries on. [docs/guide.md](docs/guide.md) walks through how Loopyard uses it between two real applications, and [docs/security.md](docs/security.md) says what it protects against and what it doesn't.
+### 5. The Wi-Fi drops, and nothing breaks
 
-## What we wanted
+The call returns an error and the shop takes cash. The connection comes back on its own, and `Hermetic.monitor(hq)` tells the shop when it does.
 
-We run a relay on machines we don't fully control, talking to a central application that handles money. Both are Elixir. We wanted them to talk like Erlang processes do (call with a timeout, cast, monitor) over a network that is slow, drops connections, and sometimes carries someone hostile.
+The connection is encrypted without being asked, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides in one script.
 
-And we wanted it impossible for one side to make the other do anything that wasn't agreed in advance.
+## This is not distributed Erlang
 
-## What we looked at
+There is no such thing as an untrusted node. Connect two nodes, by hand or with libcluster, and each can `:erpc.call/4` any function on the other, spawn on it, load code into it and read every process it has. Horde, `:pg` and `:global` all sit on that same connection, and no setting takes any of it away.
 
-**Distributed Erlang.** The obvious answer, and the reason this library exists. Connecting two nodes with a shared cookie gives each full control of the other: spawn anywhere, call any function, send closures to run, create atoms until the VM falls over. It's built for one system spread over machines you own. There is no "this peer is untrusted" setting. It also runs everything over one connection; since OTP 22 a big message goes in fragments, so it holds up the small ones behind it less than it did, but it is still one queue.
+So Hermetic doesn't connect them. There is no `Node.connect/1`, no cookie, no EPMD and no distribution port. `Node.list/0` is `[]` on both sides before and after, and neither BEAM has to be a named node ([a test](test/not_distribution_test.exs) holds it to that). The link is an ordinary socket with its own framing and handshake, nearer in kind to a Phoenix Channel or a gRPC stream than to the distribution protocol.
 
-**Partisan.** A research replacement for Erlang distribution with pluggable topologies and several connections per peer, which fixes the head-of-line problem. It keeps distribution's model of trust, though: peers are members of one system.
+| | Distributed Erlang | Hermetic |
+|---|---|---|
+| What the other side can do | Anything: call any function, spawn, load code | Send the messages one contract lists, within the sizes it lists |
+| What crosses | Any term, including pids, references and funs | Plain data, decoded with `[:safe]` and checked before your code runs |
+| Who picks the function that runs | The caller, by module and function name | You, at compile time, in a router. The wire carries a message name, never a module |
+| What you hold | A pid on another node | A local process that stands for the connection |
+| Trust | One cookie, total | A contract, plus proof of a shared secret or a certificate |
+| When the link drops | `:nodedown`; messages in flight are gone | Each call says whether it left; unacknowledged casts are handed back |
 
-**gen_rpc.** RPC over its own TCP connections, out of band from distribution, so it scales better than `:rpc`. But you call any module and function on the other side. That's exactly the power we needed to take away.
+You give up what makes a cluster a cluster. No pid of theirs reaches you, so you can monitor the connection but not one of their processes. There are no process groups, no global registry and no location transparency. Those are the powers a peer you don't trust must not have.
 
-**UBF, by Joe Armstrong.** The closest in spirit, and around twenty years earlier. Two parties agree on a contract of message types and states, and a checker on the connection rejects anything outside it. This is the idea Hermetic is built on. UBF never became something you'd reach for in a modern Elixir project, and isn't maintained.
+The two work together. Use distribution inside a cluster of machines you own, and Hermetic at its edge, on the socket to a machine you don't.
 
-**HTTP with JSON, or with Erlang terms.** What we started with. It works for one question. Then you want the other side to tell you something, and need an endpoint over there, its address, retries, and a second secret check. Every new message is a new endpoint and another place to get trust wrong. JSON also throws away Elixir's types.
+## How it is built
 
-**gRPC and Protocol Buffers.** Good contracts, good versioning rules, and we borrowed the discipline: fields never move or change meaning. But it's a code generator, an HTTP/2 stack and a foreign type system, for two Elixir applications that already share a language.
+Three parts, stacked. Each one only knows the one below it.
 
-**MQTT (EMQX, VerneMQ) and NATS.** Real message brokers, made for flaky devices, with delivery levels that map neatly onto what we needed. They put a broker between the two sides, and the broker accepting a message isn't your application handling it, so you still need ids and acknowledgements at the ends. Right for thousands of devices; too much machinery for a link between two applications you write.
+```
+ your code      GiftCards.charge(card, cents)
+ ────────────────────────────────────────────
+ contract       what may be said, and by whom
+ router         which function answers it
+ ────────────────────────────────────────────
+ connection     call, cast, monitor
+                handshake, heartbeats,
+                reconnects, acknowledgements
+ ────────────────────────────────────────────
+ link           TLS, TCP, Unix socket, memory
+```
 
-**Phoenix Channels.** Excellent over WebSockets, with heartbeats and reconnects. But payloads are free-form and nothing checks a message against a contract. A Channel is a good thing to carry Hermetic, not a replacement for it.
+The connection alone would carry any Erlang term, which is what makes distributed Erlang unsafe with a stranger. The contract is the list of what you agreed to accept, and it is why the other machine can't call whatever it likes. The contract code doesn't know about connections and the link doesn't know about contracts ([a test](test/layers_test.exs) holds the code to that), so either could be used without the other.
+
+## What you get
+
+### A contract both sides share
+
+Messages, their fields and types, which side may send each, and the replies a call may get. Both sides share it. It is only description, so no code crosses the wire.
+
+### Every frame is checked before your code runs
+
+Each frame is decoded with `[:safe]`, so a peer can't create atoms, then checked against the contract. A wrong type, an oversized field, an extra field, a pid, a reference or a function is refused before your code runs. A refused call is answered `{:error, :refused}`, a refused cast is dropped and logged, and the connection stays up. A frame that isn't a term at all closes it.
+
+```elixir
+# The contract says: cents: {:integer, min: 1, max: 50_000}
+Hermetic.call(hq, {:charge, card, 450})        # sent
+Hermetic.call(hq, {:charge, card, 9_999_999})  # {:error, {:invalid, _}}, never sent
+Hermetic.call(hq, {:charge, card, self()})     # {:error, {:invalid, _}}, never sent
+# A peer that sends either one anyway, with its own client, is answered {:error, :refused}.
+```
+
+### Routes are checked when you compile
+
+Which function answers which message, checked when it compiles. A message with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error.
+
+```elixir
+defmodule Coffee.Headquarters do
+  use Hermetic.Router, contract: Coffee.Protocol, role: :server
+
+  call :charge, GiftCards, :charge   # GiftCards.charge/2 must exist
+  call :refund, GiftCards, :refund   # compile error: the contract has no :refund
+end
+```
+
+### A call tells you whether it left
+
+| What happened | What `call/3` returns | Safe to ask again? |
+|---|---|---|
+| Answered | `{:ok, reply}` | |
+| Never sent | `{:error, :disconnected}` | Yes |
+| Sent, then the link dropped | `{:error, :interrupted}` | It may have run |
+| Sent, no answer in time | `{:error, :timeout}` | It may have run |
+| The other side turned it down | `{:error, :refused}` | No |
+
+### A cast is acknowledged, or handed back
+
+```
+ sender                     receiver
+   │── cast 1 ─────────────►│ handled
+   │── cast 2 ─────────────►│ handled
+   │◄──────────── ack 2 ────│
+   │── cast 3 ─────────────►│
+   ✕  the connection drops
+   │
+   └─ handed back: [cast 3]
+```
+
+Casts arrive in order with none skipped, and the other side acknowledges each one once its handler has run. The receiver sets how many may be outstanding, and past that `cast/2` returns `{:error, :busy}` instead of queueing without limit. If the connection ends, you are handed every cast that was not acknowledged.
+
+### The network is allowed to fail
+
+Frames have a size cap. Heartbeats run both ways, so silence is noticed. Clients reconnect with backoff and jitter. Handlers run in their own processes, with a limit, so one slow answer doesn't block the next. When two connections claim the same identity, the newest wins.
+
+### A contract changes without version numbers
+
+A contract is identified by its shape: every message, field, type and size. When two peers' shapes differ, they speak the messages both describe alike, and sending one the other side doesn't share fails before anything is sent. So a contract can grow while old peers are still out there. [docs/evolving.md](docs/evolving.md) says how to change one safely.
+
+## Pick the link by distance
+
+The contract, the checks and `call`, `cast` and `monitor` are the same whatever carries them.
+
+| Between | `transport:` | What keeps it private |
+|---|---|---|
+| Two machines, LAN included | `:ssl`, the default | TLS 1.3, always |
+| Two programs on one machine | `:local` | A Unix socket in a folder only its owner can open |
+| One machine, over a port | `:tcp` | Nothing, so it only binds loopback |
+| A network that already encrypts | `:tcp` with `unencrypted: :network_encrypts` | The network (WireGuard, Fly's private network); you are saying so |
+| One BEAM, for tests | `:memory` | Nothing: it trusts the BEAM |
+
+Plain TCP off loopback is refused unless you make that claim, so nobody sends plaintext across a network by accident. A transport is a behaviour, so you can write your own and pass the module as `transport:`. [docs/stack.md](docs/stack.md) has the layers.
+
+## Encrypted without certificates
+
+```
+ client                         listener
+   │                               │ makes its own certificate at start
+   │◄──────── TLS 1.3 ────────────►│ (nobody checks it)
+   │                               │
+   │◄─ proof of the secret, over ──│ the listener proves first
+   │   this one TLS session        │
+   │── proof of the secret ───────►│
+   │                               │
+   │◄════ contract messages ══════►│
+```
+
+Unless you say otherwise the link is TLS 1.3, and it needs no certificates. The listener makes its own when it starts, and nobody checks it. What proves each end is the secret: both sides show they hold it without sending it, and each proof covers a value taken from that one TLS session, so someone sitting in the middle can't pass a proof along. With neither a secret nor a certificate, Hermetic refuses to start.
+
+## Or a certificate for each machine
+
+A shared secret can't tell one machine from another, since they all hold the same one. When that matters, make one root and issue each machine its own certificate.
+
+```
+              root "coffee"
+            ┌───────┼────────┐
+          "hq"  "main-street" "airport"
+         server    client      client
+```
+
+```elixir
+authority = Hermetic.Authority.new("coffee")                 # once; keep its key safe
+hq = Hermetic.Authority.issue(authority, "hq", :server)
+shop = Hermetic.Authority.issue(authority, "main-street")    # one per machine
+
+Hermetic.listen(identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...)
+Hermetic.connect(identity: shop, ...)
+```
+
+Each end shows its certificate, and the other accepts it only if the same root signed it. `authenticate:` is given the name in the certificate, which the machine can't change. A certificate issued to a client is refused as a server's, so one shop can't pose as headquarters to another.
+
+Certificates don't expire unless you ask them to, so nothing stops working on a date nobody remembered. [docs/operations.md](docs/operations.md) covers the rest: storing them, taking one back, renewing one over its own connection, and changing the root or a secret with nothing stopping.
+
+Plain TCP is still there for a network that already encrypts, and for watching the traffic on your own machine.
+
+## Sharp edges
+
+### Plain TCP is not encrypted
+
+The secret proves who answered when the connection opened. Someone on the path can still read everything after, and take over the connection. Only claim `:network_encrypts` when it is true.
+
+### One secret is one identity
+
+With a shared secret, every machine that holds it is equally trusted and names itself. Any of them can claim another's name and, since the newest connection wins, push it off. If that matters, give each machine its own certificate.
+
+### A cast is never sent again for you
+
+Cast while the connection is down and you get `{:error, :disconnected}`. The message is dropped. Hermetic does not hold it and send it when the connection comes back.
+
+If the connection drops after you cast, you are handed the casts the other side never acknowledged. Sending them again is your decision, because one of them may already have been handled: the acknowledgement can be the thing that got lost.
+
+So if a message must arrive, plan for it. Send it again when the connection is back and make the handler safe to run twice, or have each side ask the other for its current state when they reconnect.
+
+### Arguments go in order, like any function call
+
+A message is a tuple: `{:transfer, from, to, cents}`. Write `{:transfer, to, from, cents}` by mistake and it is still a valid message, because both are strings. This is the same mistake as calling `transfer(to, from, cents)`, and the contract can't catch it for the same reason the compiler can't. The two sides can never disagree about the order, since they share the contract.
+
+### An older peer doesn't have your newer message
+
+Add a message to the contract and deploy one side first. The two still connect and everything they both have still works. Sending the new message returns `{:error, :not_shared}`, and nothing goes over the wire. You find that out when you send it, not when you connect, so keep the contract in one package both applications depend on. [docs/evolving.md](docs/evolving.md) has a test that fails the build when a message you rely on stops being shared.
+
+### One connection has a speed limit
+
+Each connection is run by one Erlang process, which reads, checks and writes every message on it. Your handlers run in their own processes, so a slow handler holds up nothing else. But one connection can only move as many messages as that one process can check. If you hit that, open a second connection.
+
+### Idle connections can fill a listener
+
+It accepts up to `max_peers` connections, counting ones still in the handshake, and each handshake step may take 5 s.
+
+## How we know it works
+
+| Check | What it covers |
+|---|---|
+| Tests and property tests | Every guarantee in [docs/spec.md](docs/spec.md), against real sockets and a proxy that drops, delays and cuts |
+| Lean proofs | The encoding, the contract check and the cast rules, for every input |
+| TLA+ models | Calls and casts under loss, reconnects and crashes: every ordering of a small model |
+| Tamarin model | The handshake, against an attacker who controls the network |
+| Dialyzer | The types |
+
+CI runs all of them. [docs/testing.md](docs/testing.md) says what each covers and what none of them does, and [docs/security.md](docs/security.md) says what Hermetic protects against.
+
+## What else could do this
+
+Each of these was tried or read closely first.
+
+### Distributed Erlang (with libcluster or Horde)
+
+Connects BEAM nodes so any process on one can message any process on another.
+
+**Why not:** a connected node can run any function on the other, and nothing limits that. It also expects a steady network between machines in one place.
+
+### Partisan
+
+A replacement for the networking under distributed Erlang. It lets a cluster grow to many more nodes and stops one large message from holding up the rest.
+
+**Why not:** it changes how big a cluster can get, not who is in it. Every member is still fully trusted.
+
+### gen_rpc
+
+Remote calls over their own TCP connections, not over the cluster's.
+
+**Why not:** the caller still names any module and function to run on the other side.
+
+### UBF
+
+Joe Armstrong's design from 2002. Two sides agree on a contract of message types, and a checker on the connection rejects everything else. This is the idea Hermetic is built on.
+
+**Why not:** it isn't maintained, it has its own data format, and its contract tracks a conversation's state, which doesn't survive a connection that drops and comes back.
+
+### HTTP and JSON
+
+What Loopyard used first, and what most people would reach for. It works and it is as proven as anything gets.
+
+**Why not:** it is a lot of plumbing between two applications that are both Elixir. Every message becomes a route, a JSON encoding and a decoder that turns strings back into the atoms and tuples you started with. It also only goes one way, so for the server to tell an agent something, the agent needs its own endpoint, an address the server can reach and a second credential check. Retries and heartbeats are yours to write.
+
+### gRPC
+
+Contracts with good rules for changing them. Hermetic borrowed one: a field never changes its meaning.
+
+**Why not:** a code generator, an HTTP/2 stack and a second type system, between two applications that already share a language.
+
+### MQTT and NATS
+
+Message brokers built for devices on bad connections.
+
+**Why not:** a broker is a third thing to run, and the broker accepting a message is not your application handling it. You still need acknowledgements between the two ends.
+
+### ZeroMQ and NNG
+
+Messaging sockets with no broker. They sit one level above TCP and do the framing, the reconnecting and patterns like request and reply, so you send messages and not bytes. This is the nearest family to Hermetic.
+
+**Why not:** they hide the connection on purpose. A peer going away is not reported, and messages queued for it wait or are dropped without the sender being told, which is the one thing Hermetic exists to report. A message is bytes with no contract. From Elixir it is also a C library behind a NIF, or a partial rewrite.
+
+### Phoenix Channels
+
+Messages both ways over a WebSocket, with heartbeats and reconnects. You could build this on them.
+
+**Why not:** it is more than the job needs: a web server, a WebSocket and a serializer between two BEAMs. A payload can be anything, and nothing checks it against a contract, so that part would still be yours to write.
 
 ## This has been tried before
 
 Most of these ideas are older than Erlang. They didn't fail because they were wrong.
 
-**MIT, 1972.** Michael Schroeder's thesis, "Cooperation of Mutually Suspicious Subsystems in a Computer Utility", named the problem: two programs that must work together and neither may assume the other behaves. It was about protection rings on one Multics machine; the phrase outlived them.
+### MIT, 1972
 
-**Mainframes, early 1980s.** IBM's LU 6.2 (APPC) let programs on different machines hold conversations, and gave them a `CONFIRM` verb: ask the other program to acknowledge, and wait for `CONFIRMED`. That's an application-level acknowledgement, the thing TCP can't give you, forty years ago. It lived and died with SNA networks.
+Michael Schroeder's thesis, "Cooperation of Mutually Suspicious Subsystems in a Computer Utility", named the problem: two programs that must work together and neither may assume the other behaves. It was about protection rings on one Multics machine; the phrase outlived them.
 
-**Xerox, 1984.** Birrell and Nelson's "Implementing Remote Procedure Calls" made a remote call look like a local one, building on Xerox's Courier. It shaped everything after it, including the mistake of pretending the network isn't there.
+### Mainframes, early 1980s
 
-**The transputer, 1980s.** In occam, every channel declared a protocol: the exact structure of every message it could carry, checked by the compiler. A contract on the wire, enforced before the program ran. It went down with the transputer.
+IBM's LU 6.2 (APPC) let programs on different machines hold conversations, and gave them a `CONFIRM` verb: ask the other program to acknowledge, and wait for `CONFIRMED`. That's an application-level acknowledgement, the thing TCP can't give you, forty years ago. It lived and died with SNA networks.
 
-**MIT, 1984 and 1988.** Saltzer, Reed and Clark's "End-to-End Arguments in System Design" showed that only the two ends can know a thing was done: no acknowledgement lower down can say so. Liskov and Shrira's "Promises" then gave Argus call-streams: calls and one-way sends over a stream, delivered in order exactly once, or the stream *breaks* and every call without a reply is told. That is Hermetic's link, nearly word for word, and where its acknowledged casts will come from.
+### Xerox, 1984
 
-**Sun, 1994.** Waldo, Wyant, Wollrath and Kendall's "A Note on Distributed Computing" argued that systems hiding the difference between local and remote calls fail at robustness, because partial failure and latency don't go away when you hide them. CORBA and its cousins proved them right.
+Birrell and Nelson's "Implementing Remote Procedure Calls" made a remote call look like a local one, building on Xerox's Courier. It shaped everything after it, including the mistake of pretending the network isn't there.
 
-**SafeErlang, 1997 to 1999.** Brown and Sahlin extended Erlang so remotely sourced code could run under a policy restricting what it may call. It needed changes to the runtime, was prototyped as a layer over OTP, and was never adopted.
+### The transputer, 1980s
 
-**UBF, 2002.** Joe Armstrong's contract checker, placed between client and server, checking every interaction is legal. Erlang's own co-creator, solving this exact problem. A UBF contract is also a state machine: which messages are legal depends on what was said before. Hermetic's is not, on purpose: a state would have to survive a reconnect, and a connection that drops is the ordinary case here. It stayed a niche format while the world went to HTTP and JSON.
+In occam, every channel declared a protocol: the exact structure of every message it could carry, checked by the compiler. A contract on the wire, enforced before the program ran. It went down with the transputer.
 
-**Why they died.** They were tied to platforms that died (SNA, the transputer). They hid the network instead of admitting it (RPC, CORBA). They needed changes to the runtime (SafeErlang). Or they bet on their own format against the web's (UBF).
+### MIT, 1984 and 1988
 
-**Why now.**
+Saltzer, Reed and Clark's "End-to-End Arguments in System Design" showed that only the two ends can know a thing was done: no acknowledgement lower down can say so. Liskov and Shrira's "Promises" then gave Argus call-streams: calls and one-way sends over a stream, delivered in order exactly once, or the stream *breaks* and every call without a reply is told. That is Hermetic's link, nearly word for word, and where its acknowledged casts come from.
+
+### Sun, 1994
+
+Waldo, Wyant, Wollrath and Kendall's "A Note on Distributed Computing" argued that systems hiding the difference between local and remote calls fail at robustness, because partial failure and latency don't go away when you hide them. CORBA and its cousins proved them right.
+
+### SafeErlang, 1997 to 1999
+
+Brown and Sahlin extended Erlang so remotely sourced code could run under a policy restricting what it may call. It needed changes to the runtime, was prototyped as a layer over OTP, and was never adopted.
+
+### UBF, 2002
+
+Joe Armstrong's contract checker, placed between client and server, checking every interaction is legal. Erlang's own co-creator, solving this exact problem. A UBF contract is also a state machine: which messages are legal depends on what was said before. Hermetic's is not, on purpose: a state would have to survive a reconnect, and a connection that drops is the ordinary case here. It stayed a niche format while the world went to HTTP and JSON.
+
+### Why they didn't last
+
+They were tied to platforms that died (SNA, the transputer). They hid the network instead of admitting it (RPC, CORBA). They needed changes to the runtime (SafeErlang). Or they bet on their own format against the web's (UBF).
+
+### Why now
+
 - Both ends speak Elixir, so the contract needs no translation between languages, which is where most of IDL's pain lived.
 - The BEAM already has the right semantics. Processes, monitors and timeouts assume failure, so Hermetic doesn't hide the network: every call says ok, error, timeout, interrupted or disconnected. That's Waldo's lesson, taken.
 - It's a library, not a runtime change.
@@ -107,68 +412,8 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 - Running pieces of one application on machines you don't control (edge nodes, agents, relays) is now ordinary.
 - Elixir is gaining a type system, and a contract is exactly what one could check.
 
-## What we got
-
-**A contract.** Messages, their fields and types in order, which side may send each, and the replies a call may get. Shared by both sides, and nothing but description: no code crosses the wire.
-
-**The seal.** Every frame is decoded with `[:safe]`, so no new atoms, then checked against the contract. A wrong type, an oversized field, an extra field, a process id, a reference or a function: refused before your code runs. A frame that isn't a term closes the connection. A message the contract doesn't describe is refused: a call is answered `{:error, :refused}`, a cast is dropped and logged, and the connection stays. A peer can say things; it can't make you do things.
-
-**A router.** Which function answers which message, checked when it compiles. A message the other side may send with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error, not a 3 a.m. page.
-
-**Erlang semantics.** `call/3` gives `{:ok, reply}`, `{:error, reason}`, `{:error, :timeout}`, `{:error, :interrupted}` or `{:error, :disconnected}`, nothing else. The error says what you can know: `:disconnected` never left, so asking again is safe; `:interrupted` and `:timeout` were sent and may have run. `cast/2` keeps its order. `monitor/1` tells you when the other side comes and goes.
-
-**A network that's allowed to fail.** Length-prefixed frames with a size cap, so there are never half messages or endless ones. Heartbeats both ways, so silence is noticed. Clients reconnect on their own with backoff and jitter. Calls waiting when a connection drops are told immediately. Handlers run in their own processes, with a limit, so one slow answer doesn't block the next. When two connections claim the same identity, the newest wins, so a hung old one can never speak alongside its replacement.
-
-**Contracts, not versions.** A contract is its name and its shape: every message, field, type and size. Two with the same shape are the same contract, wherever they were built. When peers' shapes differ they speak the messages both describe alike, and sending one the other side doesn't share fails at once, before anything is sent. So a contract grows while old nodes are still out there, with no version numbers to keep. [docs/evolving.md](docs/evolving.md) has how to change one safely.
-
-**Production.** IPv6 and names with only IPv6 addresses (Fly's private network), binding a listener to one address, and `:telemetry` events for connections, calls and refusals.
-
-## Which link for which distance
-
-The contract, the checks and `call`/`cast`/`monitor` are the same whatever carries them. What changes with distance is the transport, and what keeps it private:
-
-- **Two programs on one machine:** `transport: :local, path: "..."`, a Unix socket. Not encrypted; the operating system keeps it private, so the listener refuses a folder anyone but its owner can open, and the socket file is the owner's alone.
-- **Two machines, LAN included:** `transport: :ssl`, TLS 1.3 only. Always encrypted.
-- **Plain `:tcp`:** loopback only, which is where a TCP listener binds unless `ip:` says otherwise (an address in `socket:` is refused, so the rule always sees it). Off loopback it's refused unless you say `unencrypted: :network_encrypts`, a claim that the network encrypts already (WireGuard; Fly's private network). Nobody ends up sending plaintext across a network by accident.
-- **One program:** call the function. If you want the contract's boundary anyway (a part that may move to its own machine, or tests without sockets), `transport: :memory, address: ...` runs the whole stack in one BEAM. That trusts the BEAM: nothing stops either side reaching around the contract.
-
-[docs/stack.md](docs/stack.md) has the layers, and which link to pick by what you trust.
-
-## Encryption, and where it runs today
-
-Hermetic's first use is between Loopyard's relays and its main server, inside Fly.io's private network. Fly encrypts that network with WireGuard between machines, so for now Hermetic runs over plain TCP there (`unencrypted: :network_encrypts`), and the network does the encrypting. Hermetic itself has not been layered with encryption in that setup.
-
-That's fine on a private network you trust to be private. Anywhere else, the wire needs its own encryption and each side needs to know who the other really is. The transport already speaks TLS (`transport: :ssl`, with options passed straight to Erlang's `:ssl`). What's missing is everything around it:
-
-- **A root of trust.** A private certificate authority per deployment, so peers trust each other's certificates and nobody else's, not the public web's.
-- **A certificate per node**, issued by that authority, with mutual TLS: the server checks the client as carefully as the client checks the server.
-- **Identity from the certificate.** Today both sides can prove a shared secret (`secret:`), without sending it, before anything else is said. That proves the other end holds the secret; it can't tell one client from another, since they all hold the same one. With mutual TLS, who a peer is comes from its own certificate.
-- **Rotation and revocation** without taking the fleet down.
-
-Hermetic could ship small tooling for this (make an authority, issue a node certificate, wire both into `connect/1` and `listen/1`), or lean on existing tools such as smallstep's `step-ca`. Not decided yet. Until then: plain TCP only inside a network that's already encrypted, and TLS with certificates you manage everywhere else.
-
-## Sharp edges
-
-Things that are true today and that you should know before relying on it.
-
-**Plain TCP is not encrypted.** The secret proves who answered when the connection opened. Someone who can read or rewrite traffic on the path can still read everything after, and take over a connection. That's why Hermetic refuses plain TCP off loopback unless you claim the network encrypts it (`unencrypted: :network_encrypts`), and why that claim should only ever be true: WireGuard, Fly's private network. Everywhere else, TLS.
-
-**One secret is one identity.** Every client holding the secret is equally trusted, and names itself in its hello. Any of them can claim another's name and, since the newest connection wins, push it off. Per-node certificates will fix this; until then, treat everyone with the secret as the same principal. RFC 9257 says the same of any key shared by a group: each member can pass for any other, the server included.
-
-**A cast to a peer that is down is gone.** It answers `{:error, :disconnected}` and is not kept for later. One that answered `:ok` was written to the connection, which is not the same as handled: a connection that ends just after loses it, and nothing says so yet. Anything that must arrive needs a way to catch up: in our use, each relay asks for the state of everything it holds once a minute, so a missed revoke is caught within a minute. Acknowledged streams are planned.
-
-**Fields are positional.** A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run. Matching shapes stops the two sides disagreeing; it can't stop you swapping arguments on one side.
-
-**Contracts that differ speak only what they share.** Peers whose shapes differ connect and speak the messages both describe alike; a message only one side has fails with `{:error, :not_shared}`. Hermetic can't tell you a message you rely on stopped being shared until you send it, so test it ([docs/evolving.md](docs/evolving.md) has a lock-file test), and keep the contract in a package both applications depend on. We tried two copies first and it's a trap.
-
-**A peer is one process.** Every call and cast to it, and every frame from it, goes through one GenServer. Handlers run elsewhere, but a busy link is bounded by that process. A listener accepts up to `max_peers` connections, including ones still in the handshake, which takes up to 5 s a step (about 10 s over TCP, 15 s over TLS), so a flood of idle connections can fill it.
-
-**A refused message is logged.** A call or cast the contract doesn't allow is logged as a warning, so a peer that keeps sending them fills your logs as well as being refused. A refused hello goes only to `:telemetry`.
-
-**One secret at a time.** Rotating it means every client and the server change together. In our use, a relay keeps working on what it was told while it can't connect, which covers the gap; that is our design, not Hermetic's.
-
 ## Status
 
-Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, contracts matched by shape, with fingerprints that hold across OTP releases, limits on calls and queued casts, telemetry. Next: per-node certificates and tooling for them, acknowledged streams for messages that must not be lost, a WebSocket transport, a lock file that fails the build when a published contract stops sharing a message, and the fault proxy from the tests as something you can use in yours.
+Early, and in production between two of Loopyard's applications. Not yet published to Hex.
 
-Not yet published to Hex.
+Next: casts resent across connections for messages that must not be lost, a WebSocket transport, and a lock file that fails the build when a published contract stops sharing a message.

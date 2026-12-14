@@ -1,6 +1,12 @@
 defmodule Hermetic do
   @moduledoc """
-  Erlang's messaging, for nodes that do not trust each other.
+  Call, cast and monitor between Elixir applications that do not trust
+  each other.
+
+  This is not distributed Erlang, and does not use it: the two are never
+  connected as nodes (no cookie, no EPMD, `Node.list/0` stays empty), so
+  neither can call, spawn or see anything on the other. They share one
+  TCP or TLS socket that carries only what a contract describes.
 
   Two Elixir applications agree on a contract (`Hermetic.Contract`): the
   messages each may send, their fields and types, and the replies to each
@@ -101,6 +107,7 @@ defmodule Hermetic do
             hello: map() | nil,
             pending: non_neg_integer(),
             running: non_neg_integer(),
+            unacknowledged: non_neg_integer(),
             quiet_ms: integer()
           }
           | %{status: :down | :unresponsive}
@@ -114,7 +121,8 @@ defmodule Hermetic do
       differs, the two speak what both describe alike, and a message the
       other side doesn't share is `{:error, :not_shared}`, never sent
       (see `Hermetic.Contract`)
-    * `transport:` `:ssl` between machines; `:local` between programs on
+    * `transport:` `:ssl` (the default) between machines, which needs
+      `secret:` or certificates (see `Hermetic.Transport.TLS`); `:local` between programs on
       one machine, with `path:` the socket file; `:memory` between peers
       in one BEAM, with `address:` any term; `:tcp` on loopback, or
       elsewhere with `unencrypted: :network_encrypts` (a network that
@@ -127,6 +135,15 @@ defmodule Hermetic do
     * `secret:` a shared secret (32 random bytes or more) both sides prove they
       hold; with it, a server that cannot prove it is never sent this
       side's hello or shape
+    * `authenticate:` `fn server_hello -> :ok | {:error, reason} end`,
+      to make sure this is the server meant: it sees the server's hello
+      once the server has proven the secret, and before this side sends
+      its own. Anything but `:ok` (or raising, or taking longer than
+      `authenticate_timeout:`, 5 s) closes the connection with nothing
+      more said, and the dial counts as failed: the client dials again
+      after its backoff. Everyone with the secret can prove it, so
+      without this any server holding it can answer (see
+      docs/security.md)
     * `assigns:` anything, kept on this side and given to handlers routed
       with `peer: true` (`peer.assigns`)
     * `heartbeat:` (15 s), `dead_after:` (45 s, and longer than
@@ -144,15 +161,27 @@ defmodule Hermetic do
 
   Options: `contract:`, `router:`, `port:` (0 for any), `ip:` (where to
   listen; never in `socket:`), `hello:`,
-  `secret:` (see `connect/1`), `authenticate:`, `max_peers:`, `backlog:`
+  `secret:` (see `connect/1`), `authenticate:`, `authenticate_timeout:`,
+  `max_peers:`, `backlog:`
   (connections the kernel queues before they are accepted, 1,024), and
   the timing and limit options of `connect/1`.
 
   `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
   {:error, reason} end`, called once the hello passed the contract and
-  the client proved the secret. If it raises, the client is refused. The id names the peer, and a newer
-  connection under the same id replaces the older. The assigns are given
-  to handlers routed with `peer: true`.
+  the client proved the secret. It runs in a process of its own: if it
+  raises, or takes longer than `authenticate_timeout:` (5 s), the client
+  is refused `:not_allowed`, and one that is too slow is killed and
+  logged. The id names the peer, and a newer connection under the same id
+  replaces the older. The assigns are given to handlers routed with
+  `peer: true`.
+
+  An `authenticate:` that takes two, here or in `connect/1`, is also
+  given who the link says the other end is: `fn hello, identity`, with
+  `identity.certificate` the certificate it presented over TLS (DER, and
+  already checked by TLS against your authority when you ask for one with
+  `socket: [verify: :verify_peer, fail_if_no_peer_cert: true]`), or nil.
+  An id taken from the certificate is one a client cannot claim by saying
+  so, which a shared secret alone can't give you.
   """
   @spec listen(keyword()) :: GenServer.on_start()
   def listen(opts), do: Listener.start_link(opts)
@@ -184,16 +213,44 @@ defmodule Hermetic do
   it answers `{:error, :disconnected}`, and what it said must reach the
   other side some other way (the next time it asks, say).
 
-  `:ok` says it was written to the connection, not that the other side
-  handled it: a connection that ends just after loses it, and nothing
-  says so. `{:error, :timeout}` says the peer was too busy to send it
-  within 5 seconds, and it won't be sent later.
+  `:ok` says it was written to the connection, not yet that the other
+  side handled it. What tells you is what follows (`Hermetic.Casts`):
+
+    * The other side acknowledges each cast once its handler has run.
+      `sync/2` waits for that.
+    * If the connection ends first, every cast sent on it and not
+      acknowledged is given back, oldest first, to whoever watches the
+      peer (`monitor/1`): `{:hermetic, pid, {:unacknowledged, casts}}`,
+      just before `:down`. The other side may have handled any of them
+      (the acknowledgement can be what was lost), so say them again only
+      if twice is harmless, or ask what it has. Nothing is resent for you.
+    * `{:error, :busy}` says a whole window of casts (the other side's
+      `max_casts:`) is waiting to be handled there. It was not sent; try
+      again when it has caught up.
+
+  `{:error, :timeout}` says the peer was too busy to send it within 5
+  seconds, and it won't be sent later. `{:error, :interrupted}` says the
+  write failed as the connection ended: it may have gone, and is not
+  among those given back.
   """
   @spec cast(peer(), message()) :: :ok | {:error, reason()}
   def cast(peer, message) do
     by = now() + @cast_ms
     safely(fn -> GenServer.call(peer, {:cast, message, by}, @cast_ms) end)
   end
+
+  @doc """
+  Wait until the other side has handled every cast this peer has sent so
+  far: `:ok`. If the connection ends first, `{:error, :interrupted}`
+  (and those casts are given back, see `cast/2`); if the peer is down,
+  `{:error, :disconnected}`; past `timeout`, `{:error, :timeout}`.
+
+      :ok = Hermetic.cast(hq, {:sale, till, cents})
+      :ok = Hermetic.sync(hq)     # headquarters has it
+  """
+  @spec sync(peer(), timeout()) :: :ok | {:error, :interrupted | :disconnected | :timeout}
+  def sync(peer, timeout \\ 5_000),
+    do: safely(fn -> GenServer.call(peer, :sync, timeout) end)
 
   @doc """
   Cast `message` to every peer connected to `listener`. Gives how many it
@@ -222,6 +279,10 @@ defmodule Hermetic do
   once, with how it is now, so there is one place to handle it. `:replaced`
   means another connection took its identity; it then stops reconnecting.
   A peer that is not running sends `:down` once.
+
+  When a connection ends with casts sent on it and not acknowledged, they
+  come first: `{:hermetic, pid, {:unacknowledged, casts}}`, then the
+  change (see `cast/2`).
   """
   @spec monitor(peer()) :: :ok
   def monitor(peer) do
