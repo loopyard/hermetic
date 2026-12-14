@@ -213,6 +213,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
   }
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   defp eventually(fun, tries \\ 150) do
     cond do
@@ -242,7 +243,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
         router: BaseServer,
         transport: :memory,
         authenticate: fn _ -> {:ok, make_ref(), %{test: test}} end
-      ] ++ @fast
+      ] ++ @fast_listener
 
     opts = Keyword.merge(defaults, opts)
     id = Keyword.get(opts, :id, make_ref())

@@ -11,6 +11,7 @@ defmodule Hermetic.MemoryTest do
   alias Hermetic.Test.{Greeting, GreetingRouter}
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
   @secret :crypto.strong_rand_bytes(32)
 
   defp address, do: {:test, make_ref()}
@@ -24,7 +25,9 @@ defmodule Hermetic.MemoryTest do
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
     ]
 
-    start_supervised({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
+    start_supervised({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
+      id: make_ref()
+    )
   end
 
   defp dial(opts) do

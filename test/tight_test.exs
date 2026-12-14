@@ -65,6 +65,7 @@ defmodule Hermetic.TightTest do
   @moduletag :capture_log
 
   @fast [heartbeat: 200, dead_after: 5_000, backoff: {10, 30}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   defp server(opts) do
     test = self()
@@ -77,7 +78,7 @@ defmodule Hermetic.TightTest do
       port: 0,
       authenticate: fn h -> {:ok, h.id, %{test: test}} end
     ]
-    |> Keyword.merge(@fast)
+    |> Keyword.merge(@fast_listener)
     |> Keyword.merge(opts)
   end
 

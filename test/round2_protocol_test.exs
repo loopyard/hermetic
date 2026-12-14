@@ -18,13 +18,14 @@ defmodule Hermetic.Round2ProtocolTest do
 
   @secret :crypto.strong_rand_bytes(32)
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
   @tls Path.expand("support/tls", __DIR__)
 
   defp listen(opts) do
     defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
 
     listener =
-      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
+      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
         id: make_ref()
       )
 

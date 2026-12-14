@@ -9,9 +9,9 @@ defmodule Hermetic.Options do
   # a message, never the options, which hold the secret.
   #
   # What each option means is in `Hermetic.connect/1` and
-  # `Hermetic.listen/1`. Either side takes any of them, and ignores those
-  # that are the other's (`max_peers:` on a client, `backoff:` on a
-  # listener).
+  # `Hermetic.listen/1`. An option that only the other side reads
+  # (`max_peers:` on a client, `backoff:` on a listener) is refused too:
+  # taken and ignored, it would look like a setting that is in force.
 
   # Milliseconds or counts that must be at least 1.
   @positive [
@@ -70,6 +70,10 @@ defmodule Hermetic.Options do
 
   @known @positive ++ @other
 
+  # Options only one side reads.
+  @clients [:host, :backoff, :connect_timeout]
+  @listeners [:max_peers, :max_handshakes, :handshake_timeout, :backlog]
+
   @doc """
   Raise `ArgumentError` for an option that isn't one, or a limit that
   isn't what it must be. What only the contract, the transport or the
@@ -85,8 +89,23 @@ defmodule Hermetic.Options do
     own = links_own(Keyword.get(opts, :transport))
 
     for {key, value} <- opts, key not in own, do: check!(key, value)
-    :ok
+
+    # A listener's peers are started with its options and `role: :server`.
+    {side, others} =
+      if Keyword.get(opts, :role, :client) == :server or Keyword.has_key?(opts, :listener),
+        do: {"a listener", @clients},
+        else: {"a client", @listeners}
+
+    case Enum.find(Keyword.keys(opts), &(&1 in others)) do
+      nil -> :ok
+      key -> raise ArgumentError, "#{key}: is not an option of #{side}"
+    end
   end
+
+  @doc "As `check!/1`, for a listener's own options."
+  @spec check_listener!(term()) :: :ok
+  def check_listener!(opts) when is_list(opts), do: check!(Keyword.put_new(opts, :role, :server))
+  def check_listener!(_opts), do: raise(ArgumentError, "options must be a keyword list")
 
   defp links_own(link) when is_atom(link) and link not in [nil, :ssl, :tcp, :local, :memory] do
     if Code.ensure_loaded?(link) and function_exported?(link, :options, 0),

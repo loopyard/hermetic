@@ -13,8 +13,19 @@
 (* next_ref: 0), so it is where a handler outliving its connection could  *)
 (* answer the wrong call.                                                  *)
 (*                                                                         *)
-(* ForgetOnDown = TRUE is the code as it is (down/2 kills and forgets     *)
-(* running, peer.ex 605 and 630-638). FALSE is the historical bug.        *)
+(* ForgetOnDown = TRUE is the code as it is (down/2 kills the handlers,   *)
+(* stop_handlers/1, and forgets running). FALSE is the historical bug.    *)
+(*                                                                         *)
+(* Each peer process's calls waiting for an answer (nextRef, pending) are *)
+(* touched only through the Calls* operators below, one per function of   *)
+(* Hermetic.Calls (lib/hermetic/calls.ex); test/conformance_calls_test.exs *)
+(* replays traces of this module through that module. The rest (the      *)
+(* connection, handlers, timers, callers) is not yet checked against the  *)
+(* code: see formal/tla/README.md.                                         *)
+(*                                                                         *)
+(* MaxWaiting is the call table's limit (max_waiting:). CallersDie lets a *)
+(* caller's process exit while its call waits (the peer's monitor on it   *)
+(* fires, and Calls.gone/2 forgets the call).                             *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -23,9 +34,12 @@ CONSTANTS Calls,          \* the calls callers may make, each at most once
           MaxEpoch,       \* how many connections there can be
           MaxCalls,       \* max_calls
           AskerIsClient,  \* which side's callers call
-          ForgetOnDown    \* TRUE: as the code is. FALSE: the historical bug
+          ForgetOnDown,   \* TRUE: as the code is. FALSE: the historical bug
+          MaxWaiting,     \* max_waiting: calls one peer may wait on at once
+          CallersDie      \* a caller's process may exit while it waits
 
 ASSUME Infinite \subseteq Calls /\ MaxEpoch \in Nat \ {0} /\ MaxCalls \in Nat \ {0}
+ASSUME MaxWaiting \in Nat \ {0}
 
 Client  == 0
 Servers == 1..MaxEpoch
@@ -42,8 +56,8 @@ VARIABLES
   cEp,      \* the client's current connection (0 before the first)
   alive,    \* alive[e]: the transport of connection e still carries bytes
   net,      \* net[e][dir]: frames written on connection e not yet read
-  nextRef,  \* state.next_ref per peer process
-  pending,  \* state.pending per peer process, as a set of [ref, call]
+  nextRef,  \* per peer process, its Hermetic.Calls table: `next`
+  pending,  \*   and `waiting`, as a set of [ref, call] (who and kept are the call)
   running,  \* state.running per peer process, as the set of calls whose handler it holds
   hphase,   \* per call, its handler: "none" | "run" | "ans" (answer + DOWN in mailbox)
             \*   | "down" (only DOWN in mailbox) | "done"
@@ -55,10 +69,11 @@ VARIABLES
   sentEp,   \* ghost: the connection it was sent on (0: never sent)
   started,  \* ghost: a handler was started for it
   peerAns,  \* ghost: every GenServer.reply the peer made to this call's `from`
-  outcome   \* what the caller got first (later replies hit a dead alias)
+  outcome,  \* what the caller got first (later replies hit a dead alias)
+  dead      \* the caller's process has exited (it gets nothing after)
 
 vars == <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-          cs, target, expired, sentEp, started, peerAns, outcome>>
+          cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 Ep(p) == IF p = Client THEN cEp ELSE p
 
@@ -67,10 +82,42 @@ SendOn(n, p, f) ==
   IF alive[Ep(p)] THEN [n EXCEPT ![Ep(p)][OutDir(p)] = Append(@, f)] ELSE n
 
 \* GenServer.reply(from, v), carrying as ghost `g` the call it was produced for.
+\* A caller that has exited gets nothing.
 Answer(c, v, g) ==
   /\ peerAns' = [peerAns EXCEPT ![c] = Append(@, [v |-> v, for |-> g])]
-  /\ outcome' = [outcome EXCEPT ![c] = IF @ = "none" THEN v ELSE @]
+  /\ outcome' = [outcome EXCEPT ![c] = IF @ = "none" /\ ~dead[c] THEN v ELSE @]
   /\ cs' = [cs EXCEPT ![c] = "done"]
+
+-----------------------------------------------------------------------------
+(* Hermetic.Calls: the calls peer process p waits on. Nothing else in this *)
+(* module reads or writes nextRef or pending.                              *)
+
+\* Calls.next/1: <<"ok", the number the next call takes>>, or
+\* <<"error", "busy">> when MaxWaiting wait already.
+CallsNext(p) ==
+  IF Cardinality(pending[p]) < MaxWaiting THEN <<"ok", nextRef[p]>> ELSE <<"error", "busy">>
+
+\* Calls.asked/4: call r (from CallsNext) was sent for c.
+CallsAsked(p, r, c) ==
+  /\ r = nextRef[p] /\ Cardinality(pending[p]) < MaxWaiting
+  /\ pending' = [pending EXCEPT ![p] = @ \cup {[ref |-> r, call |-> c]}]
+  /\ nextRef' = [nextRef EXCEPT ![p] = r + 1]
+
+\* Calls.answered/2 takes CallsTaken(p, r): the call waiting under r, if any.
+CallsTaken(p, r) == {x \in pending[p] : x.ref = r}
+CallsAnswered(p, r) ==
+  /\ pending' = [pending EXCEPT ![p] = @ \ CallsTaken(p, r)]
+  /\ UNCHANGED nextRef
+
+\* Calls.gone/2: the caller of c has exited; takes every call it waits on.
+CallsGone(p, c) ==
+  /\ pending' = [pending EXCEPT ![p] = {x \in @ : x.call # c}]
+  /\ UNCHANGED nextRef
+
+\* Calls.ended/1: the connection ended; takes every call. Numbers go on.
+CallsEnded(p) ==
+  /\ pending' = [pending EXCEPT ![p] = {}]
+  /\ UNCHANGED nextRef
 
 Init ==
   /\ st = [p \in Procs |-> IF p = Client THEN "down" ELSE "idle"]
@@ -91,13 +138,14 @@ Init ==
   /\ started = [c \in Calls |-> FALSE]
   /\ peerAns = [c \in Calls |-> <<>>]
   /\ outcome = [c \in Calls |-> "none"]
+  /\ dead = [c \in Calls |-> FALSE]
 
 -----------------------------------------------------------------------------
 (* Connections *)
 
-\* The connector's dial and handshake succeed (peer.ex 247-275, 421-458):
-\* the listener starts server peer e, which goes up (up/2, went_up/1), and
-\* {:connected, ...} is now on its way to the client.
+\* The connector's dial and handshake succeed (connect/1, the listener's
+\* accept and handshake_server/2): server peer e goes up (up/1,
+\* went_up/1), and {:connected, ...} is now on its way to the client.
 Connect ==
   /\ st[Client] = "down"
   /\ cEp < MaxEpoch
@@ -106,14 +154,14 @@ Connect ==
        /\ cEp' = e
        /\ alive' = [alive EXCEPT ![e] = TRUE]
   /\ UNCHANGED <<net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
-\* handle_info({:connected, ...}) (peer.ex 787-797).
+\* handle_info({:connected, ...}): the client goes up (up/1).
 ClientUp ==
   /\ st[Client] = "dialing"
   /\ st' = [st EXCEPT ![Client] = "up"]
   /\ UNCHANGED <<cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 \* The network drops connection e. Bytes already written may still be read
 \* (TCP's buffer) until the reader notices; bytes written after are lost.
@@ -121,11 +169,11 @@ Drop(e) ==
   /\ alive[e]
   /\ alive' = [alive EXCEPT ![e] = FALSE]
   /\ UNCHANGED <<st, cEp, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
-\* down/2 (peer.ex 602-645), for any reason: :closed, a send failed,
-\* silence, :replaced, an inbox exit. It closes its transport, answers every
-\* pending call :interrupted, and (faithfully) kills and forgets running.
+\* down/2, for any reason: :closed, a send failed, silence, :replaced, an
+\* inbox exit. It closes its transport, answers every call Calls.ended/1
+\* gives back :interrupted, and (faithfully) kills and forgets running.
 Down(p) ==
   /\ st[p] = "up"
   /\ LET e == Ep(p)
@@ -134,11 +182,11 @@ Down(p) ==
        /\ st' = [st EXCEPT ![p] = "down"]
        /\ alive' = [alive EXCEPT ![e] = FALSE]
        /\ net' = [net EXCEPT ![e][InDir(p)] = <<>>]
-       /\ pending' = [pending EXCEPT ![p] = {}]
+       /\ CallsEnded(p)
        /\ peerAns' = [c \in Calls |-> IF c \in lost
                         THEN Append(peerAns[c], [v |-> "interrupted", for |-> c])
                         ELSE peerAns[c]]
-       /\ outcome' = [c \in Calls |-> IF c \in lost /\ outcome[c] = "none"
+       /\ outcome' = [c \in Calls |-> IF c \in lost /\ outcome[c] = "none" /\ ~dead[c]
                         THEN "interrupted" ELSE outcome[c]]
        /\ cs' = [c \in Calls |-> IF c \in lost THEN "done" ELSE cs[c]]
        /\ IF ForgetOnDown
@@ -147,24 +195,24 @@ Down(p) ==
                                  IF c \in running[p] /\ hphase[c] = "run"
                                    THEN "down" ELSE hphase[c]]
             ELSE UNCHANGED <<running, hphase>>
-  /\ UNCHANGED <<cEp, nextRef, hOwner, hRef, hRes, target, expired, sentEp, started>>
+  /\ UNCHANGED <<cEp, hOwner, hRef, hRes, target, expired, sentEp, started, dead>>
 
 \* Noticing a dead connection: the step the peer is owed fairness for.
 Notice(p) == st[p] = "up" /\ ~alive[Ep(p)] /\ Down(p)
 
-\* A server peer's exit_soon/1 then handle_info(:stop) (peer.ex 511, 822).
+\* A server peer's exit_soon/1 then handle_info(:stop).
 Stop(p) ==
   /\ p \in Servers
   /\ st[p] = "down"
   /\ st' = [st EXCEPT ![p] = "gone"]
   /\ UNCHANGED <<cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 -----------------------------------------------------------------------------
-(* Callers (lib/hermetic.ex call/3, safely/1) *)
+(* Callers (Hermetic.call/3 and safely/1 in lib/hermetic.ex) *)
 
-\* Hermetic.call: GenServer.call(peer, {:call, msg, by}). A server peer that
-\* has exited is :noproc, :disconnected at once (hermetic.ex 240).
+\* Hermetic.call/3: GenServer.call(peer, {:call, msg, by}). A server peer
+\* that has exited is :noproc, which safely/1 makes :disconnected at once.
 Issue(c, p) ==
   /\ cs[c] = "idle"
   /\ p \in Askers
@@ -176,7 +224,7 @@ Issue(c, p) ==
        ELSE /\ cs' = [cs EXCEPT ![c] = "queued"]
             /\ UNCHANGED outcome
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 expired, sentEp, started, peerAns>>
+                 expired, sentEp, started, peerAns, dead>>
 
 \* Time passes past `by`.
 Expire(c) ==
@@ -185,100 +233,167 @@ Expire(c) ==
   /\ ~expired[c]
   /\ expired' = [expired EXCEPT ![c] = TRUE]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 cs, target, sentEp, started, peerAns, outcome>>
+                 cs, target, sentEp, started, peerAns, outcome, dead>>
 
 \* The caller's own GenServer.call timeout (timeout + 1 s) exits, and
-\* safely/1 makes it {:error, :timeout} (hermetic.ex 153, 239). Not fair:
-\* C1 must hold without it.
+\* safely/1 makes it {:error, :timeout}. Not fair: C1 must hold without it.
 GiveUp(c) ==
   /\ c \notin Infinite
+  /\ ~dead[c]
   /\ expired[c]
   /\ cs[c] \in {"queued", "sent"}
   /\ outcome[c] = "none"
   /\ outcome' = [outcome EXCEPT ![c] = "timeout_caller"]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns>>
+                 cs, target, expired, sentEp, started, peerAns, dead>>
 
 \* The server peer it called exited with the request still in its mailbox:
-\* the call exits, and safely/1 says :interrupted (hermetic.ex 241).
+\* the call exits, and safely/1 says :interrupted.
 CallerExit(c) ==
   /\ cs[c] = "queued"
   /\ st[target[c]] = "gone"
   /\ cs' = [cs EXCEPT ![c] = "done"]
-  /\ outcome' = [outcome EXCEPT ![c] = IF @ = "none" THEN "interrupted_exit" ELSE @]
+  /\ outcome' = [outcome EXCEPT ![c] = IF @ = "none" /\ ~dead[c] THEN "interrupted_exit" ELSE @]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-                 target, expired, sentEp, started, peerAns>>
+                 target, expired, sentEp, started, peerAns, dead>>
+
+\* The caller's process exits while it waits (killed, say).
+CallerDie(c) ==
+  /\ CallersDie
+  /\ cs[c] \in {"queued", "sent"}
+  /\ ~dead[c]
+  /\ dead' = [dead EXCEPT ![c] = TRUE]
+  /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome>>
 
 -----------------------------------------------------------------------------
-(* The asking peer *)
+(* The asking peer: handle_call({:call, message, by}, ...), one action for *)
+(* each way it can go                                                       *)
 
-\* handle_call({:call, message, by}, ...) (peer.ex 677-711).
-HandleRequest(c) ==
+\* Not up: :disconnected, nothing sent.
+RequestDown(c) ==
   /\ cs[c] = "queued"
-  /\ LET p == target[c] IN
-       /\ st[p] # "gone"
-       /\ CASE st[p] # "up" ->
-                 /\ Answer(c, "disconnected", c)
-                 /\ UNCHANGED <<net, nextRef, pending, sentEp>>
-            [] expired[c] ->
-                 /\ Answer(c, "timeout_unsent", c)
-                 /\ UNCHANGED <<net, nextRef, pending, sentEp>>
-            [] OTHER ->
-                 LET r == nextRef[p] IN
-                   /\ net' = SendOn(net, p, [t |-> "call", ref |-> r, g |-> c, why |-> "none"])
-                   /\ pending' = [pending EXCEPT ![p] = @ \cup {[ref |-> r, call |-> c]}]
-                   /\ nextRef' = [nextRef EXCEPT ![p] = r + 1]
-                   /\ cs' = [cs EXCEPT ![c] = "sent"]
-                   /\ sentEp' = [sentEp EXCEPT ![c] = Ep(p)]
-                   /\ UNCHANGED <<peerAns, outcome>>
-  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started>>
+  /\ st[target[c]] \notin {"up", "gone"}
+  /\ Answer(c, "disconnected", c)
+  /\ UNCHANGED <<net, nextRef, pending, sentEp>>
+  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
 
-\* handle_info({:call_timeout, ref}) (peer.ex 833-843). The timer message and
-\* its handling are one step: a stale one finds nothing in pending, and refs
-\* are never reused within one peer process, so it can only do nothing.
+\* Waited in the mailbox past its deadline: :timeout, nothing sent.
+RequestLate(c) ==
+  /\ cs[c] = "queued"
+  /\ st[target[c]] = "up" /\ expired[c]
+  /\ Answer(c, "timeout_unsent", c)
+  /\ UNCHANGED <<net, nextRef, pending, sentEp>>
+  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
+
+\* Calls.next/1 says busy: max_waiting calls wait already. Nothing sent.
+RequestBusy(c) ==
+  /\ cs[c] = "queued"
+  /\ st[target[c]] = "up" /\ ~expired[c]
+  /\ CallsNext(target[c]) = <<"error", "busy">>
+  /\ Answer(c, "busy", c)
+  /\ UNCHANGED <<net, nextRef, pending, sentEp>>
+  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
+
+\* Calls.next/1 gives a ref; the call is sent under it; Calls.asked/4.
+RequestSend(c) ==
+  /\ cs[c] = "queued"
+  /\ LET p == target[c]
+         r == CallsNext(p)
+     IN
+       /\ st[p] = "up" /\ ~expired[c]
+       /\ r[1] = "ok"
+       /\ net' = SendOn(net, p, [t |-> "call", ref |-> r[2], g |-> c, why |-> "none"])
+       /\ CallsAsked(p, r[2], c)
+       /\ cs' = [cs EXCEPT ![c] = "sent"]
+       /\ sentEp' = [sentEp EXCEPT ![c] = Ep(p)]
+  /\ UNCHANGED <<peerAns, outcome>>
+  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
+
+HandleRequest(c) == RequestDown(c) \/ RequestLate(c) \/ RequestBusy(c) \/ RequestSend(c)
+
+\* handle_info({:call_timeout, ref}): Calls.answered/2. The timer message
+\* and its handling are one step: a stale one finds nothing waiting, and
+\* refs are never reused within one peer process, so it can only do nothing.
 Timeout(c) ==
   /\ expired[c]
   /\ \E p \in Askers : \E x \in pending[p] :
        /\ x.call = c
-       /\ pending' = [pending EXCEPT ![p] = @ \ {x}]
+       /\ CallsAnswered(p, x.ref)
        /\ Answer(c, "timeout", c)
-  /\ UNCHANGED <<st, cEp, alive, net, nextRef, running, hphase, hOwner, hRef, hRes,
-                 target, expired, sentEp, started>>
+  /\ UNCHANGED <<st, cEp, alive, net, running, hphase, hOwner, hRef, hRes,
+                 target, expired, sentEp, started, dead>>
+
+\* handle_info({:DOWN, ...}) for a caller's monitor: Calls.gone/2 takes its
+\* call (forget_caller/2). No reply: there is no one to give it to.
+CallerGone(c) ==
+  /\ dead[c]
+  /\ \E p \in Askers :
+       /\ \E x \in pending[p] : x.call = c
+       /\ CallsGone(p, c)
+  /\ cs' = [cs EXCEPT ![c] = "done"]
+  /\ UNCHANGED <<st, cEp, alive, net, running, hphase, hOwner, hRef, hRes,
+                 target, expired, sentEp, started, peerAns, outcome, dead>>
 
 -----------------------------------------------------------------------------
-(* A frame arrives (handle_info for transport data, peer.ex 913-946) *)
+(* A frame arrives (handle_info for transport data, then arrived/2), one *)
+(* action for each way it can go                                          *)
 
-Deliver(p) ==
-  /\ st[p] = "up"
-  /\ net[Ep(p)][InDir(p)] # <<>>
-  /\ LET e  == Ep(p)
-         f  == Head(net[e][InDir(p)])
-         n1 == [net EXCEPT ![e][InDir(p)] = Tail(@)]
+Incoming(p) == net[Ep(p)][InDir(p)]
+InFrame(p)  == Head(Incoming(p))
+Rest(p)     == [net EXCEPT ![Ep(p)][InDir(p)] = Tail(@)]
+Arrives(p, t) == st[p] = "up" /\ Incoming(p) # <<>> /\ InFrame(p).t = t
+
+\* arrived({:call, ref, message}) under max_calls: a handler starts.
+DeliverRun(p) ==
+  /\ Arrives(p, "call")
+  /\ Cardinality(running[p]) < MaxCalls
+  /\ LET f == InFrame(p) IN
+       /\ net' = Rest(p)
+       /\ running' = [running EXCEPT ![p] = @ \cup {f.g}]
+       /\ hphase' = [hphase EXCEPT ![f.g] = "run"]
+       /\ hOwner' = [hOwner EXCEPT ![f.g] = p]
+       /\ hRef' = [hRef EXCEPT ![f.g] = f.ref]
+       /\ started' = [started EXCEPT ![f.g] = TRUE]
+  /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hRes, cs, target, expired, sentEp,
+                 peerAns, outcome, dead>>
+
+\* arrived({:call, ref, message}) at max_calls: {:fail, ref, :busy}.
+DeliverBusy(p) ==
+  /\ Arrives(p, "call")
+  /\ Cardinality(running[p]) >= MaxCalls
+  /\ LET f == InFrame(p) IN
+       net' = SendOn(Rest(p), p, [t |-> "ans", ref |-> f.ref, g |-> f.g, why |-> "busy"])
+  /\ UNCHANGED <<st, cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+
+\* arrived({:reply | :fail, ref, _}) for a call that waits: Calls.answered/2
+\* takes it, and its caller is answered.
+DeliverAnswer(p) ==
+  /\ Arrives(p, "ans")
+  /\ CallsTaken(p, InFrame(p).ref) # {}
+  /\ LET f == InFrame(p)
+         x == CHOOSE y \in CallsTaken(p, f.ref) : TRUE
      IN
-     IF f.t = "call"
-       THEN \* arrived({:call, ref, message}) (peer.ex 958-979)
-            /\ IF Cardinality(running[p]) < MaxCalls
-                 THEN /\ net' = n1
-                      /\ running' = [running EXCEPT ![p] = @ \cup {f.g}]
-                      /\ hphase' = [hphase EXCEPT ![f.g] = "run"]
-                      /\ hOwner' = [hOwner EXCEPT ![f.g] = p]
-                      /\ hRef' = [hRef EXCEPT ![f.g] = f.ref]
-                      /\ started' = [started EXCEPT ![f.g] = TRUE]
-                 ELSE /\ net' = SendOn(n1, p, [t |-> "ans", ref |-> f.ref, g |-> f.g, why |-> "busy"])
-                      /\ UNCHANGED <<running, hphase, hOwner, hRef, started>>
-            /\ UNCHANGED <<pending, cs, peerAns, outcome>>
-       ELSE \* arrived({:reply | :fail, ref, _}) (peer.ex 1009-1039)
-            /\ net' = n1
-            /\ IF \E x \in pending[p] : x.ref = f.ref
-                 THEN LET x == CHOOSE y \in pending[p] : y.ref = f.ref IN
-                        /\ pending' = [pending EXCEPT ![p] = @ \ {x}]
-                        /\ Answer(x.call, f.why, f.g)
-                 ELSE UNCHANGED <<pending, cs, peerAns, outcome>>
-            /\ UNCHANGED <<running, hphase, hOwner, hRef, started>>
-  /\ UNCHANGED <<st, cEp, alive, nextRef, hRes, target, expired, sentEp>>
+       /\ net' = Rest(p)
+       /\ CallsAnswered(p, f.ref)
+       /\ Answer(x.call, f.why, f.g)
+  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired,
+                 sentEp, started, dead>>
+
+\* The same for a ref that waits no more (it timed out, or its caller
+\* went): Calls.answered/2 finds nothing, and it is dropped.
+DeliverLate(p) ==
+  /\ Arrives(p, "ans")
+  /\ CallsTaken(p, InFrame(p).ref) = {}
+  /\ net' = Rest(p)
+  /\ UNCHANGED <<st, cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+
+Deliver(p) == DeliverRun(p) \/ DeliverBusy(p) \/ DeliverAnswer(p) \/ DeliverLate(p)
 
 -----------------------------------------------------------------------------
-(* Handlers (answer/4, peer.ex 1046-1094) and what they leave in the peer's mailbox *)
+(* Handlers (answer/4) and what they leave in the peer's mailbox *)
 
 \* It returns (a reply, or a rescued raise): {:answer, pid, frame} then its DOWN.
 HandlerFinish(c) ==
@@ -286,18 +401,18 @@ HandlerFinish(c) ==
   /\ \E r \in {"reply", "raised"} : hRes' = [hRes EXCEPT ![c] = r]
   /\ hphase' = [hphase EXCEPT ![c] = "ans"]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hOwner, hRef,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 \* It dies without answering (a linked exit, say): only its DOWN.
 HandlerDie(c) ==
   /\ hphase[c] = "run"
   /\ hphase' = [hphase EXCEPT ![c] = "down"]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 HandlerEnd(c) == HandlerFinish(c) \/ HandlerDie(c)
 
-\* handle_info({:answer, task, frame}) (peer.ex 864-867).
+\* handle_info({:answer, task, frame}).
 HandleAnswer(c) ==
   /\ hphase[c] = "ans"
   /\ LET q == hOwner[c] IN
@@ -308,9 +423,9 @@ HandleAnswer(c) ==
        /\ running' = [running EXCEPT ![q] = @ \ {c}]
   /\ hphase' = [hphase EXCEPT ![c] = "down"]
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
-\* handle_info({:DOWN, ...}) for a handler (peer.ex 884-903).
+\* handle_info({:DOWN, ...}) for a handler: handler_down/2.
 HandleDown(c) ==
   /\ hphase[c] = "down"
   /\ LET q == hOwner[c] IN
@@ -321,29 +436,32 @@ HandleDown(c) ==
        /\ running' = [running EXCEPT ![q] = @ \ {c}]
   /\ hphase' = [hphase EXCEPT ![c] = "done"]
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
-                 cs, target, expired, sentEp, started, peerAns, outcome>>
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 -----------------------------------------------------------------------------
 
 Next ==
   \/ Connect \/ ClientUp
   \/ \E e \in Epochs : Drop(e)
-  \/ \E p \in Procs : Down(p) \/ Stop(p) \/ Deliver(p)
+  \/ \E p \in Procs :
+       \/ Down(p) \/ Stop(p)
+       \/ DeliverRun(p) \/ DeliverBusy(p) \/ DeliverAnswer(p) \/ DeliverLate(p)
   \/ \E c \in Calls :
        \/ \E p \in Procs : Issue(c, p)
        \/ Expire(c) \/ GiveUp(c) \/ CallerExit(c)
-       \/ HandleRequest(c) \/ Timeout(c)
-       \/ HandlerEnd(c) \/ HandleAnswer(c) \/ HandleDown(c)
+       \/ RequestDown(c) \/ RequestLate(c) \/ RequestBusy(c) \/ RequestSend(c)
+       \/ Timeout(c) \/ CallerDie(c) \/ CallerGone(c)
+       \/ HandlerFinish(c) \/ HandlerDie(c) \/ HandleAnswer(c) \/ HandleDown(c)
 
 \* Weak fairness for the peers' own steps, handlers ending, time passing and
 \* the runtime's monitors. None for the network (Connect, Drop), for a
-\* spontaneous Down, for callers calling, or for a caller giving up.
+\* spontaneous Down, for callers calling, giving up or exiting.
 Fairness ==
   /\ WF_vars(ClientUp)
   /\ \A p \in Procs : WF_vars(Deliver(p)) /\ WF_vars(Notice(p)) /\ WF_vars(Stop(p))
   /\ \A c \in Calls :
        /\ WF_vars(HandleRequest(c)) /\ WF_vars(Timeout(c)) /\ WF_vars(Expire(c))
-       /\ WF_vars(CallerExit(c))
+       /\ WF_vars(CallerExit(c)) /\ WF_vars(CallerGone(c))
        /\ WF_vars(HandlerEnd(c)) /\ WF_vars(HandleAnswer(c)) /\ WF_vars(HandleDown(c))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
@@ -366,8 +484,10 @@ TypeOK ==
 ExactlyOnce == \A c \in Calls : Len(peerAns[c]) <= 1
 
 \* C1, liveness half: every call made gets an answer, and the peer itself
-\* settles it (not only the caller's own timeout).
-C1 == \A c \in Calls : (cs[c] # "idle") ~> (outcome[c] # "none" /\ cs[c] = "done")
+\* settles it (not only the caller's own timeout). A caller that exits
+\* gets nothing, but the peer still settles its call.
+C1 == \A c \in Calls :
+        (cs[c] # "idle") ~> ((outcome[c] # "none" \/ dead[c]) /\ cs[c] = "done")
 
 \* C2: every answer the peer gives a caller was produced for that caller's call.
 C2 == \A c \in Calls : \A i \in 1..Len(peerAns[c]) : peerAns[c][i].for = c
@@ -400,5 +520,16 @@ MaxCallsInv ==
   \A q \in Answerers :
     /\ Cardinality(running[q]) <= MaxCalls
     /\ Cardinality({c \in Calls : hOwner[c] = q /\ hphase[c] = "run"}) <= MaxCalls
+
+\* The call table's own laws (Hermetic.Calls), as the peer uses it: no
+\* more than MaxWaiting wait, each under its own number, below next.
+CallsInv ==
+  \A p \in Procs :
+    /\ Cardinality(pending[p]) <= MaxWaiting
+    /\ \A x \in pending[p] : x.ref < nextRef[p]
+    /\ \A x, y \in pending[p] : x.ref = y.ref => x = y
+
+\* A number is never used twice by one peer process: next only grows.
+RefsNeverReused == [][\A p \in Procs : nextRef'[p] >= nextRef[p]]_vars
 
 =============================================================================

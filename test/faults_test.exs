@@ -5,6 +5,7 @@ defmodule Hermetic.FaultsTest do
   alias Hermetic.Test.{V1, ServerRouter, ClientRouter, Proxy}
 
   @timing [heartbeat: 100, dead_after: 600, backoff: {20, 100}]
+  @timing_listener Keyword.delete(@timing, :backoff)
 
   setup do
     test = self()
@@ -20,7 +21,7 @@ defmodule Hermetic.FaultsTest do
            port: 0,
            authenticate: fn h -> {:ok, h[:id], %{test: test}} end
          ] ++
-           @timing}
+           @timing_listener}
       )
 
     proxy = start_supervised!({Proxy, to: Hermetic.port(listener)})

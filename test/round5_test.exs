@@ -43,6 +43,7 @@ defmodule Hermetic.Round5Test do
 
   @secret "round5-secret-0123456789-abcdefghijklmnop"
   @fast [heartbeat: 100, dead_after: 1_000, backoff: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   defp address, do: {:round5, make_ref()}
 
@@ -53,7 +54,7 @@ defmodule Hermetic.Round5Test do
         router: Hermetic.Round5.ServerRouter,
         secret: @secret,
         authenticate: fn hello -> {:ok, hello.id, %{}} end
-      ] ++ @fast
+      ] ++ @fast_listener
   end
 
   defp client(extra),

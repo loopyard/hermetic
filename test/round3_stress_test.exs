@@ -55,6 +55,7 @@ defmodule Hermetic.Round3StressTest do
   alias Hermetic.Round3.{Contract, ServerRouter, ClientRouter}
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   defp address, do: {:round3, make_ref()}
 
@@ -67,7 +68,7 @@ defmodule Hermetic.Round3StressTest do
         contract: Contract,
         router: ServerRouter,
         authenticate: fn hello -> {:ok, hello.id, %{test: test}} end
-      ] ++ @fast
+      ] ++ @fast_listener
   end
 
   defp client(extra),

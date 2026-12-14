@@ -598,4 +598,30 @@ defmodule Hermetic.GapsTest do
       assert :ok = Hermetic.stop(l)
     end
   end
+
+  # An option taken and ignored looks like a setting that is in force.
+  test "an option only the other side reads is refused at start" do
+    Process.flag(:trap_exit, true)
+    secret = String.duplicate("s", 32)
+
+    assert {:error, {%ArgumentError{message: "max_peers: is not an option of a client"}, _}} =
+             Hermetic.connect(
+               contract: Hermetic.Test.Greeting,
+               host: "127.0.0.1",
+               port: 1,
+               hello: %{id: "runner"},
+               secret: secret,
+               max_peers: 10
+             )
+
+    assert {:error, {%ArgumentError{message: "backoff: is not an option of a listener"}, _}} =
+             Hermetic.listen(
+               contract: Hermetic.Test.Greeting,
+               router: Hermetic.Test.GreetingRouter,
+               port: 0,
+               hello: %{site: "here"},
+               secret: secret,
+               backoff: {1, 2}
+             )
+  end
 end

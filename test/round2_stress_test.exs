@@ -68,6 +68,7 @@ defmodule Hermetic.Round2StressTest do
   alias Hermetic.Round2.{Contract, ServerRouter, ClientRouter}
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   defp address, do: {:round2, make_ref()}
 
@@ -80,7 +81,7 @@ defmodule Hermetic.Round2StressTest do
         contract: Contract,
         router: ServerRouter,
         authenticate: fn hello -> {:ok, hello.id, %{test: test}} end
-      ] ++ @fast
+      ] ++ @fast_listener
 
     opts = Keyword.merge(defaults, opts)
     start_supervised!({Hermetic.Listener, opts}, id: make_ref())

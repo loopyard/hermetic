@@ -10,6 +10,7 @@ defmodule Hermetic.TransportBehaviourTest do
   alias Hermetic.Transport
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
   @tls Path.expand("support/tls", __DIR__)
 
   defmodule Marked do
@@ -98,7 +99,7 @@ defmodule Hermetic.TransportBehaviourTest do
              router: GreetingRouter,
              hello: %{site: "here"},
              authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
-           ] ++ @fast}
+           ] ++ @fast_listener}
         )
 
       port = Hermetic.port(listener)

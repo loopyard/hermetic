@@ -143,6 +143,7 @@ defmodule Hermetic.Round2DocsTest do
   alias Hermetic.Test.{V1, V2, ServerRouter, ClientRouter, Greeting, GreetingRouter, Wire}
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
   @secret :crypto.strong_rand_bytes(32)
   @tls Path.expand("support/tls", __DIR__)
 
@@ -160,7 +161,7 @@ defmodule Hermetic.Round2DocsTest do
     defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
 
     listener =
-      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
+      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
         id: make_ref()
       )
 
@@ -188,7 +189,7 @@ defmodule Hermetic.Round2DocsTest do
            authenticate: fn hello ->
              {:ok, hello[:id] || make_ref(), %{tier: :paid, test: test}}
            end
-         ] ++ @fast},
+         ] ++ @fast_listener},
         id: make_ref()
       )
 
