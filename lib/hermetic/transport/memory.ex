@@ -27,6 +27,13 @@ defmodule Hermetic.Transport.Memory do
 
   use GenServer
 
+  @typedoc "Where a `:memory` listener is found: any term."
+  @type address :: term()
+  @typedoc "One end of a connection: a process."
+  @type socket :: pid()
+  @typedoc "A listener: a process."
+  @type listen :: pid()
+
   @registry Hermetic.Memory
 
   defmodule Listen do
@@ -202,6 +209,7 @@ defmodule Hermetic.Transport.Memory do
   @buffer 1_048_576
 
   @doc "Listen at `address`. The listener goes when the calling process does."
+  @spec listen(address(), keyword()) :: {:ok, listen()} | {:error, term()}
   def listen(address, opts) do
     backlog = Keyword.get(opts, :backlog, 1_024)
 
@@ -212,6 +220,8 @@ defmodule Hermetic.Transport.Memory do
   end
 
   @doc "Dial `address`."
+  @spec connect(address(), keyword(), timeout()) ::
+          {:ok, socket()} | {:error, :econnrefused | :timeout}
   def connect(address, opts, timeout) do
     case Registry.lookup(@registry, address) do
       [{listen, _}] ->
@@ -224,6 +234,8 @@ defmodule Hermetic.Transport.Memory do
   end
 
   @doc "Wait for the next dialer. `size` is the frame cap of the end returned."
+  @spec accept(listen(), pos_integer(), timeout()) ::
+          {:ok, socket()} | {:error, :closed | :timeout}
   def accept(listen, size, timeout), do: ask(listen, {:accept, size}, timeout, :closed)
 
   # Wait for the listener to pair this caller. On a timeout the request is
@@ -256,8 +268,10 @@ defmodule Hermetic.Transport.Memory do
     end
   end
 
+  @spec address(listen()) :: {:ok, address()} | {:error, :closed | :timeout}
   def address(listen), do: safe_call(listen, :address, 5_000, :closed)
 
+  @spec close_listen(listen()) :: :ok
   def close_listen(listen) do
     GenServer.stop(listen, :normal)
     :ok
@@ -266,6 +280,7 @@ defmodule Hermetic.Transport.Memory do
   end
 
   @doc false
+  @spec wire(socket(), socket()) :: :ok | {:error, :closed | :timeout}
   def wire(socket, other), do: safe_call(socket, {:other, other}, 5_000, :closed)
 
   @doc """
@@ -273,6 +288,7 @@ defmodule Hermetic.Transport.Memory do
   more than a megabyte unread; past `send_timeout` the socket is closed
   and the send is `{:error, :timeout}`.
   """
+  @spec send(socket(), iodata()) :: :ok | {:error, :closed | :timeout}
   def send(socket, data) do
     frame = IO.iodata_to_binary(data)
 
@@ -288,13 +304,16 @@ defmodule Hermetic.Transport.Memory do
     end
   end
 
+  @spec recv(socket(), timeout()) :: {:ok, binary()} | {:error, :closed | :timeout | :emsgsize}
   def recv(socket, timeout), do: safe_call(socket, {:recv, timeout}, :infinity, :closed)
+  @spec setopts(socket(), keyword()) :: :ok | {:error, :closed | :timeout}
   def setopts(socket, opts), do: safe_call(socket, {:setopts, opts}, 5_000, :closed)
 
   @doc """
   Hand the socket to `pid`. As with `:gen_tcp`, what it already delivered
   to the old owner, still unread there, goes to the new one.
   """
+  @spec controlling_process(socket(), pid()) :: :ok | {:error, :closed | :timeout | :not_owner}
   def controlling_process(socket, pid) do
     with :ok <- safe_call(socket, {:give, self(), pid}, 5_000, :closed) do
       move(socket, pid)
@@ -316,6 +335,7 @@ defmodule Hermetic.Transport.Memory do
     move(socket, pid)
   end
 
+  @spec close(socket()) :: :ok
   def close(socket) do
     if Process.alive?(socket), do: GenServer.stop(socket, :normal)
     :ok

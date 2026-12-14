@@ -8,7 +8,12 @@ defmodule Hermetic.MixProject do
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
-      deps: deps()
+      # The laws Lean checks (laws/) are an environment of their own:
+      # Lynx needs Lean to compile, and `mix test` must not.
+      # `MIX_ENV=laws mix test` runs them.
+      test_paths: if(Mix.env() == :laws, do: ["laws"], else: ["test"]),
+      deps: deps(),
+      dialyzer: [plt_add_apps: [:mix, :ex_unit], flags: [:error_handling, :unknown]]
     ]
   end
 
@@ -24,7 +29,9 @@ defmodule Hermetic.MixProject do
   defp deps do
     [
       {:telemetry, "~> 1.2"},
-      {:stream_data, "~> 1.1", only: :test}
+      {:stream_data, "~> 1.1", only: :test},
+      {:lynx, "~> 0.3.1", only: :laws},
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
     ]
   end
 end

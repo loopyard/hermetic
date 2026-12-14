@@ -21,18 +21,30 @@ defmodule Hermetic.Canonical do
   defp iodata(i) when is_integer(i), do: tagged(?i, Integer.to_string(i))
   defp iodata(f) when is_float(f), do: [?f, <<f::float-64>>]
   defp iodata(b) when is_binary(b), do: tagged(?b, b)
-  defp iodata(l) when is_list(l), do: [?l, <<length(l)::32>> | Enum.map(l, &iodata/1)]
+  defp iodata(l) when is_list(l), do: [?l, size(length(l)) | Enum.map(l, &iodata/1)]
 
   defp iodata(t) when is_tuple(t),
-    do: [?t, <<tuple_size(t)::32>> | t |> Tuple.to_list() |> Enum.map(&iodata/1)]
+    do: [?t, size(tuple_size(t)) | t |> Tuple.to_list() |> Enum.map(&iodata/1)]
 
   defp iodata(m) when is_map(m) and not is_struct(m) do
     pairs = m |> Enum.map(fn {k, v} -> {encode(k), iodata(v)} end) |> Enum.sort()
-    [?m, <<map_size(m)::32>> | Enum.map(pairs, fn {k, v} -> [k, v] end)]
+    [?m, size(map_size(m)) | Enum.map(pairs, fn {k, v} -> [k, v] end)]
   end
 
   defp iodata(other),
     do: raise(ArgumentError, "Hermetic.Canonical cannot encode #{inspect(other)}")
 
-  defp tagged(tag, bytes), do: [tag, <<byte_size(bytes)::32>>, bytes]
+  defp tagged(tag, bytes), do: [tag, size(byte_size(bytes)), bytes]
+
+  # A size is 32 bits. One that doesn't fit is refused, not wrapped: two
+  # terms 4 GB apart in size would otherwise share their bytes. (Lean
+  # found this, proving that no two terms do: laws/.)
+  @sizes 0x100000000
+  defp size(n) when n < @sizes, do: <<n::32>>
+
+  defp size(n) do
+    raise ArgumentError,
+          "Hermetic.Canonical cannot encode a size of " <>
+            Integer.to_string(n) <> ": 32 bits at most"
+  end
 end

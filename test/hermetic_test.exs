@@ -417,7 +417,7 @@ defmodule HermeticTest do
       task = Task.async(fn -> Hermetic.call(peer, {:slow, 2_000}, 5_000) end)
       assert_receive {:slow_started, 2_000}, 1_000
       stop_supervised!(id)
-      assert {:error, :disconnected} = Task.await(task, 1_000)
+      assert {:error, :interrupted} = Task.await(task, 1_000)
     end
 
     test "the newest connection under an id replaces the older" do

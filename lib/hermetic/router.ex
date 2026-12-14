@@ -19,6 +19,13 @@ defmodule Hermetic.Router do
   function exists with a usable arity.
   """
 
+  @typedoc """
+  The peer a handler routed with `peer: true` gets: its id (from
+  `authenticate:` on a server), the other side's hello, this side's
+  `assigns:`, and the peer's pid.
+  """
+  @type peer :: %{id: term(), hello: map() | nil, assigns: term(), pid: pid()}
+
   defmacro __using__(opts) do
     quote do
       import Hermetic.Router, only: [call: 3, call: 4, cast: 3, cast: 4]
@@ -118,6 +125,7 @@ defmodule Hermetic.Router do
   end
 
   @doc false
+  @spec __after_compile__(Macro.Env.t(), binary()) :: list()
   def __after_compile__(env, _bytecode) do
     contract = Module.get_attribute(env.module, :hermetic_contract)
     messages = contract.__hermetic__(:messages)
@@ -143,6 +151,7 @@ defmodule Hermetic.Router do
   end
 
   @doc false
+  @spec dispatch(module(), atom(), [term()], peer()) :: term()
   def dispatch(router, name, args, peer) do
     {:ok, {mod, fun, with_peer}} = router.__hermetic_route__(name)
     if with_peer, do: apply(mod, fun, args ++ [peer]), else: apply(mod, fun, args)

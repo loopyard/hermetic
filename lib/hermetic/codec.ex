@@ -24,6 +24,7 @@ defmodule Hermetic.Codec do
   @doc false
   # What a type's options are when not given, so a contract that writes a
   # default out is the same type as one that leaves it.
+  @spec defaults() :: %{atom() => Hermetic.Contract.options()}
   def defaults,
     do: %{
       string: [max: @default_bytes],
@@ -34,13 +35,24 @@ defmodule Hermetic.Codec do
       plain: [max: @default_plain]
     }
 
+  @typedoc "A contract's description of one message (`replies` nil for a cast)."
   @type entry :: %{
           kind: :call | :cast,
           name: atom(),
-          from: :client | :server,
-          fields: list(),
-          replies: map() | nil
+          from: Hermetic.Contract.role() | :either,
+          fields: Hermetic.Contract.fields(),
+          replies: %{atom() => Hermetic.Contract.fields()} | nil
         }
+
+  @typedoc "Why a message or reply is not one the contract allows."
+  @type error ::
+          :not_a_message
+          | :wrong_number_of_fields
+          | {:bad_field, atom()}
+          | {:no_such_message, atom()}
+          | {:no_such_reply, atom()}
+          | {:not_a, :call | :cast, atom()}
+          | {:not_from, Hermetic.Contract.role(), atom()}
 
   @doc "Encode an envelope."
   @spec encode(term()) :: binary()
@@ -64,8 +76,8 @@ defmodule Hermetic.Codec do
   Check `message` is one `contract` lets `from` (`:client` or `:server`)
   send as `kind`. Gives the contract's entry for it.
   """
-  @spec message(module(), :call | :cast, :client | :server, term()) ::
-          {:ok, entry()} | {:error, term()}
+  @spec message(module(), :call | :cast, Hermetic.Contract.role(), term()) ::
+          {:ok, entry()} | {:error, error()}
   def message(contract, kind, from, message) do
     with {:ok, name, values} <- split(message),
          {:ok, entry} <- entry(contract, name),
@@ -77,7 +89,7 @@ defmodule Hermetic.Codec do
   end
 
   @doc "Check `reply` is one the contract allows for the call `entry`."
-  @spec reply(entry(), term()) :: :ok | {:error, term()}
+  @spec reply(entry(), term()) :: :ok | {:error, error()}
   def reply(entry, reply) do
     with {:ok, name, values} <- split(reply),
          {:ok, fields} <- Map.fetch(entry.replies, name) |> or_error({:no_such_reply, entry.name}) do
@@ -116,6 +128,7 @@ defmodule Hermetic.Codec do
   defp fields(_fields, _values), do: {:error, :wrong_number_of_fields}
 
   @doc false
+  @spec valid?(Hermetic.Contract.field_type(), term()) :: boolean()
   def valid?({:string, opts}, v),
     do:
       is_binary(v) and byte_size(v) <= Keyword.get(opts, :max, @default_bytes) and
@@ -231,7 +244,8 @@ defmodule Hermetic.Codec do
   a field that is `{:optional, _}` may be left out. A contract that
   describes no hello takes only `%{}`.
   """
-  @spec hello(list() | nil, term()) :: :ok | {:error, term()}
+  @spec hello(Hermetic.Contract.fields() | nil, term()) ::
+          :ok | {:error, :bad_hello | {:bad_hello, atom()}}
   def hello(nil, hello), do: if(hello == %{}, do: :ok, else: {:error, :bad_hello})
 
   def hello(fields, hello) when is_map(hello) and not is_struct(hello) do

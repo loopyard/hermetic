@@ -103,7 +103,9 @@ receive as `peer.assigns`.
 ```
 
 It connects in the background and reconnects for as long as it runs.
-Calls while it's down answer `{:error, :disconnected}` at once:
+Calls while it's down answer `{:error, :disconnected}` at once, and one cut off
+on its way is `{:error, :interrupted}`: the first never left, the second may
+have been granted, which here doesn't matter, since granting twice is harmless:
 
 ```elixir
 case Hermetic.call(Relay.Mothership, {:grant, key}, 3_000) do

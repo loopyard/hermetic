@@ -11,9 +11,11 @@ defmodule Hermetic.Listener do
 
   alias Hermetic.{Peer, Transport}
 
+  @spec start_link(Hermetic.Sealed.t() | keyword()) :: GenServer.on_start()
   def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts),
     do: %{
       id: Keyword.get(opts, :id, __MODULE__),
@@ -31,12 +33,15 @@ defmodule Hermetic.Listener do
     do: Keyword.get(opts, :dead_after, 45_000) + Keyword.get(opts, :heartbeat, 15_000)
 
   @doc "Where it listens: its port; for `:local` its path, for `:memory` its address."
+  @spec port(Hermetic.listener()) :: Hermetic.Transport.where()
   def port(listener), do: GenServer.call(listener, :port)
 
   @doc "Connected peers: `[{id, pid}]`."
+  @spec peers(Hermetic.listener()) :: [{term(), Hermetic.peer()}]
   def peers(listener), do: GenServer.call(listener, :peers)
 
   @doc "The peer connected under `id`, or nil."
+  @spec whereis(Hermetic.listener(), term()) :: Hermetic.peer() | nil
   def whereis(listener, id), do: GenServer.call(listener, {:whereis, id})
 
   @impl true
@@ -48,6 +53,11 @@ defmodule Hermetic.Listener do
 
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
+        # Asked once, while the socket is surely open: where it listens
+        # doesn't change, and a socket closing later would answer with an
+        # error where a port is expected.
+        {:ok, where} = Transport.port(listen)
+
         {:ok, sup} =
           DynamicSupervisor.start_link(
             strategy: :one_for_one,
@@ -60,11 +70,13 @@ defmodule Hermetic.Listener do
         {:ok,
          %{
            listen: listen,
+           where: where,
            sup: sup,
            acceptor: acceptor,
            ids: %{},
            pids: %{},
            retired: %{},
+           away: %{},
            grace: grace(opts)
          }}
 
@@ -114,7 +126,7 @@ defmodule Hermetic.Listener do
 
   @impl true
   def handle_call(:port, _from, state),
-    do: {:reply, Transport.port(state.listen) |> elem(1), state}
+    do: {:reply, state.where, state}
 
   def handle_call(:peers, _from, state), do: {:reply, Map.to_list(state.ids), state}
   def handle_call({:whereis, id}, _from, state), do: {:reply, Map.get(state.ids, id), state}
@@ -184,23 +196,31 @@ defmodule Hermetic.Listener do
     # is forgotten only once the id has stayed away that long.
     ids =
       case Map.get(state.ids, id) do
-        ^pid ->
-          if Map.has_key?(state.retired, id),
-            do: Process.send_after(self(), {:forget, id}, state.grace)
-
-          Map.delete(state.ids, id)
-
-        _ ->
-          state.ids
+        ^pid -> Map.delete(state.ids, id)
+        _ -> state.ids
       end
 
-    {:noreply, %{state | ids: ids, pids: pids}}
+    # Each going is marked, so only the timer of the last one forgets: an
+    # id that came back and went again is away from then, not from before.
+    away =
+      if not is_map_key(ids, id) and is_map_key(state.ids, id) and
+           is_map_key(state.retired, id) do
+        mark = make_ref()
+        Process.send_after(self(), {:forget, id, mark}, state.grace)
+        Map.put(state.away, id, mark)
+      else
+        state.away
+      end
+
+    {:noreply, %{state | ids: ids, pids: pids, away: away}}
   end
 
-  def handle_info({:forget, id}, state) do
-    if Map.has_key?(state.ids, id),
-      do: {:noreply, state},
-      else: {:noreply, %{state | retired: Map.delete(state.retired, id)}}
+  def handle_info({:forget, id, mark}, state) do
+    if not is_map_key(state.ids, id) and Map.get(state.away, id) == mark,
+      do:
+        {:noreply,
+         %{state | retired: Map.delete(state.retired, id), away: Map.delete(state.away, id)}},
+      else: {:noreply, state}
   end
 
   # The acceptor ends only when the listening socket has gone, whatever

@@ -95,7 +95,6 @@ defmodule Hermetic.ShapesAttackTest do
   """
   use ExUnit.Case, async: false
   use ExUnitProperties
-  import ExUnit.CaptureLog
   import StreamData
 
   alias Hermetic.Contract

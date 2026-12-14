@@ -7,13 +7,17 @@ defmodule Hermetic.Sealed do
   # spec still starts after the code that made it is upgraded.
   defstruct [:iv, :bytes]
 
+  @type t :: %__MODULE__{iv: binary(), bytes: binary()}
+
   @key {__MODULE__, :key}
 
+  @spec seal(keyword()) :: t()
   def seal(opts) do
     iv = :crypto.strong_rand_bytes(16)
     %__MODULE__{iv: iv, bytes: crypt(iv, :erlang.term_to_binary(opts))}
   end
 
+  @spec open(t()) :: keyword()
   def open(%__MODULE__{iv: iv, bytes: bytes}) do
     :erlang.binary_to_term(crypt(iv, bytes))
   rescue
@@ -30,6 +34,7 @@ defmodule Hermetic.Sealed do
   # Made once per BEAM, the first time it is needed (or as Hermetic
   # starts), and kept across restarts of Hermetic, so a child spec sealed
   # before one still opens after it.
+  @spec start() :: binary()
   def start, do: key()
 
   defp key do
