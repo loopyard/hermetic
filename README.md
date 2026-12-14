@@ -247,9 +247,13 @@ The secret proves who answered when the connection opened. Someone on the path c
 
 Every client holding the secret is equally trusted and names itself in its hello. Any of them can claim another's name and, since the newest connection wins, push it off. Unless you identify peers by certificate, treat everyone with the secret as one principal. RFC 9257 says the same of any key shared by a group.
 
-### A cast is acknowledged, not resent
+### A cast is never sent again for you
 
-`cast/2` returns `:ok` when the cast is written; `sync/2` waits until everything sent has been acknowledged. A cast handed back as unacknowledged may still have been handled, because the acknowledgement can be the thing that was lost. Hermetic does not send it again for you. A cast to a peer that is down returns `{:error, :disconnected}` and is not kept for later. Anything that must arrive needs a way to catch up.
+Cast while the connection is down and you get `{:error, :disconnected}`. The message is dropped. Hermetic does not hold it and send it when the connection comes back.
+
+If the connection drops after you cast, you are handed the casts the other side never acknowledged. Sending them again is your decision, because one of them may already have been handled: the acknowledgement can be the thing that got lost.
+
+So if a message must arrive, plan for it. Send it again when the connection is back and make the handler safe to run twice, or have each side ask the other for its current state when they reconnect.
 
 ### Fields are positional
 
