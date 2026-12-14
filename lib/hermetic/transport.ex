@@ -55,7 +55,7 @@ defmodule Hermetic.Transport do
   def connect(:memory, _host, _port, opts, timeout) do
     with {:ok, socket} <-
            Memory.connect(
-             Keyword.fetch!(opts, :address),
+             option!(opts, :address),
              [packet_size: max_frame(opts)] ++ Keyword.take(writes(opts), [:send_timeout]),
              timeout
            ),
@@ -63,7 +63,7 @@ defmodule Hermetic.Transport do
   end
 
   def connect(:local, _host, _port, opts, timeout) do
-    path = Keyword.fetch!(opts, :path)
+    path = option!(opts, :path)
     base = [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++ writes(opts)
 
     case :gen_tcp.connect({:local, path}, 0, base ++ socket_opts(opts), timeout) do
@@ -150,7 +150,7 @@ defmodule Hermetic.Transport do
   that something still answers on is not); else on `port` (0 for any).
   """
   def listen(:memory, _port, opts) do
-    with {:ok, listen} <- Memory.listen(Keyword.fetch!(opts, :address), opts),
+    with {:ok, listen} <- Memory.listen(option!(opts, :address), opts),
          do: {:ok, %__MODULE__{kind: :memory, socket: {listen, max_frame(opts)}}}
   end
 
@@ -161,8 +161,8 @@ defmodule Hermetic.Transport do
   # busy that listener is; a connect alone can't tell a listener whose
   # queue is full from a socket file nothing listens on.
   def listen(:local, _port, opts) do
-    path = Keyword.fetch!(opts, :path)
-    key = Path.expand(path)
+    path = option!(opts, :path)
+    key = where(path)
     :global.trans({{__MODULE__, key}, self()}, fn -> claim(path, key, opts) end, [node()])
   end
 
@@ -186,6 +186,15 @@ defmodule Hermetic.Transport do
     end
   end
 
+  # A path however it is spelled (relative, through a symlinked folder):
+  # its folder's device and inode, and its name.
+  defp where(path) do
+    case File.stat(Path.dirname(path)) do
+      {:ok, %{major_device: dev, inode: inode}} -> {dev, inode, Path.basename(path)}
+      {:error, _} -> {:unknown, Path.expand(path)}
+    end
+  end
+
   defp claim(path, key, opts) do
     base =
       [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++
@@ -202,7 +211,7 @@ defmodule Hermetic.Transport do
       with :ok <- File.chmod(path, 0o600),
            {:ok, %{uid: mine, inode: inode}} <- File.lstat(path),
            {:ok, %{uid: ^mine}} <- File.stat(dir) do
-        {:ok, _} = Registry.register(Hermetic.Local, key, inode)
+        {:ok, _} = Registry.register(Hermetic.Local, key, {inode, Path.expand(path)})
         {:ok, %__MODULE__{kind: :local, socket: socket}}
       else
         _ ->
@@ -215,7 +224,7 @@ defmodule Hermetic.Transport do
 
   defp held_here(path, key) do
     with {:ok, %{inode: inode}} <- File.lstat(path),
-         true <- Enum.any?(Registry.lookup(Hermetic.Local, key), &(elem(&1, 1) == inode)) do
+         true <- Enum.any?(Registry.lookup(Hermetic.Local, key), &match?({_, {^inode, _}}, &1)) do
       {:error, {:in_use, path}}
     else
       _ -> :ok
@@ -227,17 +236,16 @@ defmodule Hermetic.Transport do
   this listener's: one that another listener has since put at the path
   stays.
   """
-  def unlisten(%__MODULE__{kind: :local, socket: s} = t) do
-    path = with {:ok, {:local, path}} <- :inet.sockname(s), do: to_string(path)
+  def unlisten(%__MODULE__{kind: :local} = t) do
     close(t)
+    me = self()
 
-    with path when is_binary(path) <- path,
-         {:ok, %{inode: inode}} <- File.lstat(path),
-         true <- {self(), inode} in Registry.lookup(Hermetic.Local, Path.expand(path)) do
-      File.rm(path)
+    for key <- Registry.keys(Hermetic.Local, me),
+        {^me, {inode, path}} <- Registry.lookup(Hermetic.Local, key) do
+      with {:ok, %{inode: ^inode}} <- File.lstat(path), do: File.rm(path)
+      Registry.unregister(Hermetic.Local, key)
     end
 
-    Registry.unregister(Hermetic.Local, Path.expand(to_string(path)))
     :ok
   end
 
@@ -409,11 +417,14 @@ defmodule Hermetic.Transport do
            "say where to listen with ip:, not in socket: (#{inspect(Keyword.take(socket, [:ip, :ifaddr]))})"
          )
 
-    if kind == :ssl and Keyword.get(socket, :versions, [:"tlsv1.3"]) != [:"tlsv1.3"],
+    # Every versions: given, since :ssl takes the last and Keyword.get the first.
+    asked = Keyword.get_values(socket, :versions)
+
+    if kind == :ssl and Enum.any?(asked, &(&1 != [:"tlsv1.3"])),
       do:
         raise(
           ArgumentError,
-          "Hermetic speaks TLS 1.3 only; socket: asks for #{inspect(socket[:versions])}"
+          "Hermetic speaks TLS 1.3 only; socket: asks for #{inspect(asked)}"
         )
 
     :ok
@@ -471,6 +482,16 @@ defmodule Hermetic.Transport do
 
       {:error, reason} ->
         {:error, {reason, path}}
+    end
+  end
+
+  @doc false
+  # An option that must be given. Missing, it is named alone: Keyword.fetch!
+  # would print every option, the secret too.
+  def option!(opts, key) do
+    case Keyword.fetch(opts, key) do
+      {:ok, value} -> value
+      :error -> raise ArgumentError, "missing option #{key}:"
     end
   end
 

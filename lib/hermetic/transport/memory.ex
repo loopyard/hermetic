@@ -39,8 +39,12 @@ defmodule Hermetic.Transport.Memory do
     alias Hermetic.Transport.Memory
 
     def init({address, owner, backlog, send_timeout}) do
-      case Registry.register(Hermetic.Memory, address, nil) do
+      case register(address, 20) do
         {:ok, _} ->
+          # Linked as well as monitored: killed with its owner at once, not
+          # after every dial queued ahead of the owner's DOWN.
+          Process.link(owner)
+
           {:ok,
            %{
              address: address,
@@ -53,6 +57,23 @@ defmodule Hermetic.Transport.Memory do
 
         {:error, {:already_registered, _}} ->
           {:stop, :eaddrinuse}
+      end
+    end
+
+    # A listener that just died may still hold its address for a moment,
+    # until the Registry hears; one restarted at once waits for that.
+    defp register(address, tries) do
+      case Registry.register(Hermetic.Memory, address, nil) do
+        {:error, {:already_registered, pid}} = taken ->
+          if tries > 0 and not Process.alive?(pid) do
+            Process.sleep(5)
+            register(address, tries - 1)
+          else
+            taken
+          end
+
+        ok ->
+          ok
       end
     end
 
@@ -226,7 +247,13 @@ defmodule Hermetic.Transport.Memory do
   end
 
   def address(listen), do: safe_call(listen, :address, 5_000, :closed)
-  def close_listen(listen), do: GenServer.stop(listen, :normal) |> then(fn _ -> :ok end)
+
+  def close_listen(listen) do
+    GenServer.stop(listen, :normal)
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
 
   @doc false
   def wire(socket, other), do: safe_call(socket, {:other, other}, 5_000, :closed)
