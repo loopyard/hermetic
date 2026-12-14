@@ -11,14 +11,14 @@ defmodule Hermetic.Listener do
 
   alias Hermetic.{Peer, Transport}
 
-  def start_link(sealed) when is_function(sealed, 0), do: start_link(sealed.())
+  def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   def child_spec(opts),
     do: %{
       id: Keyword.get(opts, :id, __MODULE__),
       # Sealed, so the secret isn't in the supervisor's child spec.
-      start: {__MODULE__, :start_link, [fn -> opts end]},
+      start: {__MODULE__, :start_link, [Hermetic.Sealed.seal(opts)]},
       type: :supervisor
     }
 
@@ -48,7 +48,7 @@ defmodule Hermetic.Listener do
 
         me = self()
         acceptor = spawn_link(fn -> accept(listen, sup, me, opts) end)
-        {:ok, %{listen: listen, sup: sup, acceptor: acceptor, ids: %{}, pids: %{}}}
+        {:ok, %{listen: listen, sup: sup, acceptor: acceptor, ids: %{}, pids: %{}, retired: %{}}}
 
       {:error, reason} ->
         {:stop, reason}
@@ -58,11 +58,12 @@ defmodule Hermetic.Listener do
   defp accept(listen, sup, listener, opts) do
     case Transport.accept(listen, :infinity) do
       {:ok, t} ->
-        peer_opts = Keyword.merge(opts, listener: listener, role: :server)
+        # Not Keyword.merge: it raises, options and all, on a key that isn't an atom.
+        peer_opts = [listener: listener, role: :server] ++ opts
 
         case DynamicSupervisor.start_child(sup, %{
                id: Peer,
-               start: {Peer, :start_server, [fn -> peer_opts end]},
+               start: {Peer, :start_server, [Hermetic.Sealed.seal(peer_opts)]},
                restart: :temporary
              }) do
           {:ok, pid} ->
@@ -100,7 +101,26 @@ defmodule Hermetic.Listener do
   def handle_call(:peers, _from, state), do: {:reply, Map.to_list(state.ids), state}
   def handle_call({:whereis, id}, _from, state), do: {:reply, Map.get(state.ids, id), state}
 
-  def handle_call({:register, id, pid, reaper}, _from, state) do
+  # A connection from a run of a client this listener has already
+  # replaced is turned away: that client missed being told (it was stuck,
+  # or the frame was lost) and would otherwise evict its replacement.
+  def handle_call({:register, id, pid, reaper, instance}, from, state) do
+    if instance != nil and Map.get(state.retired, id) == instance,
+      do: {:reply, {:error, :replaced}, state},
+      else: register(id, pid, reaper, instance, from, state)
+  end
+
+  defp register(id, pid, reaper, instance, _from, state) do
+    state =
+      case Map.get(state.ids, id) do
+        old when is_pid(old) and old != pid ->
+          {_id, _reaper, old_instance} = Map.get(state.pids, old, {nil, nil, nil})
+          %{state | retired: Map.put(state.retired, id, old_instance)}
+
+        _ ->
+          state
+      end
+
     case Map.get(state.ids, id) do
       nil ->
         :ok
@@ -112,18 +132,22 @@ defmodule Hermetic.Listener do
         # Its handlers go at once, through its reaper: the old peer may be
         # stuck in a send and not hear :replaced for a while.
         send(old, :replaced)
-        with {_id, old_reaper} <- Map.get(state.pids, old), do: send(old_reaper, :reap)
+        with {_id, old_reaper, _} <- Map.get(state.pids, old), do: send(old_reaper, :reap)
     end
 
     Process.monitor(pid)
 
     {:reply, :ok,
-     %{state | ids: Map.put(state.ids, id, pid), pids: Map.put(state.pids, pid, {id, reaper})}}
+     %{
+       state
+       | ids: Map.put(state.ids, id, pid),
+         pids: Map.put(state.pids, pid, {id, reaper, instance})
+     }}
   end
 
   @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
-    {{id, _reaper}, pids} = Map.pop(state.pids, pid, {nil, nil})
+    {{id, _reaper, _instance}, pids} = Map.pop(state.pids, pid, {nil, nil, nil})
 
     ids =
       case Map.get(state.ids, id) do

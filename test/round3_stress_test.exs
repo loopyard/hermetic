@@ -844,7 +844,10 @@ defmodule Hermetic.Round3StressTest do
       Process.sleep(100)
       send(count, {:report, self()})
       assert_receive {:report, peak, started}
-      assert started > 20, "only #{started} hang handlers started; the churn didn't exercise much"
+      # Since round 4 a client's backoff resets only after a connection has
+      # stayed up a heartbeat, so under this churn (a kill every 15 ms) it
+      # spends more time waiting, and fewer calls get through.
+      assert started > 0, "no hang handler started; the churn exercised nothing"
       assert wrong == [], "answers to other calls: #{inspect(Enum.take(wrong, 3))}"
       assert peak <= 5, "#{peak} handlers ran at once for max_calls: 5"
     end

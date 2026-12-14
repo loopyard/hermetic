@@ -39,7 +39,7 @@ defmodule Hermetic.Transport.Memory do
     alias Hermetic.Transport.Memory
 
     def init({address, owner, backlog, send_timeout}) do
-      case register(address, 20) do
+      case register(address, owner, 200) do
         {:ok, _} ->
           # Linked as well as monitored: killed with its owner at once, not
           # after every dial queued ahead of the owner's DOWN.
@@ -62,18 +62,28 @@ defmodule Hermetic.Transport.Memory do
 
     # A listener that just died may still hold its address for a moment,
     # until the Registry hears; one restarted at once waits for that.
-    defp register(address, tries) do
-      case Registry.register(Hermetic.Memory, address, nil) do
+    # Its owner is kept with it: a listener killed outright takes its
+    # Listen process with it a moment later, and until then the address
+    # looks held by a live one.
+    defp register(address, owner, tries) do
+      case Registry.register(Hermetic.Memory, address, owner) do
         {:error, {:already_registered, pid}} = taken ->
-          if tries > 0 and not Process.alive?(pid) do
+          if tries > 0 and not (Process.alive?(pid) and holder_alive?(address, pid)) do
             Process.sleep(5)
-            register(address, tries - 1)
+            register(address, owner, tries - 1)
           else
             taken
           end
 
         ok ->
           ok
+      end
+    end
+
+    defp holder_alive?(address, pid) do
+      case Registry.lookup(Hermetic.Memory, address) do
+        [{^pid, owner}] when is_pid(owner) -> Process.alive?(owner)
+        _ -> true
       end
     end
 

@@ -471,7 +471,7 @@ defmodule Hermetic.ShapesAttackTest do
           )
 
         {:ok, {:proof, nil, bytes}} = Wire.recv_term(s, 2_000)
-        assert {%{}, ^shape} = :erlang.binary_to_term(bytes)
+        assert {%{}, ^shape, _instance} = :erlang.binary_to_term(bytes)
         ready = with {:ready, shape} <- ready, do: Wire.ready(shape)
         :ok = Wire.send_term(s, ready)
         assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000), inspect(ready)
@@ -493,7 +493,7 @@ defmodule Hermetic.ShapesAttackTest do
         )
 
       {:ok, {:proof, nil, bytes}} = Wire.recv_term(s, 2_000)
-      assert {%{}, nil} = :erlang.binary_to_term(bytes)
+      assert {%{}, nil, _instance} = :erlang.binary_to_term(bytes)
       :ok = Wire.send_term(s, Wire.ready(V1.__hermetic__(:shape)))
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
       refute up?(client)
