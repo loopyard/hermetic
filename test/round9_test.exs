@@ -34,7 +34,6 @@ defmodule Hermetic.Round9Test do
   # Fix: sort map keys too, and refuse (CompileError) a map whose keys
   # become equal once sorted (`%{[a: 1, b: 2] => 1, [b: 2, a: 1] => 2}`),
   # rather than let Map.new/2 silently keep one; or narrow the comment.
-  @tag :red
   test "a keyword list as a map key in pins means the same in any order" do
     a = contract(@cast, "name: :r9, pins: [m: %{[a: 1, b: 2] => true}]")
     b = contract(@cast, "name: :r9, pins: [m: %{[b: 2, a: 1] => true}]")
@@ -55,7 +54,6 @@ defmodule Hermetic.Round9Test do
   # Fix: in sorted_keywords/2 leave an improper list as it is (plain?/1
   # then refuses it); in type!/3 check one_of values (atoms, integers,
   # strings, as the docs say, or Codec.plain?/1) and raise CompileError.
-  @tag :red
   test "bad pins and one_of values are a CompileError, not an internal crash" do
     assert_raise CompileError, fn -> contract(@cast, "name: :r9, pins: [a: [1 | 2]]") end
 
