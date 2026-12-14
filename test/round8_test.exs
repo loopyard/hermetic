@@ -35,7 +35,6 @@ defmodule Hermetic.Round8Test do
   # Fix: make sorted_keywords/1 walk maps (values), tuples and plain lists
   # too, sorting every keyword list it meets; or narrow the comment and
   # docs to "keyword lists nested in keyword lists".
-  @tag :red
   test "a keyword list inside a map in pins means the same in any order" do
     a = contract(@cast, "name: :r8, pins: [units: %{money: [currency: :usd, scale: 2]}]")
     b = contract(@cast, "name: :r8, pins: [units: %{money: [scale: 2, currency: :usd]}]")
@@ -55,7 +54,6 @@ defmodule Hermetic.Round8Test do
   # Fix: refuse a pin key given twice at compile time (as unique!/4 does
   # for fields, replies and options), at every depth sorted_keywords/1
   # sorts.
-  @tag :red
   test "pins with a key given twice are refused, not sorted into one meaning" do
     assert_raise CompileError, fn ->
       a = contract(@cast, "name: :r8, pins: [unit: :cents, unit: :dollars]")
@@ -80,7 +78,6 @@ defmodule Hermetic.Round8Test do
   # Fix: refuse one_of values other than atoms, integers and strings at
   # compile time (as the docs say), or sort by a strict total order
   # (e.g. by Hermetic.Canonical.encode/1 of each value).
-  @tag :red
   test "a one_of mixing 1 and 1.0 is the same set in any order" do
     a = contract("cast :n, [n: {:one_of, [1, 1.0]}], from: :client", "name: :r8")
     b = contract("cast :n, [n: {:one_of, [1.0, 1]}], from: :client", "name: :r8")
