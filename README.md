@@ -289,10 +289,6 @@ Add a message to the contract and deploy one side first. The two still connect a
 
 Each connection is run by one Erlang process, which reads, checks and writes every message on it. Your handlers run in their own processes, so a slow handler holds up nothing else. But one connection can only move as many messages as that one process can check. If you hit that, open a second connection.
 
-### Idle connections can fill a listener
-
-It accepts up to `max_peers` connections, counting ones still in the handshake, and each handshake step may take 5 s.
-
 ## How we know it works
 
 | Check | What it covers |

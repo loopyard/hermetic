@@ -174,8 +174,8 @@ defmodule Hermetic.Round5Test do
       end
 
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
-      assert eventually(fn -> :sys.get_state(listener).retired == %{} end)
-      retired = :sys.get_state(listener).retired
+      assert eventually(fn -> Hermetic.Test.Listening.state(listener).retired == %{} end)
+      retired = Hermetic.Test.Listening.state(listener).retired
 
       assert map_size(retired) == 0,
              "with nobody connected the listener still holds #{map_size(retired)} retired ids"
@@ -267,7 +267,12 @@ defmodule Hermetic.Round5Test do
       # newer connection holds. Planted after the kill, since an id's
       # connection going clears what was retired for it.
       instance = :sys.get_state(c).instance
-      :sys.replace_state(listener, &%{&1 | retired: Map.put(&1.retired, "c", [instance])})
+
+      Hermetic.Test.Listening.replace_state(
+        listener,
+        &%{&1 | retired: Map.put(&1.retired, "c", [instance])}
+      )
+
       assert eventually(fn -> Hermetic.info(c).status == :replaced end)
 
       assert_receive {:hermetic, ^c, :replaced},

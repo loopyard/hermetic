@@ -54,6 +54,20 @@ defmodule Hermetic.Transport.TLS do
   # (or say not to), and ones that give a listener a certificate to show.
   @checks [:cacertfile, :cacerts, :verify, :verify_fun]
   @shows [:certfile, :cert, :certs_keys, :sni_fun, :sni_hosts]
+  # And the rest of what decides whose certificate is taken, which
+  # `identity:` sets and `socket:` then may not.
+  @theirs [
+    :fail_if_no_peer_cert,
+    :server_name_indication,
+    :partial_chain,
+    :depth,
+    :key,
+    :keyfile,
+    :password,
+    :crl_check,
+    :crl_cache,
+    :customize_hostname_check
+  ]
 
   @impl true
   @spec connect(Transport.host(), :inet.port_number(), keyword(), timeout()) ::
@@ -228,16 +242,17 @@ defmodule Hermetic.Transport.TLS do
     identity = Keyword.get(opts, :identity)
     if identity, do: identity!(identity, opts, role)
 
-    unless identity != nil or given?(opts, keys) or Keyword.get(opts, :secret) != nil,
-      do:
-        raise(
-          ArgumentError,
-          "transport: :ssl needs a way to know the other end: secret:, identity:, or " <>
-            if(role == :server,
-              do: "a certificate to show (socket: [certfile: ..., keyfile: ...])",
-              else: "something to check its certificate against (socket: [cacertfile: ...])"
-            )
-        )
+    unless identity != nil or given?(opts, keys) or
+             secret?(Keyword.get(opts, :secret)),
+           do:
+             raise(
+               ArgumentError,
+               "transport: :ssl needs a way to know the other end: secret:, identity:, or " <>
+                 if(role == :server,
+                   do: "a certificate to show (socket: [certfile: ..., keyfile: ...])",
+                   else: "something to check its certificate against (socket: [cacertfile: ...])"
+                 )
+             )
 
     # Every versions: given, since :ssl takes the last and Keyword.get the first.
     asked = Keyword.get_values(Options.socket(opts), :versions)
@@ -247,6 +262,11 @@ defmodule Hermetic.Transport.TLS do
 
     :ok
   end
+
+  # A secret, or a list of them with no gap in it: a nil there would be
+  # no secret at all for whoever it fell to.
+  defp secret?([_ | _] = secrets), do: Enum.all?(secrets, &is_binary/1)
+  defp secret?(secret), do: is_binary(secret)
 
   defp identity!(%{certificate: certificate, key: key, authority: root}, opts, role)
        when is_binary(certificate) and is_binary(key) and (is_binary(root) or is_list(root)) do
@@ -258,7 +278,7 @@ defmodule Hermetic.Transport.TLS do
             "Hermetic.Authority.issue(authority, name, #{inspect(role)})"
         )
 
-    if given?(opts, @shows ++ @checks ++ [:fail_if_no_peer_cert, :server_name_indication]),
+    if given?(opts, @shows ++ @checks ++ @theirs),
       do: raise(ArgumentError, "identity: sets the certificates; socket: may not as well")
 
     :ok

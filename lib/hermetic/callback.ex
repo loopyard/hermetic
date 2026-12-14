@@ -52,9 +52,11 @@ defmodule Hermetic.Callback do
   @doc """
   `fun` as a function of the hello alone: one that also takes who the
   link says the other end is (`Hermetic.Transport.identity/1`) is given
-  it, and with it `name:`, the name in the other end's certificate. The
-  name is there only when this side has an `identity:`, since only then
-  was the certificate checked against a root; otherwise it is nil.
+  it, and with it `name:`, the name in the other end's certificate, and
+  `fingerprint:`, which tells one certificate from another of the same
+  name. Both are there only over TLS when this side has an `identity:`,
+  since only then was the certificate checked against a root; otherwise
+  they are nil.
   """
   @spec identified(
           (term() -> term()) | (term(), map() -> term()),
@@ -64,11 +66,18 @@ defmodule Hermetic.Callback do
   def identified(fun, transport, opts) when is_function(fun, 2) do
     identity = Hermetic.Transport.identity(transport)
 
-    name =
-      if Keyword.get(opts, :identity) && identity.certificate,
-        do: Hermetic.Authority.name(identity.certificate)
+    # Only over TLS with an identity of our own was the certificate checked
+    # against a root: anything else, and its name is only what it says.
+    checked? =
+      identity.link == :ssl and Keyword.get(opts, :identity) != nil and
+        identity.certificate != nil
 
-    identity = Map.put(identity, :name, name)
+    identity =
+      Map.merge(identity, %{
+        name: if(checked?, do: Hermetic.Authority.name(identity.certificate)),
+        fingerprint: if(checked?, do: Hermetic.Authority.fingerprint(identity.certificate))
+      })
+
     fn hello -> fun.(hello, identity) end
   end
 

@@ -120,7 +120,9 @@ defmodule Hermetic.LocalTest do
 
     test "listens on loopback unless told otherwise, and not openly without the claim" do
       {:ok, listener} = listen(port: 0)
-      assert {:ok, {{127, 0, 0, 1}, _}} = :inet.sockname(:sys.get_state(listener).listen.socket)
+
+      assert {:ok, {{127, 0, 0, 1}, _}} =
+               :inet.sockname(Hermetic.Test.Listening.state(listener).listen.socket)
 
       assert {:error, {{%ArgumentError{message: message}, _}, _}} = listen(port: 0, ip: "0.0.0.0")
       assert message =~ "unencrypted"

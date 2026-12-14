@@ -710,14 +710,13 @@ defmodule Hermetic.Round4Test do
     test "a folder renamed while listening: the path under its new name is still held" do
       dir = private_dir()
       path = Path.join(dir, "s.sock")
-      {:ok, first} = GenServer.start(Hermetic.Listener, server(transport: :local, path: path))
+      {:ok, first} = Hermetic.Test.Listening.start(server(transport: :local, path: path))
       moved = dir <> "-moved"
       File.rename!(dir, moved)
       on_exit(fn -> File.rm_rf(moved) end)
 
       assert {:error, {:in_use, _}} =
-               GenServer.start(
-                 Hermetic.Listener,
+               Hermetic.Test.Listening.start(
                  server(transport: :local, path: Path.join(moved, "s.sock"))
                )
 
@@ -800,9 +799,9 @@ defmodule Hermetic.Round4Test do
 
       if insensitive do
         {:ok, first} =
-          GenServer.start(Hermetic.Listener, server(transport: :local, path: path, backlog: 1))
+          Hermetic.Test.Listening.start(server(transport: :local, path: path, backlog: 1))
 
-        acceptor = :sys.get_state(first).acceptor
+        acceptor = Hermetic.Test.Listening.acceptor(first)
         :erlang.suspend_process(acceptor)
 
         held =
@@ -814,8 +813,7 @@ defmodule Hermetic.Round4Test do
           end
 
         second =
-          GenServer.start(
-            Hermetic.Listener,
+          Hermetic.Test.Listening.start(
             server(transport: :local, path: Path.join(dir, "BUSY.SOCK"))
           )
 
@@ -839,11 +837,11 @@ defmodule Hermetic.Round4Test do
       at = address()
 
       for _ <- 1..200 do
-        {:ok, l} = GenServer.start(Hermetic.Listener, server(transport: :memory, address: at))
+        {:ok, l} = Hermetic.Test.Listening.start(server(transport: :memory, address: at))
         GenServer.stop(l)
       end
 
-      {:ok, l} = GenServer.start(Hermetic.Listener, server(transport: :memory, address: at))
+      {:ok, l} = Hermetic.Test.Listening.start(server(transport: :memory, address: at))
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end)
       GenServer.stop(c)
@@ -857,7 +855,7 @@ defmodule Hermetic.Round4Test do
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end)
       [{_, s}] = Hermetic.peers(l)
-      %{listen: %Transport{socket: {listen, _}}} = :sys.get_state(l)
+      %{listen: %Transport{socket: {listen, _}}} = Hermetic.Test.Listening.state(l)
 
       Process.exit(listen, :kill)
       assert_receive {:EXIT, ^l, {:shutdown, {:not_accepting, :killed}}}, 1_000

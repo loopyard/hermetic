@@ -305,8 +305,7 @@ defmodule Hermetic.Round3StressTest do
           at = address()
 
           {:ok, listener} =
-            GenServer.start(
-              Hermetic.Listener,
+            Hermetic.Test.Listening.start(
               server(address: at, transport: :memory, dead_after: 300, heartbeat: 50)
             )
 
@@ -457,7 +456,7 @@ defmodule Hermetic.Round3StressTest do
       memory =
         (fn ->
            {:ok, l} = Hermetic.Listener.start_link(server(transport: :memory, address: address()))
-           %{listen: %Transport{socket: {listen_pid, _}}} = :sys.get_state(l)
+           %{listen: %Transport{socket: {listen_pid, _}}} = Hermetic.Test.Listening.state(l)
            Process.exit(listen_pid, :kill)
 
            receive do
@@ -472,7 +471,7 @@ defmodule Hermetic.Round3StressTest do
       local =
         (fn ->
            {:ok, l} = Hermetic.Listener.start_link(server(transport: :local, path: path))
-           %{listen: %Transport{socket: socket}} = :sys.get_state(l)
+           %{listen: %Transport{socket: socket}} = Hermetic.Test.Listening.state(l)
            :gen_tcp.close(socket)
 
            receive do
@@ -514,8 +513,8 @@ defmodule Hermetic.Round3StressTest do
       {bad, examples} =
         trials(15, fn i ->
           at = address()
-          {:ok, l} = GenServer.start(Hermetic.Listener, server(transport: :memory, address: at))
-          sup = :sys.get_state(l).sup
+          {:ok, l} = Hermetic.Test.Listening.start(server(transport: :memory, address: at))
+          sup = Hermetic.Test.Listening.peer_sup(l)
 
           clients =
             for j <- 1..80 do
@@ -664,11 +663,11 @@ defmodule Hermetic.Round3StressTest do
     test "a folder replaced under a listener: its stop leaves its successor's file" do
       dir = private_dir()
       path = Path.join(dir, "r.sock")
-      {:ok, first} = GenServer.start(Hermetic.Listener, server(transport: :local, path: path))
+      {:ok, first} = Hermetic.Test.Listening.start(server(transport: :local, path: path))
       File.rm_rf!(dir)
       File.mkdir_p!(dir)
       File.chmod!(dir, 0o700)
-      {:ok, second} = GenServer.start(Hermetic.Listener, server(transport: :local, path: path))
+      {:ok, second} = Hermetic.Test.Listening.start(server(transport: :local, path: path))
       GenServer.stop(first)
       reachable = match?({:ok, _}, :gen_tcp.connect({:local, path}, 0, [], 500))
       GenServer.stop(second)
@@ -702,9 +701,9 @@ defmodule Hermetic.Round3StressTest do
           path = Path.join(dir, "b#{i}.sock")
 
           {:ok, first} =
-            GenServer.start(Hermetic.Listener, server(transport: :local, path: path, backlog: 1))
+            Hermetic.Test.Listening.start(server(transport: :local, path: path, backlog: 1))
 
-          acceptor = :sys.get_state(first).acceptor
+          acceptor = Hermetic.Test.Listening.acceptor(first)
           :erlang.suspend_process(acceptor)
 
           held =
@@ -716,8 +715,7 @@ defmodule Hermetic.Round3StressTest do
             end
 
           second =
-            GenServer.start(
-              Hermetic.Listener,
+            Hermetic.Test.Listening.start(
               server(transport: :local, path: Path.join(link, "b#{i}.sock"))
             )
 

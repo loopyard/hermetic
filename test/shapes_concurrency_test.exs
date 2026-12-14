@@ -437,7 +437,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       for {_, c} <- clients, do: GenServer.stop(c)
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
 
-      sup = :sys.get_state(listener).sup
+      sup = Hermetic.Test.Listening.peer_sup(listener)
       assert eventually(fn -> DynamicSupervisor.count_children(sup).active == 0 end)
       assert eventually(fn -> length(Process.list()) <= before + 5 end)
     end

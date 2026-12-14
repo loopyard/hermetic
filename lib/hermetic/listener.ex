@@ -6,18 +6,48 @@ defmodule Hermetic.Listener do
   newest wins, so a hung old connection can never speak alongside its
   replacement.
 
-  The rules are `Hermetic.Listener.Registry`'s, as data; this process
-  carries out what they say to do.
+  A listener is a `Supervisor`, as `ranch_listener_sup` is, of three
+  children, `:rest_for_one`, started in this order:
+
+    * the registrar (`Hermetic.Listener.Registrar`), which holds the
+      listening socket and carries out what `Hermetic.Listener.Registry`'s
+      rules say to do;
+    * a `DynamicSupervisor` of the server peers;
+    * the acceptor (`Hermetic.Listener.Acceptor`), which takes each
+      connection and asks the registrar for a peer to hand it to.
+
+  So a stop is ordered and waits: the acceptor goes first and nothing new
+  comes in; then each peer, its handlers given `shutdown_grace:` (5 s) to
+  finish; last the registrar, which closes the listening socket. When the
+  stop returns, nothing the listener started is running.
+
+  A listener whose listening socket goes stops as `{:shutdown,
+  {:not_accepting, reason}}`, so whatever supervises it can start it
+  again.
+
+  The pid or name `listen/1` gives is the supervisor's, and is what
+  `Hermetic.port/1`, `peers/1`, `whereis/2` and `broadcast/2` take.
   """
-  use GenServer
-  require Logger
+  use Supervisor
 
-  alias Hermetic.{Peer, Transport}
-  alias Hermetic.Listener.Registry
+  alias Hermetic.Listener.{Acceptor, Registrar}
 
-  @spec start_link(Hermetic.Sealed.t() | keyword()) :: GenServer.on_start()
+  @spec start_link(Hermetic.Sealed.t() | keyword()) :: Supervisor.on_start()
   def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+
+  def start_link(opts) do
+    # Sealed, so the secret isn't in the supervisor's state, or its
+    # children's specs, for anything to print.
+    case Supervisor.start_link(
+           __MODULE__,
+           Hermetic.Sealed.seal(opts),
+           Keyword.take(opts, [:name])
+         ) do
+      # As a listener that is one process said it: the reason itself.
+      {:error, {:shutdown, {:failed_to_start_child, Registrar, reason}}} -> {:error, reason}
+      other -> other
+    end
+  end
 
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts),
@@ -28,29 +58,90 @@ defmodule Hermetic.Listener do
       type: :supervisor
     }
 
+  @impl true
+  def init(sealed) do
+    opts = Hermetic.Sealed.open(sealed)
+    me = self()
+    max_peers = Keyword.get(opts, :max_peers, 1_000)
+
+    children = [
+      %{id: Registrar, start: {Registrar, :start_link, [{sealed, me}]}},
+      %{
+        id: :peers,
+        start:
+          {DynamicSupervisor, :start_link, [[strategy: :one_for_one, max_children: max_peers]]},
+        type: :supervisor
+      },
+      %{id: Acceptor, start: {Acceptor, :start_link, [me]}, shutdown: :brutal_kill}
+    ]
+
+    # Any child ending ends the listener, for whatever supervises it to
+    # start again: none of the three can be restarted alone.
+    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 0)
+  end
+
+  @doc "Where it listens: its port; for `:local` its path, for `:memory` its address."
+  @spec port(Hermetic.listener()) :: Hermetic.Transport.where()
+  def port(listener), do: GenServer.call(registrar(listener), :port)
+
+  @doc "Connected peers: `[{id, pid}]`."
+  @spec peers(Hermetic.listener()) :: [{term(), Hermetic.peer()}]
+  def peers(listener), do: GenServer.call(registrar(listener), :peers)
+
+  @doc "The peer connected under `id`, or nil."
+  @spec whereis(Hermetic.listener(), term()) :: Hermetic.peer() | nil
+  def whereis(listener, id), do: GenServer.call(registrar(listener), {:whereis, id})
+
+  @doc false
+  # The listener's three processes, by what they do.
+  @spec parts(Hermetic.listener()) :: %{
+          registrar: pid() | :undefined | :restarting,
+          peers: pid() | :undefined | :restarting,
+          acceptor: pid() | :undefined | :restarting
+        }
+  def parts(listener) do
+    children = Supervisor.which_children(listener)
+    pid = fn id -> with {^id, pid, _, _} <- List.keyfind(children, id, 0), do: pid end
+    %{registrar: pid.(Registrar), peers: pid.(:peers), acceptor: pid.(Acceptor)}
+  end
+
+  defp registrar(listener) do
+    case parts(listener) do
+      %{registrar: pid} when is_pid(pid) -> pid
+      # Going, or gone: as a call to a listener that isn't there.
+      _ -> exit({:noproc, {GenServer, :call, [listener, :registrar, 5_000]}})
+    end
+  end
+end
+
+defmodule Hermetic.Listener.Registrar do
+  @moduledoc false
+  # The listener's state: the listening socket, which peer is which (the
+  # rules are Hermetic.Listener.Registry's, as data; this process carries
+  # out what they say to do), and which peers are still in their
+  # handshake.
+  use GenServer
+  require Logger
+
+  alias Hermetic.{Peer, Transport}
+  alias Hermetic.Listener.Registry
+
+  @spec start_link({Hermetic.Sealed.t(), pid()}) :: GenServer.on_start()
+  def start_link({sealed, sup}), do: GenServer.start_link(__MODULE__, {sealed, sup})
+
   # How long an id's replaced runs are remembered once it has gone: as
   # long as its client might take to notice a drop and dial again.
   defp grace(opts),
     do: Keyword.get(opts, :dead_after, 45_000) + Keyword.get(opts, :heartbeat, 15_000)
 
-  @doc "Where it listens: its port; for `:local` its path, for `:memory` its address."
-  @spec port(Hermetic.listener()) :: Hermetic.Transport.where()
-  def port(listener), do: GenServer.call(listener, :port)
-
-  @doc "Connected peers: `[{id, pid}]`."
-  @spec peers(Hermetic.listener()) :: [{term(), Hermetic.peer()}]
-  def peers(listener), do: GenServer.call(listener, :peers)
-
-  @doc "The peer connected under `id`, or nil."
-  @spec whereis(Hermetic.listener(), term()) :: Hermetic.peer() | nil
-  def whereis(listener, id), do: GenServer.call(listener, {:whereis, id})
-
   @impl true
-  def init(opts) do
+  def init({sealed, sup}) do
     Process.flag(:trap_exit, true)
+    opts = Hermetic.Sealed.open(sealed)
     kind = Transport.kind(opts)
     Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
     Peer.check!(Keyword.put(opts, :role, :server))
+    limits = Peer.limits!(opts)
 
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
@@ -59,16 +150,27 @@ defmodule Hermetic.Listener do
         # error where a port is expected.
         {:ok, where} = Transport.port(listen)
 
-        {:ok, sup} =
-          DynamicSupervisor.start_link(
-            strategy: :one_for_one,
-            max_children: Keyword.get(opts, :max_peers, 1_000)
-          )
+        # Not Keyword.merge: it raises, options and all, on a key that
+        # isn't an atom. Sealed once, here: this state can be printed.
+        peer =
+          Hermetic.Sealed.seal([listener: self(), role: :server] ++ opts)
 
-        me = self()
-        acceptor = spawn_link(fn -> accept(listen, sup, me, opts) end)
+        state = %{
+          listen: listen,
+          where: where,
+          sup: sup,
+          grace: grace(opts),
+          peer: peer,
+          # A peer is given this long to stop: its handlers' grace, and
+          # a little for itself.
+          peer_shutdown: limits.shutdown_grace + 1_000,
+          max_handshakes: limits.max_handshakes,
+          # Peers started and not yet registered: still in their handshake.
+          handshaking: MapSet.new(),
+          watched: MapSet.new(),
+          stopping: false
+        }
 
-        state = %{listen: listen, where: where, sup: sup, acceptor: acceptor, grace: grace(opts)}
         {:ok, put_registry(state, Registry.new())}
 
       {:error, reason} ->
@@ -76,17 +178,180 @@ defmodule Hermetic.Listener do
     end
   end
 
-  defp accept(listen, sup, listener, opts) do
+  @impl true
+  def handle_call(:port, _from, state), do: {:reply, state.where, state}
+  def handle_call(:listen, _from, state), do: {:reply, state.listen, state}
+  def handle_call(:peers, _from, state), do: {:reply, Registry.peers(registry(state)), state}
+
+  def handle_call({:whereis, id}, _from, state),
+    do: {:reply, Registry.whereis(registry(state), id), state}
+
+  # The acceptor has a connection: a peer for it, unless as many as
+  # max_handshakes are still in theirs. Those have proven nothing yet, so
+  # they are held to a number of their own, apart from max_peers.
+  def handle_call({:admit, peers}, _from, state) do
+    if MapSet.size(state.handshaking) >= state.max_handshakes do
+      {:reply, {:error, :too_many_handshakes}, state}
+    else
+      spec = %{
+        id: Peer,
+        start: {Peer, :start_server, [state.peer]},
+        restart: :temporary,
+        shutdown: state.peer_shutdown
+      }
+
+      case start_peer(peers, spec) do
+        {:ok, pid} ->
+          state = watch(state, pid)
+          {:reply, {:ok, pid}, %{state | handshaking: MapSet.put(state.handshaking, pid)}}
+
+        {:error, _} = error ->
+          {:reply, error, state}
+      end
+    end
+  end
+
+  # A connection from a run of a client this listener has already
+  # replaced is turned away: that client missed being told (it was stuck,
+  # or the frame was lost) and would otherwise evict its replacement.
+  def handle_call({:register, id, pid, reaper, instance}, _from, state) do
+    state = %{state | handshaking: MapSet.delete(state.handshaking, pid)}
+
+    case Registry.register(registry(state), id, pid, reaper, instance) do
+      {:ok, reg, effects} -> {:reply, :ok, apply_effects(put_registry(state, reg), effects)}
+      {:error, :replaced, _reg} -> {:reply, {:error, :replaced}, state}
+    end
+  end
+
+  @impl true
+  def handle_info({:DOWN, _ref, :process, pid, _}, state) do
+    state = %{
+      state
+      | watched: MapSet.delete(state.watched, pid),
+        handshaking: MapSet.delete(state.handshaking, pid)
+    }
+
+    {reg, effects} = Registry.down(registry(state), pid)
+    {:noreply, apply_effects(put_registry(state, reg), effects)}
+  end
+
+  def handle_info({:forget, id, mark}, state),
+    do: {:noreply, put_registry(state, Registry.forget(registry(state), id, mark))}
+
+  # The acceptor says the listening socket has gone, whatever the reason;
+  # a listener that can no longer accept stops, so whatever supervises it
+  # can start it again.
+  def handle_info({:not_accepting, reason}, state), do: {:noreply, not_accepting(state, reason)}
+
+  # For :memory, the listening socket is a process, linked to this one.
+  def handle_info({:EXIT, pid, reason}, %{listen: %{kind: :memory, socket: {pid, _}}} = state),
+    do: {:noreply, not_accepting(state, reason)}
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # The supervisor is stopped from outside it, so it stops as one does:
+  # its children in order, and with this reason.
+  defp not_accepting(%{stopping: true} = state, _reason), do: state
+
+  defp not_accepting(state, reason) do
+    sup = state.sup
+
+    spawn(fn ->
+      try do
+        :proc_lib.stop(sup, {:shutdown, {:not_accepting, reason}}, :infinity)
+      catch
+        :exit, _ -> :ok
+      end
+    end)
+
+    %{state | stopping: true}
+  end
+
+  # The peers' supervisor can be going (the listener killed outright).
+  defp start_peer(peers, spec) do
+    DynamicSupervisor.start_child(peers, spec)
+  catch
+    :exit, reason -> {:error, {:no_peers, reason}}
+  end
+
+  defp watch(state, pid) do
+    if MapSet.member?(state.watched, pid) do
+      state
+    else
+      Process.monitor(pid)
+      %{state | watched: MapSet.put(state.watched, pid)}
+    end
+  end
+
+  defp apply_effects(state, effects) do
+    Enum.reduce(effects, state, fn
+      {:replace, old, old_reaper}, state ->
+        send(old, :replaced)
+        if old_reaper, do: send(old_reaper, :reap)
+        state
+
+      {:monitor, pid}, state ->
+        watch(state, pid)
+
+      {:forget_after, id, mark}, state ->
+        Process.send_after(self(), {:forget, id, mark}, state.grace)
+        state
+    end)
+  end
+
+  # The registry's fields sit in this process's state itself, where
+  # `:sys.get_state/1` shows them as before.
+  @registry Map.keys(Map.from_struct(%Registry{}))
+  defp registry(state), do: struct!(Registry, Map.take(state, @registry))
+  defp put_registry(state, reg), do: Map.merge(state, Map.from_struct(reg))
+
+  # The last of the listener to stop: its peers have gone by now.
+  #
+  # A `:memory` listening socket is a process linked to this one, which a
+  # listener killed outright used to take with it at once. Stopped in
+  # order it may first answer every dial queued ahead (a burst); a
+  # listener restarted at its address then finds it still held. So unless
+  # this stops in order, it is killed: its dialers hear it went.
+  @impl true
+  def terminate(reason, state) do
+    case state.listen do
+      %{kind: :memory, socket: {pid, _}}
+      when reason not in [:normal, :shutdown] and
+             not (is_tuple(reason) and
+                      elem(reason, 0) == :shutdown) ->
+        Process.exit(pid, :kill)
+
+      listen ->
+        Transport.unlisten(listen)
+    end
+
+    :ok
+  end
+end
+
+defmodule Hermetic.Listener.Acceptor do
+  @moduledoc false
+  # Takes each connection, and hands it to the peer the registrar starts
+  # for it.
+  require Logger
+
+  alias Hermetic.Transport
+
+  @spec start_link(pid()) :: {:ok, pid()}
+  def start_link(sup), do: {:ok, :proc_lib.spawn_link(__MODULE__, :init, [sup])}
+
+  @doc false
+  def init(sup) do
+    # Answered once the listener has started all three: this is the last.
+    %{registrar: registrar, peers: peers} = Hermetic.Listener.parts(sup)
+    listen = GenServer.call(registrar, :listen, :infinity)
+    accept(listen, registrar, peers)
+  end
+
+  defp accept(listen, registrar, peers) do
     case Transport.accept(listen, :infinity) do
       {:ok, t} ->
-        # Not Keyword.merge: it raises, options and all, on a key that isn't an atom.
-        peer_opts = [listener: listener, role: :server] ++ opts
-
-        case DynamicSupervisor.start_child(sup, %{
-               id: Peer,
-               start: {Peer, :start_server, [Hermetic.Sealed.seal(peer_opts)]},
-               restart: :temporary
-             }) do
+        case GenServer.call(registrar, {:admit, peers}, :infinity) do
           {:ok, pid} ->
             # The peer can be gone already (it waits only so long).
             case Transport.give(t, pid) do
@@ -99,7 +364,7 @@ defmodule Hermetic.Listener do
             Transport.close(t)
         end
 
-        accept(listen, sup, listener, opts)
+        accept(listen, registrar, peers)
 
       {:error, reason} ->
         # Only the listening socket closing ends this. Anything else (out
@@ -110,80 +375,14 @@ defmodule Hermetic.Listener do
             do: sparingly("could not accept a connection: #{inspect(reason)}")
 
           Process.sleep(10)
-          accept(listen, sup, listener, opts)
+          accept(listen, registrar, peers)
+        else
+          # The registrar stops the listener; this waits to be stopped
+          # with it, so its supervisor sees no child end on its own.
+          send(registrar, {:not_accepting, reason})
+          Process.sleep(:infinity)
         end
     end
-  end
-
-  @impl true
-  def handle_call(:port, _from, state),
-    do: {:reply, state.where, state}
-
-  def handle_call(:peers, _from, state), do: {:reply, Registry.peers(registry(state)), state}
-
-  def handle_call({:whereis, id}, _from, state),
-    do: {:reply, Registry.whereis(registry(state), id), state}
-
-  # A connection from a run of a client this listener has already
-  # replaced is turned away: that client missed being told (it was stuck,
-  # or the frame was lost) and would otherwise evict its replacement.
-  def handle_call({:register, id, pid, reaper, instance}, _from, state) do
-    case Registry.register(registry(state), id, pid, reaper, instance) do
-      {:ok, reg, effects} -> {:reply, :ok, apply_effects(put_registry(state, reg), effects)}
-      {:error, :replaced, _reg} -> {:reply, {:error, :replaced}, state}
-    end
-  end
-
-  @impl true
-  def handle_info({:DOWN, _ref, :process, pid, _}, state) do
-    {reg, effects} = Registry.down(registry(state), pid)
-    {:noreply, apply_effects(put_registry(state, reg), effects)}
-  end
-
-  def handle_info({:forget, id, mark}, state),
-    do: {:noreply, put_registry(state, Registry.forget(registry(state), id, mark))}
-
-  # The acceptor ends only when the listening socket has gone, whatever
-  # the reason; a listener that can no longer accept stops, so whatever
-  # supervises it can start it again.
-  def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state),
-    do: {:stop, {:shutdown, {:not_accepting, reason}}, state}
-
-  # For :memory, the listening socket is a process, linked to this one.
-  def handle_info({:EXIT, pid, reason}, %{listen: %{kind: :memory, socket: {pid, _}}} = state),
-    do: {:stop, {:shutdown, {:not_accepting, reason}}, state}
-
-  def handle_info({:EXIT, _pid, reason}, state) when reason not in [:normal, :shutdown],
-    do: {:stop, reason, state}
-
-  def handle_info(_message, state), do: {:noreply, state}
-
-  defp apply_effects(state, effects) do
-    Enum.each(effects, fn
-      {:replace, old, old_reaper} ->
-        send(old, :replaced)
-        if old_reaper, do: send(old_reaper, :reap)
-
-      {:monitor, pid} ->
-        Process.monitor(pid)
-
-      {:forget_after, id, mark} ->
-        Process.send_after(self(), {:forget, id, mark}, state.grace)
-    end)
-
-    state
-  end
-
-  # The registry's fields sit in this process's state itself, where
-  # `:sys.get_state/1` shows them as before.
-  @registry Map.keys(Map.from_struct(%Registry{}))
-  defp registry(state), do: struct!(Registry, Map.take(state, @registry))
-  defp put_registry(state, reg), do: Map.merge(state, Map.from_struct(reg))
-
-  @impl true
-  def terminate(_reason, state) do
-    Transport.unlisten(state.listen)
-    :ok
   end
 
   # Whoever connects decides how often these happen, so at most one line

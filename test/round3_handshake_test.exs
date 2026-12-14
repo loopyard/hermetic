@@ -529,8 +529,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
       {result, _log} =
         with_log(fn ->
-          GenServer.start(
-            Hermetic.Listener,
+          Hermetic.Test.Listening.start(
             [contract: V1, router: ServerRouter, port: 0, transport: :ssl, socket: sneaky] ++
               [secret: @secret]
           )
@@ -586,7 +585,9 @@ defmodule Hermetic.Round3HandshakeTest do
 
       case r do
         {:ok, listener} ->
-          {:ok, {address, _}} = :sys.get_state(listener).listen.socket |> :inet.sockname()
+          {:ok, {address, _}} =
+            Hermetic.Test.Listening.state(listener).listen.socket |> :inet.sockname()
+
           GenServer.stop(listener)
           assert address == {127, 0, 0, 1}
 
@@ -811,7 +812,7 @@ defmodule Hermetic.Round3HandshakeTest do
       refute inspect(:sys.get_status(listener), limit: :infinity, printable_limit: :infinity) =~
                @secret
 
-      sup = :sys.get_state(listener).sup
+      sup = Hermetic.Test.Listening.peer_sup(listener)
 
       refute inspect(:sys.get_status(sup), limit: :infinity, printable_limit: :infinity) =~
                @secret

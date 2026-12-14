@@ -209,7 +209,7 @@ defmodule Hermetic.Round2DocsTest do
   end
 
   defp start_quietly(module, opts) do
-    {result, _log} = with_log(fn -> GenServer.start(module, opts) end)
+    {result, _log} = with_log(fn -> start_unlinked(module, opts) end)
 
     case result do
       {:ok, pid} ->
@@ -571,7 +571,7 @@ defmodule Hermetic.Round2DocsTest do
 
       case result do
         {:ok, listener} ->
-          {:ok, {ip, _}} = :inet.sockname(:sys.get_state(listener).listen.socket)
+          {:ok, {ip, _}} = :inet.sockname(Hermetic.Test.Listening.state(listener).listen.socket)
           GenServer.stop(listener)
 
           assert Hermetic.Transport.loopback?(ip),
@@ -750,8 +750,13 @@ defmodule Hermetic.Round2DocsTest do
   defp why({:error, {%{__exception__: true} = e, _}}), do: Exception.message(e)
   defp why(other), do: inspect(other)
 
+  # A listener is a supervisor (Hermetic.Listener), started linked to
+  # nothing as GenServer.start/2 starts a peer.
+  defp start_unlinked(Hermetic.Listener, opts), do: Hermetic.Test.Listening.start(opts)
+  defp start_unlinked(module, opts), do: GenServer.start(module, opts)
+
   defp start_quietly_keep(module, opts) do
-    {result, _log} = with_log(fn -> GenServer.start(module, opts) end)
+    {result, _log} = with_log(fn -> start_unlinked(module, opts) end)
     result
   end
 
