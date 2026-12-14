@@ -420,6 +420,7 @@ defmodule Hermetic.Round4Test do
         Hermetic.Peer.start_link(
           contract: V1,
           transport: :tcp,
+          anyone: true,
           host: "127.0.0.1",
           port: port,
           heartbeat: 100,
@@ -469,26 +470,36 @@ defmodule Hermetic.Round4Test do
 
       log =
         capture_log(fn ->
-          {:ok, l} =
-            Hermetic.listen([
-              {"region", "sjc"},
-              contract: V1,
-              transport: :tcp,
-              router: ServerRouter,
-              port: 0,
-              secret: @secret
-            ])
-
-          port = Hermetic.port(l)
-          {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-          Process.sleep(200)
-          :gen_tcp.close(s)
-
+          # Options are checked at start now: this one is refused there
+          # (Hermetic.Options), which is the fix suggested above. Either
+          # way, the secret must be nowhere.
           reason =
-            receive do
-              {:EXIT, ^l, reason} -> reason
-            after
-              200 -> :running
+            case Hermetic.listen([
+                   {"region", "sjc"},
+                   contract: V1,
+                   transport: :tcp,
+                   anyone: true,
+                   router: ServerRouter,
+                   port: 0,
+                   secret: @secret
+                 ]) do
+              {:ok, l} ->
+                port = Hermetic.port(l)
+
+                {:ok, s} =
+                  :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+
+                Process.sleep(200)
+                :gen_tcp.close(s)
+
+                receive do
+                  {:EXIT, ^l, reason} -> reason
+                after
+                  200 -> :running
+                end
+
+              {:error, reason} ->
+                reason
             end
 
           send(self(), {:reason, reason})

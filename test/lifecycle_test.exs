@@ -74,6 +74,7 @@ defmodule Hermetic.LifecycleTest do
           contract: Contract,
           router: ServerRouter,
           transport: :tcp,
+          anyone: true,
           port: 0,
           authenticate: fn h -> {:ok, h[:id] || make_ref(), %{test: test}} end
         ] ++ @fast,
@@ -91,6 +92,7 @@ defmodule Hermetic.LifecycleTest do
           contract: Contract,
           router: ClientRouter,
           transport: :tcp,
+          anyone: true,
           host: "127.0.0.1",
           port: port,
           hello: %{id: "c"},
@@ -292,6 +294,9 @@ defmodule Hermetic.LifecycleTest do
       host: "127.0.0.1",
       port: port,
       transport: :ssl,
+      # It checks no certificate (verify_none): what this is about is the
+      # idle connection, not who answers.
+      anyone: true,
       socket: client_tls,
       assigns: %{test: self()}
     ]

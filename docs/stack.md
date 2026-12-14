@@ -50,7 +50,7 @@ answered.
 **Same machine, over a port: `transport: :tcp` on loopback
 (`Hermetic.Transport.TCP`).** Like
 `:local`, but any user on the machine can open a port on loopback, so
-the folder's protection is gone. Use a `secret:`. Prefer `:local` where
+the folder's protection is gone, so it needs a `secret:` (or `anyone: true`, said on purpose). Prefer `:local` where
 both sides can share a folder.
 
 **Across a network, LAN included: `transport: :ssl`
@@ -61,7 +61,7 @@ middle can't pass it on. It needs no certificates: a listener given none
 makes its own, a client given nothing to check one against doesn't, and
 the `secret:` proves each end. Give certificates and they are checked as
 well, and say who the server (and, asked for, the client) is. With
-neither a secret nor certificates it won't start.
+neither a secret nor certificates that are checked it won't start, unless told `anyone: true`.
 
 **Across a network that encrypts already: `transport: :tcp,
 unencrypted: :network_encrypts`.** WireGuard, Fly's private network. The

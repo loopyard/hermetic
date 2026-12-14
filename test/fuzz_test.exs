@@ -24,6 +24,7 @@ defmodule Hermetic.FuzzTest do
       contract: Greeting,
       router: GreetingRouter,
       transport: :tcp,
+      anyone: true,
       port: 0,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -41,6 +42,7 @@ defmodule Hermetic.FuzzTest do
     defaults = [
       contract: Greeting,
       transport: :tcp,
+      anyone: true,
       host: "127.0.0.1",
       port: port,
       hello: %{id: "honest"}
@@ -66,7 +68,8 @@ defmodule Hermetic.FuzzTest do
 
   defp hello, do: Hermetic.Test.Wire.hello("greeting", Hermetic.Test.Wire.print(Greeting))
 
-  defp proof(id \\ "fuzz"), do: {:proof, nil, :erlang.term_to_binary({%{id: id}, nil})}
+  defp proof(id \\ "fuzz"),
+    do: {:proof, nil, :erlang.term_to_binary(Hermetic.Test.Wire.said(%{id: id}))}
 
   # Send each frame, reading whatever comes back, until the server closes
   # or the frames run out. Every answer must be one Hermetic is allowed to

@@ -211,7 +211,7 @@ The contract, the checks and `call`, `cast` and `monitor` are the same whatever 
 |---|---|---|
 | Two machines, LAN included | `:ssl`, the default | TLS 1.3, always |
 | Two programs on one machine | `:local` | A Unix socket in a folder only its owner can open |
-| One machine, over a port | `:tcp` | Nothing, so it only binds loopback |
+| One machine, over a port | `:tcp` | Nothing, so it only binds loopback, and still needs a secret |
 | A network that already encrypts | `:tcp` with `unencrypted: :network_encrypts` | The network (WireGuard, Fly's private network); you are saying so |
 | One BEAM, for tests | `:memory` | Nothing: it trusts the BEAM |
 
@@ -231,7 +231,7 @@ Plain TCP off loopback is refused unless you make that claim, so nobody sends pl
    │◄════ contract messages ══════►│
 ```
 
-Unless you say otherwise the link is TLS 1.3, and it needs no certificates. The listener makes its own when it starts, and nobody checks it. What proves each end is the secret: both sides show they hold it without sending it, and each proof covers a value taken from that one TLS session, so someone sitting in the middle can't pass a proof along. With neither a secret nor a certificate, Hermetic refuses to start.
+Unless you say otherwise the link is TLS 1.3, and it needs no certificates. The listener makes its own when it starts, and nobody checks it. What proves each end is the secret: both sides show they hold it without sending it, and each proof covers a value taken from that one TLS session, so someone sitting in the middle can't pass a proof along. Hermetic refuses to start on any link unless each end has a way to know the other: a secret, or certificates that are checked. To serve whoever connects, you have to say so with `anyone: true`.
 
 ## Or a certificate for each machine
 

@@ -73,6 +73,7 @@ defmodule Hermetic.TightTest do
       contract: Contract,
       router: ServerRouter,
       transport: :tcp,
+      anyone: true,
       port: 0,
       authenticate: fn h -> {:ok, h.id, %{test: test}} end
     ]
@@ -85,6 +86,7 @@ defmodule Hermetic.TightTest do
       contract: Contract,
       router: ClientRouter,
       transport: :tcp,
+      anyone: true,
       host: "127.0.0.1",
       port: port,
       hello: %{id: "c"},
@@ -679,6 +681,7 @@ defmodule Hermetic.TightTest do
         contract: Hermetic.Test.Greeting,
         router: Hermetic.Test.GreetingRouter,
         transport: :tcp,
+        anyone: true,
         port: 0,
         hello: %{site: "here"},
         authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -688,6 +691,7 @@ defmodule Hermetic.TightTest do
       Hermetic.connect(
         contract: Hermetic.Test.Greeting,
         transport: :tcp,
+        anyone: true,
         host: "127.0.0.1",
         port: Hermetic.port(listener),
         hello: %{id: "runner"},

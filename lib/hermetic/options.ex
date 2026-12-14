@@ -1,0 +1,179 @@
+defmodule Hermetic.Options do
+  @moduledoc false
+  # Every option `Hermetic.listen/1` and `Hermetic.connect/1` take, checked
+  # in one place as they start. A misspelled key would otherwise be
+  # ignored (a `secert:` is no secret at all), and a limit that is not a
+  # number would compare above every number in Erlang's term order (a
+  # `max_calls: "100"` is no limit at all), so both are an ArgumentError
+  # naming the key. Only the key and the value of a number are ever put in
+  # a message, never the options, which hold the secret.
+  #
+  # What each option means is in `Hermetic.connect/1` and
+  # `Hermetic.listen/1`. Either side takes any of them, and ignores those
+  # that are the other's (`max_peers:` on a client, `backoff:` on a
+  # listener).
+
+  # Milliseconds or counts that must be at least 1.
+  @positive [
+    :heartbeat,
+    :dead_after,
+    :connect_timeout,
+    :send_timeout,
+    :max_calls,
+    :max_frame,
+    :max_hello,
+    :max_cast_bytes,
+    :max_waiting,
+    :max_peers,
+    :max_handshakes,
+    :handshake_timeout,
+    :backlog
+  ]
+
+  # The largest window of casts a side may say, as Hermetic.Handshake
+  # takes it.
+  @max_window 1_000_000
+
+  @other [
+    # what is said
+    :contract,
+    :router,
+    :hello,
+    :assigns,
+    # who may say it
+    :secret,
+    :authenticate,
+    :authenticate_timeout,
+    :identity,
+    :anyone,
+    # where, and over what
+    :transport,
+    :host,
+    :port,
+    :path,
+    :address,
+    :ip,
+    :socket,
+    :unencrypted,
+    # limits that aren't simply positive
+    :max_casts,
+    :backoff,
+    :shutdown_grace,
+    :hibernate_after,
+    # as a process, and a child of a supervisor
+    :name,
+    :id,
+    # set by Hermetic itself on the peers a listener starts
+    :role,
+    :listener
+  ]
+
+  @known @positive ++ @other
+
+  @doc """
+  Raise `ArgumentError` for an option that isn't one, or a limit that
+  isn't what it must be. What only the contract, the transport or the
+  secret can say is checked where those are (`Hermetic.Peer.check!/1`,
+  `Hermetic.Transport.private!/4`).
+  """
+  @spec check!(term()) :: :ok
+  def check!(opts) do
+    unless is_list(opts) and Enum.all?(opts, &match?({key, _} when is_atom(key), &1)),
+      do: raise(ArgumentError, "options must be a keyword list")
+
+    # A link of your own may take options of its own, which it lists.
+    own = links_own(Keyword.get(opts, :transport))
+
+    for {key, value} <- opts, key not in own, do: check!(key, value)
+    :ok
+  end
+
+  defp links_own(link) when is_atom(link) and link not in [nil, :ssl, :tcp, :local, :memory] do
+    if Code.ensure_loaded?(link) and function_exported?(link, :options, 0),
+      do: link.options(),
+      else: []
+  end
+
+  defp links_own(_link), do: []
+
+  defp check!(key, value) when key in @positive, do: positive!(key, value)
+
+  defp check!(:max_casts, value) do
+    unless is_integer(value) and value > 0 and value <= @max_window,
+      do: bad!(:max_casts, value, "an integer from 1 to #{@max_window}")
+  end
+
+  defp check!(:shutdown_grace, value) do
+    unless is_integer(value) and value >= 0,
+      do: bad!(:shutdown_grace, value, "an integer of at least 0")
+  end
+
+  defp check!(:hibernate_after, value) do
+    unless value == :infinity or (is_integer(value) and value > 0),
+      do: bad!(:hibernate_after, value, "milliseconds, at least 1, or :infinity")
+  end
+
+  defp check!(:authenticate_timeout, value) do
+    unless value == :infinity or (is_integer(value) and value > 0),
+      do: bad!(:authenticate_timeout, value, "milliseconds, at least 1, or :infinity")
+  end
+
+  defp check!(:backoff, value) do
+    case value do
+      {min, max} when is_integer(min) and is_integer(max) and min > 0 and max >= min -> :ok
+      _ -> bad!(:backoff, value, "{min_ms, max_ms}, both at least 1 and min no more than max")
+    end
+  end
+
+  defp check!(:port, value) do
+    unless value == nil or (is_integer(value) and value >= 0 and value <= 65_535),
+      do: bad!(:port, value, "a port number, 0 to 65535 (0 for any, listening)")
+  end
+
+  defp check!(:anyone, value) do
+    unless is_boolean(value), do: bad!(:anyone, value, "true or false")
+  end
+
+  defp check!(:authenticate, value) do
+    unless value == nil or is_function(value, 1) or is_function(value, 2),
+      do: raise(ArgumentError, "authenticate: must be a function of one or two arguments")
+  end
+
+  defp check!(:socket, value) do
+    unless is_list(value), do: raise(ArgumentError, "socket: must be a list of socket options")
+  end
+
+  defp check!(key, _value) when key in @other, do: :ok
+
+  defp check!(key, _value) do
+    raise ArgumentError, "unknown option #{key}:" <> suggestion(key)
+  end
+
+  defp positive!(key, value) do
+    unless is_integer(value) and value > 0, do: bad!(key, value, "an integer of at least 1")
+  end
+
+  # The value of a limit is safe to show: it is a limit, never the secret.
+  @spec bad!(atom(), term(), String.t()) :: no_return()
+  defp bad!(key, value, what) do
+    shown = if is_number(value) or is_atom(value), do: inspect(value), else: "a #{kind(value)}"
+    raise ArgumentError, "#{key}: must be #{what}, got #{shown}"
+  end
+
+  defp kind(value) when is_binary(value), do: "string"
+  defp kind(value) when is_list(value), do: "list"
+  defp kind(value) when is_tuple(value), do: "tuple"
+  defp kind(value) when is_map(value), do: "map"
+  defp kind(_value), do: "term"
+
+  defp suggestion(key) do
+    name = Atom.to_string(key)
+
+    {best, score} =
+      @known
+      |> Enum.map(&{&1, String.jaro_distance(name, Atom.to_string(&1))})
+      |> Enum.max_by(&elem(&1, 1))
+
+    if score >= 0.8, do: " (did you mean #{best}:?)", else: ""
+  end
+end

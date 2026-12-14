@@ -8,7 +8,9 @@ defmodule Hermetic.Transport.TCP do
   `unencrypted: :network_encrypts`, which is a claim that the network
   encrypts it already (WireGuard; Fly's private network). A listener with
   no `ip:` binds loopback. Any user on the machine can open a port on
-  loopback, so use a `secret:` there, and prefer `Hermetic.Transport.Local`
+  loopback, so a `secret:` is needed there too, on both sides, unless
+  you say `anyone: true` (this listener serves anyone who connects; this
+  client talks to whoever answers). Prefer `Hermetic.Transport.Local`
   where both sides can share a folder.
   """
 
@@ -110,7 +112,25 @@ defmodule Hermetic.Transport.TCP do
       Transport.loopback?(where) -> :ok
       true -> raise ArgumentError, unencrypted(role, where)
     end
+
+    unless secret?(Keyword.get(opts, :secret)) or Keyword.get(opts, :anyone) == true,
+      do:
+        raise(
+          ArgumentError,
+          "transport: :tcp needs secret: on both sides: any user on this machine (or on the " <>
+            "network) can open a port, and with no secret anyone who does is taken. If this " <>
+            if(role == :server,
+              do: "listener serves anyone who connects",
+              else: "client talks to whoever answers"
+            ) <> ", say anyone: true"
+        )
+
+    :ok
   end
+
+  # Checked in full by the connection (Hermetic.Handshake.secrets?/1).
+  defp secret?([_ | _] = secrets), do: Enum.all?(secrets, &is_binary/1)
+  defp secret?(secret), do: is_binary(secret)
 
   defp unencrypted(role, where) do
     verb = if role == :server, do: "listen on", else: "dial"

@@ -79,7 +79,10 @@ defmodule Hermetic.Handshake do
   ## Who does what
 
   `client/5` and `server/5` close the transport on every failure, and
-  leave it open on success. The one function either runs that isn't
+  leave it open on success. What they give says which secret the
+  connection was proven with as its place in `secret:` (0 for the first),
+  never the secret: what they give goes to the peer in a message, and a
+  message can be printed in a crash report. The one function either runs that isn't
   passed in is the client's `authenticate:` from its options, run as the
   server's is, in a process of its own within `authenticate_timeout:`. `server/5` sends nothing when it fails: it
   says what to refuse with, `{:refuse, frame, reason}`, and the peer sends
@@ -128,7 +131,14 @@ defmodule Hermetic.Handshake do
   other.
   """
   @spec client(Transport.t(), keyword(), module(), map(), binary()) ::
-          {:ok, %{shared: shared(), their_hello: map(), transcript: transcript()}}
+          {:ok,
+           %{
+             shared: shared(),
+             their_hello: map(),
+             transcript: transcript(),
+             window: pos_integer(),
+             secret: non_neg_integer()
+           }}
           | {:error, term()}
   def client(t, opts, contract, hello, instance) do
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
@@ -141,7 +151,8 @@ defmodule Hermetic.Handshake do
          {:ok, frame} <- recv_or_close(t, timeout),
          {:ok, their_print, theirs, their_nonce, mac} <- welcomed(t, frame),
          transcript = transcript(t, name, print, their_print, nonce, their_nonce),
-         {:ok, secret} <- held(secrets(opts), transcript, theirs, mac) |> refuse_on_error(t),
+         {:ok, which} <- held(secrets(opts), transcript, theirs, mac) |> refuse_on_error(t),
+         secret = Enum.at(secrets(opts), which),
          {:ok, their} <- open(contract, :server, theirs) |> refuse_on_error(t),
          :ok <- intended(opts, t, their) |> refuse_on_error(t),
          same = their_print == print,
@@ -166,7 +177,7 @@ defmodule Hermetic.Handshake do
                their_hello: their,
                transcript: transcript,
                window: window,
-               secret: secret
+               secret: which
              }}
           else
             {:error, reason} -> refuse(t, reason)
@@ -228,8 +239,7 @@ defmodule Hermetic.Handshake do
        when is_integer(window) and window > 0 and window <= @max_window,
        do: {:ok, shape, window}
 
-  defp windowed({_shape, _window}), do: {:error, :not_ready}
-  defp windowed(shape), do: {:ok, shape, nil}
+  defp windowed(_said), do: {:error, :not_ready}
 
   # Read as bytes: the server hasn't proven itself yet, so nothing of its
   # is decoded (see Hermetic.Frame).
@@ -297,7 +307,9 @@ defmodule Hermetic.Handshake do
              their_hello: map(),
              id: term(),
              assigns: map(),
-             transcript: transcript()
+             transcript: transcript(),
+             window: pos_integer(),
+             secret: non_neg_integer()
            }}
           | {:refuse, tuple(), atom()}
           | {:error, term()}
@@ -338,7 +350,7 @@ defmodule Hermetic.Handshake do
            assigns: assigns,
            transcript: transcript,
            window: window,
-           secret: secret
+           secret: 0
          }}
       end
 
@@ -403,16 +415,10 @@ defmodule Hermetic.Handshake do
   defp hello({:hello, _revision, _, _, _}, _name), do: {:error, :handshake}
   defp hello(_first, _name), do: {:error, :not_a_hello}
 
-  # What a proven client sent with its proof: its hello and, when its
-  # fingerprint differs from ours, its shape.
+  # What a proven client sent with its proof: its hello, its shape when
+  # its fingerprint differs from ours, its instance and its window.
   defp opened(bytes) do
     case Codec.decode(bytes) do
-      {:ok, {hello, shape}} ->
-        {:ok, {hello, shape, nil, nil}}
-
-      {:ok, {hello, shape, instance}} when is_binary(instance) and byte_size(instance) <= 32 ->
-        {:ok, {hello, shape, instance, nil}}
-
       {:ok, {hello, shape, instance, window}}
       when is_binary(instance) and byte_size(instance) <= 32 and is_integer(window) and
              window > 0 and window <= @max_window ->
@@ -497,11 +503,13 @@ defmodule Hermetic.Handshake do
     end
   end
 
-  # Which of this client's secrets the server's welcome was proven with.
+  # Which of this client's secrets the server's welcome was proven with,
+  # by its place in the list: the secret itself never leaves the process
+  # that holds the options (a message can be printed in a crash report).
   defp held(secrets, transcript, theirs, mac) do
-    case Enum.find(secrets, &(proven(&1, :server, transcript, theirs, mac) == :ok)) do
-      nil when secrets != [nil] -> {:error, :server_not_proven}
-      secret -> {:ok, secret}
+    case Enum.find_index(secrets, &(proven(&1, :server, transcript, theirs, mac) == :ok)) do
+      nil -> {:error, :server_not_proven}
+      which -> {:ok, which}
     end
   end
 

@@ -30,7 +30,10 @@ defmodule Hermetic.Peer do
   Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
   or not an envelope, ends the connection: a peer that sends one is broken
   or hostile. A call the contract does not allow is answered
-  `{:fail, ref, :refused}`; a cast it does not allow is dropped and logged.
+  `{:fail, ref, :refused}`; a cast it does not allow is dropped. Only the
+  first refusal on a connection is logged, and only the first of this
+  side's handlers to fail on it; the rest are `:telemetry` events
+  (`Hermetic.Telemetry`): the other side decides how many there are.
 
   With a `secret:`, each side proves it holds it (see
   `Hermetic.Handshake`). The server proves itself first, and the client's
@@ -56,7 +59,8 @@ defmodule Hermetic.Peer do
       anything of its own: it is spawned waiting for a go, which is sent
       only after the reaper has been told of it. Until then it doesn't
       trap exits, so a peer killed in between takes it by the link.
-    * The reaper monitors the peer and kills (`:kill`) everything it was
+    * The reaper monitors the peer, and the peer the reaper: a peer whose
+      reaper is gone stops. The reaper kills (`:kill`) everything it was
       told of when the peer goes, which covers a peer that is killed
       outright (no `terminate/2`), one that ends `:normal` (a link
       doesn't carry that), and a process that traps exits (the
@@ -79,7 +83,12 @@ defmodule Hermetic.Peer do
   was accepted; past it the connection is closed.
   Each side pings every `heartbeat` (15 s); nothing heard for
   `dead_after` (45 s) and the connection is dead, noticed at the next
-  heartbeat, so within `dead_after` plus one `heartbeat`. A watcher hears
+  heartbeat, so within `dead_after` plus one `heartbeat`. A client that
+  loses its connection dials again after a wait (`Hermetic.Backoff`),
+  which starts again from the shortest once a connection has stayed up a
+  whole heartbeat. A peer idle for `hibernate_after:` (15 s) hibernates,
+  and one that handled a frame over 64 KB collects its garbage at once,
+  so neither holds a big frame it is done with. A watcher hears
   the peer stop, unless it is killed outright: then nothing runs to say
   so, and a watcher that must know also uses `Process.monitor/1`.
   """
@@ -105,21 +114,38 @@ defmodule Hermetic.Peer do
   # How long a server replaced under its id waits for the client to read
   # that it was, and close.
   @linger_ms 1_000
+  # How long a peer is idle before it hibernates, and the size of a frame
+  # after which it collects its garbage at once.
+  @hibernate_ms 15_000
+  @big_frame 65_536
 
   # ---- starting ----
 
   @doc false
   @spec start_link(Hermetic.Sealed.t() | keyword()) :: GenServer.on_start()
   def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
+
+  def start_link(opts),
+    do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]) ++ hibernate(opts))
 
   @doc false
-  # A listener's options come sealed in a function, so the secret in them
-  # doesn't sit in its supervisor's child specs for anything to print.
+  # A listener's options come sealed (encrypted under a key this BEAM
+  # keeps, Hermetic.Sealed), so the secret in them doesn't sit in its
+  # supervisor's child specs for anything to print.
   @spec start_server(Hermetic.Sealed.t()) :: GenServer.on_start()
-  def start_server(%Hermetic.Sealed{} = sealed),
-    do:
-      GenServer.start_link(__MODULE__, Keyword.put(Hermetic.Sealed.open(sealed), :role, :server))
+  def start_server(%Hermetic.Sealed{} = sealed) do
+    opts = Keyword.put(Hermetic.Sealed.open(sealed), :role, :server)
+    GenServer.start_link(__MODULE__, opts, hibernate(opts))
+  end
+
+  # An idle peer sheds what it no longer holds (a big frame it handled,
+  # say) after `hibernate_after:`. A bad value is refused by init/1.
+  defp hibernate(opts) do
+    case Keyword.get(opts, :hibernate_after, @hibernate_ms) do
+      ms when (is_integer(ms) and ms > 0) or ms == :infinity -> [hibernate_after: ms]
+      _ -> []
+    end
+  end
 
   @doc false
   @spec child_spec(keyword()) :: Supervisor.child_spec()
@@ -178,6 +204,7 @@ defmodule Hermetic.Peer do
   # is an error there, not a refusal of every client.
   @spec check!(keyword()) :: {module(), map(), Hermetic.Contract.role()}
   def check!(opts) do
+    Hermetic.Options.check!(opts)
     contract = Transport.option!(opts, :contract)
 
     unless is_atom(contract) and Code.ensure_loaded?(contract) and
@@ -280,9 +307,12 @@ defmodule Hermetic.Peer do
       # What this connection's handshake covered, for the one frame after
       # it that is proven: :replaced.
       transcript: nil,
-      # Messages refused on this connection (see refused/3).
+      # Messages refused on this connection (see refused/3), and handlers
+      # of this side's that failed on it (see complain/2).
       refusals: 0,
-      # Which secret this connection was proven with (of a list, one).
+      failures: 0,
+      # Which secret this connection was proven with: its place in
+      # `secret:` (a list may hold several), never the secret itself.
       secret: nil,
       router: Keyword.get(opts, :router),
       hello: hello,
@@ -302,11 +332,18 @@ defmodule Hermetic.Peer do
       # for theirs to be acknowledged (sync/2).
       sending: nil,
       receiving: nil,
-      syncs: [],
+      # Callers waiting in sync/2, by the monitor on each: {from, seq,
+      # timer}. Each is dropped when it is answered, when its time is up,
+      # or when it goes; no more than `max_waiting:` wait at once.
+      syncs: %{},
       last_heard: now(),
+      # When this connection came up, and how many dials have failed since
+      # the backoff last started again (Hermetic.Backoff).
+      up_at: nil,
       attempt: 0,
       connector: nil,
-      reaper: reaper(self()),
+      reaper: nil,
+      reaper_ref: nil,
       # Which run of this client a connection is from, so a listener can
       # turn away one it has replaced if it ever comes back.
       instance: :crypto.strong_rand_bytes(16),
@@ -326,6 +363,10 @@ defmodule Hermetic.Peer do
     end
 
     Process.flag(:trap_exit, true)
+    # Watched: without it, nothing stops this peer's processes if it is
+    # killed, so a peer whose reaper is gone stops too.
+    reaper = reaper(self())
+    state = %{state | reaper: reaper, reaper_ref: Process.monitor(reaper)}
     schedule_heartbeat(state)
 
     case state.role do
@@ -338,6 +379,13 @@ defmodule Hermetic.Peer do
 
   @impl true
   def handle_continue(:connect, state), do: {:noreply, connect(state)}
+
+  # A big frame was handled: what it held goes now, not at some later
+  # collection (a peer that is then idle may not have one for a long time).
+  def handle_continue(:collect, state) do
+    :erlang.garbage_collect()
+    {:noreply, state}
+  end
 
   # A server peer waits for its socket, and has until the deadline to be
   # up. Its handshake runs in a process of its own (handshake/2), so this
@@ -430,8 +478,7 @@ defmodule Hermetic.Peer do
 
   defp retry(state) do
     {min, max} = Keyword.get(state.opts, :backoff, {100, 30_000})
-    wait = min(max, min * Integer.pow(2, min(state.attempt, 20)))
-    wait = div(wait, 2) + :rand.uniform(max(div(wait, 2), 1))
+    wait = Hermetic.Backoff.wait(state.attempt, min, max, :rand.uniform())
     Process.send_after(self(), :connect, wait)
     %{state | attempt: state.attempt + 1}
   end
@@ -560,10 +607,12 @@ defmodule Hermetic.Peer do
     state = %{
       state
       | status: :up,
+        up_at: now(),
         last_heard: now(),
         inbox: inbox,
         receiving: Casts.receiver(Keyword.get(state.opts, :max_casts, @window)),
-        refusals: 0
+        refusals: 0,
+        failures: 0
     }
 
     tell(state, :up)
@@ -606,6 +655,7 @@ defmodule Hermetic.Peer do
     state = %{
       state
       | status: status,
+        up_at: nil,
         transport: nil,
         calls: calls,
         running: %{},
@@ -614,7 +664,7 @@ defmodule Hermetic.Peer do
         receiving: nil,
         cast_bytes: 0,
         cast_sizes: :queue.new(),
-        syncs: [],
+        syncs: %{},
         shared: nil
     }
 
@@ -701,13 +751,28 @@ defmodule Hermetic.Peer do
     end
   end
 
-  # Wait until every cast sent so far has been acknowledged.
-  def handle_call(:sync, from, state) do
+  # Wait until every cast sent so far has been acknowledged, until `by`.
+  # A caller is kept no longer than it waits: answered :timeout at `by`
+  # (as a call is), and forgotten if it goes first.
+  def handle_call({:sync, by}, {caller, _tag} = from, state) do
     seq = state.sending.next
+    left = if by == :infinity, do: :infinity, else: by - now()
 
-    if Casts.settled?(state.sending, seq),
-      do: {:reply, :ok, state},
-      else: {:noreply, %{state | syncs: [{from, seq} | state.syncs]}}
+    cond do
+      Casts.settled?(state.sending, seq) ->
+        {:reply, :ok, state}
+
+      left != :infinity and left <= 0 ->
+        {:reply, {:error, :timeout}, state}
+
+      map_size(state.syncs) >= Keyword.get(state.opts, :max_waiting, 10_000) ->
+        {:reply, {:error, :busy}, state}
+
+      true ->
+        mref = Process.monitor(caller)
+        timer = if left != :infinity, do: Process.send_after(self(), {:sync_timeout, mref}, left)
+        {:noreply, %{state | syncs: Map.put(state.syncs, mref, {from, seq, timer})}}
+    end
   end
 
   def handle_call({:cast, message, by}, _from, state) do
@@ -759,22 +824,67 @@ defmodule Hermetic.Peer do
   defp shared_names(:all), do: :all
   defp shared_names(shared), do: shared |> MapSet.to_list() |> Enum.sort()
 
-  # Crash reports and :sys.get_status show the state; never the secret.
+  # Crash reports and :sys.get_status show the state, the last message
+  # and the reason; none of them the secret or the identity's key. The
+  # secret never travels in a message of Hermetic's (a handshake says
+  # which secret by its place in the list), and whatever else might carry
+  # it (a reason that quotes the options, say) is scrubbed here too: any
+  # `secret:` or `identity:` in it, and any of the secrets' bytes.
   @impl true
   def format_status(status) do
-    Map.update(status, :state, nil, fn
-      %{opts: opts} = state ->
-        %{
-          state
-          | secret: :redacted,
-            opts:
-              opts |> Keyword.replace(:secret, :redacted) |> Keyword.replace(:identity, :redacted)
-        }
+    hidden =
+      case status do
+        %{state: %{opts: opts}} when is_list(opts) -> hidden(opts)
+        _ -> []
+      end
 
-      other ->
-        other
+    Map.new(status, fn
+      {:state, %{} = state} -> {:state, %{scrub(state, hidden) | secret: :redacted}}
+      {key, value} when key in [:message, :reason, :log, :queue] -> {key, scrub(value, hidden)}
+      other -> other
     end)
   end
+
+  @secret_keys [:secret, :identity]
+
+  defp hidden(opts) do
+    secrets =
+      case Keyword.get(opts, :secret) do
+        list when is_list(list) -> list
+        secret -> [secret]
+      end
+
+    key =
+      case Keyword.get(opts, :identity) do
+        %{key: key} -> [key]
+        _ -> []
+      end
+
+    for value <- secrets ++ key, is_binary(value), do: value
+  end
+
+  defp scrub(binary, hidden) when is_binary(binary),
+    do: if(binary in hidden, do: :redacted, else: binary)
+
+  defp scrub({key, _value}, _hidden) when key in @secret_keys, do: {key, :redacted}
+
+  defp scrub(tuple, hidden) when is_tuple(tuple),
+    do: tuple |> Tuple.to_list() |> Enum.map(&scrub(&1, hidden)) |> List.to_tuple()
+
+  defp scrub([head | tail], hidden), do: [scrub(head, hidden) | scrub(tail, hidden)]
+
+  defp scrub(map, hidden) when is_map(map) and not is_struct(map, Hermetic.Sealed),
+    do:
+      :maps.map(
+        fn
+          key, _value when key in @secret_keys -> :redacted
+          :__struct__, struct -> struct
+          _key, value -> scrub(value, hidden)
+        end,
+        map
+      )
+
+  defp scrub(other, _hidden), do: other
 
   # However this peer ends, whoever watches it hears so, and every
   # process of its goes with it (a `:normal` exit doesn't take linked
@@ -813,8 +923,9 @@ defmodule Hermetic.Peer do
 
   defp drain(%{running: running} = state, by) when map_size(running) > 0 do
     receive do
-      {:answer, task, frame} when is_map_key(running, task) ->
+      {:answer, task, frame, complaint} when is_map_key(running, task) ->
         if state.status == :up, do: send_frame(state, frame)
+        state = complain(state, complaint)
         drain(%{state | running: Map.delete(running, task)}, by)
 
       {:DOWN, _mref, :process, pid, _reason} when is_map_key(running, pid) ->
@@ -960,17 +1071,35 @@ defmodule Hermetic.Peer do
       true ->
         state = beat(state, :ping)
         # Up for a whole heartbeat: the backoff starts again from the
-        # bottom. Not before, or a server that drops each connection as
-        # soon as it is made would be dialed at the shortest wait forever.
-        {:noreply, %{state | attempt: 0}}
+        # bottom (Hermetic.Backoff.reset?/3). Counted from when it came
+        # up, not from this timer, which runs from when the peer started.
+        heartbeat = Keyword.get(state.opts, :heartbeat, 15_000)
+
+        if Hermetic.Backoff.reset?(state.up_at, now(), heartbeat),
+          do: {:noreply, %{state | attempt: 0}},
+          else: {:noreply, state}
+    end
+  end
+
+  # A caller of sync/2 whose time is up: told so, and forgotten.
+  def handle_info({:sync_timeout, mref}, state) do
+    case Map.pop(state.syncs, mref) do
+      {nil, _} ->
+        {:noreply, state}
+
+      {{from, _seq, _timer}, syncs} ->
+        Process.demonitor(mref, [:flush])
+        GenServer.reply(from, {:error, :timeout})
+        {:noreply, %{state | syncs: syncs}}
     end
   end
 
   # The inbox has handled a cast: say so when it is due (Hermetic.Casts).
-  def handle_info({:handled, inbox, seq}, %{inbox: inbox, status: :up} = state) do
+  def handle_info({:handled, inbox, seq, complaint}, %{inbox: inbox, status: :up} = state) do
     receiving = Casts.handled(state.receiving, seq)
     {{:value, size}, sizes} = :queue.out(state.cast_sizes)
     state = %{state | cast_bytes: state.cast_bytes - size, cast_sizes: sizes}
+    state = complain(state, complaint)
 
     case Casts.due(receiving) do
       {:ack, n, receiving} ->
@@ -982,10 +1111,12 @@ defmodule Hermetic.Peer do
     end
   end
 
-  def handle_info({:handled, _inbox, _seq}, state), do: {:noreply, state}
+  def handle_info({:handled, _inbox, _seq, _complaint}, state), do: {:noreply, state}
 
-  def handle_info({:answer, task, frame}, state) do
-    if state.status == :up and is_map_key(state.running, task), do: send_frame(state, frame)
+  def handle_info({:answer, task, frame, complaint}, state) do
+    ours? = is_map_key(state.running, task)
+    if state.status == :up and ours?, do: send_frame(state, frame)
+    state = if ours?, do: complain(state, complaint), else: state
     {:noreply, %{state | running: Map.delete(state.running, task)}}
   end
 
@@ -1009,10 +1140,20 @@ defmodule Hermetic.Peer do
   def handle_info({:DOWN, _mref, :process, pid, _reason}, %{handshaker: pid} = state),
     do: {:stop, :normal, %{state | handshaker: nil}}
 
+  # The reaper is what stops this peer's processes if it is killed: one
+  # that went (killed by hand, say) leaves them unguarded, so this stops.
+  def handle_info({:DOWN, mref, :process, _pid, reason}, %{reaper_ref: mref} = state),
+    do: {:stop, {:reaper_down, reason}, state}
+
   def handle_info({:DOWN, mref, :process, pid, _reason}, state) do
     cond do
       Map.get(state.watchers, pid) == mref ->
         {:noreply, %{state | watchers: Map.delete(state.watchers, pid)}}
+
+      is_map_key(state.syncs, mref) ->
+        {{_from, _seq, timer}, syncs} = Map.pop(state.syncs, mref)
+        cancel(timer)
+        {:noreply, %{state | syncs: syncs}}
 
       match?({[_ | _], _}, Calls.gone(state.calls, mref)) ->
         {:noreply, forget_caller(state, mref)}
@@ -1066,8 +1207,14 @@ defmodule Hermetic.Peer do
                 # The socket can be gone by now: a send that timed out
                 # while handling this frame closed it.
                 case Transport.next(t) do
-                  :ok -> {:noreply, state}
-                  {:error, reason} -> {:noreply, down(state, reason)}
+                  :ok when byte_size(data) > @big_frame ->
+                    {:noreply, state, {:continue, :collect}}
+
+                  :ok ->
+                    {:noreply, state}
+
+                  {:error, reason} ->
+                    {:noreply, down(state, reason)}
                 end
 
               {:close, reason, state} ->
@@ -1237,41 +1384,25 @@ defmodule Hermetic.Peer do
     peer = peer(state)
     {name, args} = split(message)
 
+    # What went wrong, if anything, goes back with the answer, and the
+    # peer logs it (complain/2): the other side decides how often a
+    # handler fails, so only the first on a connection is logged.
     {pid, _mref} =
       helper(state, :handler, fn :go ->
-        frame =
+        {frame, complaint} =
           try do
             reply = Router.dispatch(router, name, args, peer)
 
             case Codec.reply(entry, reply) do
-              :ok ->
-                {:reply, ref, reply}
-
-              {:error, reason} ->
-                Logger.error(
-                  "hermetic: #{inspect(router)}: #{name} gave a reply the contract does not allow: #{inspect(reason)}"
-                )
-
-                {:fail, ref, :bad_reply}
+              :ok -> {{:reply, ref, reply}, nil}
+              {:error, reason} -> {{:fail, ref, :bad_reply}, {:call, name, :bad_reply, reason}}
             end
-          rescue
-            error ->
-              Logger.error(
-                "hermetic: #{inspect(router)}: #{name} raised: " <>
-                  Exception.format(:error, error, __STACKTRACE__)
-              )
-
-              {:fail, ref, :raised}
           catch
             kind, reason ->
-              Logger.error(
-                "hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}"
-              )
-
-              {:fail, ref, :raised}
+              {{:fail, ref, :raised}, {:call, name, :raised, {kind, reason, __STACKTRACE__}}}
           end
 
-        send(me, {:answer, self(), frame})
+        send(me, {:answer, self(), frame, complaint})
       end)
 
     go(pid, :go)
@@ -1304,19 +1435,27 @@ defmodule Hermetic.Peer do
   # that too, except for one that traps exits, and for a peer that ends
   # normally (or is killed: a link then says :killed, which one that traps
   # takes as a message); this is for those.
+  #
+  # It and the inbox wait in a loop of their own. Each turn of it is a
+  # call by module name (`__MODULE__.reap/2`), so it runs the newest code
+  # loaded, and when there is nothing to do it hibernates, which leaves it
+  # holding no code at all: loading this module again, twice, purges the
+  # old code without killing it (a process waiting in a `receive` in code
+  # that is purged is killed with it).
   defp reaper(peer) do
     spawn(fn ->
       ref = Process.monitor(peer)
-      reap(ref, %{})
+      __MODULE__.reap(ref, %{})
     end)
   end
 
+  @doc false
   @spec reap(reference(), %{optional(pid()) => :handler | :inbox | :helper}) :: :ok
-  defp reap(ref, helpers) do
+  def reap(ref, helpers) do
     receive do
       {kind, pid} when kind in [:handler, :inbox, :helper] ->
         Process.monitor(pid)
-        reap(ref, Map.put(helpers, pid, kind))
+        __MODULE__.reap(ref, Map.put(helpers, pid, kind))
 
       # The connection was replaced: its handlers go now, even if the
       # peer is too busy (stuck in a send) to hear it was. Its inbox is
@@ -1331,13 +1470,18 @@ defmodule Hermetic.Peer do
           end
         end
 
-        reap(ref, helpers)
+        __MODULE__.reap(ref, helpers)
 
       {:DOWN, ^ref, :process, _, _} ->
         Enum.each(Map.keys(helpers), &Process.exit(&1, :kill))
 
       {:DOWN, _, :process, pid, _} ->
-        reap(ref, Map.delete(helpers, pid))
+        __MODULE__.reap(ref, Map.delete(helpers, pid))
+
+      _other ->
+        __MODULE__.reap(ref, helpers)
+    after
+      0 -> :erlang.hibernate(__MODULE__, :reap, [ref, helpers])
     end
   end
 
@@ -1390,41 +1534,81 @@ defmodule Hermetic.Peer do
     end
   end
 
-  defp inbox(router, owner) do
+  # Casts, one at a time, in order. Like the reaper, it loops by module
+  # name and hibernates when there is nothing to do, so it survives the
+  # module being loaded again, and an idle one holds no cast it handled.
+  # What went wrong in a handler goes back to the peer, which logs it
+  # (complain/2).
+  @doc false
+  @spec inbox(module(), pid()) :: no_return()
+  def inbox(router, owner) do
     receive do
       {:skip, seq} ->
-        send(owner, {:handled, self(), seq})
-        inbox(router, owner)
+        send(owner, {:handled, self(), seq, nil})
 
       {:cast, seq, name, args, peer} ->
-        try do
-          Router.dispatch(router, name, args, peer)
-        rescue
-          error ->
-            Logger.error(
-              "hermetic: #{inspect(router)}: #{name} raised: " <>
-                Exception.format(:error, error, __STACKTRACE__)
-            )
-        catch
-          kind, reason ->
-            Logger.error(
-              "hermetic: #{inspect(router)}: #{name} failed: #{inspect({kind, reason})}"
-            )
-        end
+        complaint =
+          try do
+            Router.dispatch(router, name, args, peer)
+            nil
+          catch
+            kind, reason -> {:cast, name, :raised, {kind, reason, __STACKTRACE__}}
+          end
 
         # Handled, however it ended: the handler ran to its end.
-        send(owner, {:handled, self(), seq})
-        inbox(router, owner)
+        send(owner, {:handled, self(), seq, complaint})
+
+      _other ->
+        :ok
+    after
+      0 -> :erlang.hibernate(__MODULE__, :inbox, [router, owner])
     end
+
+    __MODULE__.inbox(router, owner)
+  end
+
+  # A handler of this side's failed: the first time on a connection it is
+  # logged in full, and every time it is a telemetry event. The other side
+  # decides how often that is, as with refused/3.
+  defp complain(state, nil), do: state
+
+  defp complain(state, {what, name, why, detail}) do
+    if state.failures == 0 do
+      text =
+        case why do
+          :bad_reply ->
+            "#{name} gave a reply the contract does not allow: #{inspect(detail)}"
+
+          :raised ->
+            {kind, reason, stack} = detail
+            "#{name} raised: " <> Exception.format(kind, reason, stack)
+        end
+
+      Logger.error(
+        "hermetic: #{inspect(state.router)}: #{text}" <>
+          "\n(any more failures on this connection are telemetry events, not logged)"
+      )
+    end
+
+    Hermetic.Telemetry.failed(state, what, name, why)
+    %{state | failures: state.failures + 1}
   end
 
   # The other side has handled our casts up to `n`: they are let go, and
   # whoever waited on them (sync/2) is told.
   defp acknowledged(state, n) do
     with {:ok, sending} <- Casts.acked(state.sending, n) do
-      {done, waiting} = Enum.split_with(state.syncs, fn {_from, seq} -> seq <= n end)
-      for {from, _seq} <- done, do: GenServer.reply(from, :ok)
+      {done, waiting} = Map.split_with(state.syncs, fn {_mref, {_from, seq, _}} -> seq <= n end)
+      answer_syncs(done, :ok)
       {:ok, %{state | sending: sending, syncs: waiting}}
+    end
+  end
+
+  defp answer_syncs(syncs, answer) do
+    for {mref, {from, _seq, timer}} <- syncs do
+      cancel(timer)
+      Process.demonitor(mref, [:flush])
+      GenServer.reply(from, answer)
     end
   end
 
@@ -1441,7 +1625,7 @@ defmodule Hermetic.Peer do
   defp hand_back(%{sending: nil}), do: :ok
 
   defp hand_back(state) do
-    for {from, _seq} <- state.syncs, do: GenServer.reply(from, {:error, :interrupted})
+    answer_syncs(state.syncs, {:error, :interrupted})
 
     case Casts.unacknowledged(state.sending) do
       [] ->
@@ -1461,7 +1645,8 @@ defmodule Hermetic.Peer do
   defp peer(state),
     do: %{id: state.id, hello: state.their_hello, assigns: state.assigns, pid: self()}
 
-  defp secret(state), do: state.secret
+  # The secret this connection was proven with, by its place in `secret:`.
+  defp secret(state), do: Enum.at(Handshake.secrets(state.opts), state.secret || 0)
 
   # A message the contract doesn't allow. The other side decides how many
   # of these there are, so only the first on a connection is logged; each

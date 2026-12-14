@@ -23,9 +23,13 @@ defmodule Hermetic.LayersTest do
 
   defp link, do: Enum.filter(ours(), &String.starts_with?(inspect(&1), "Hermetic.Transport"))
 
-  # The modules of ours a module calls, read from its compiled code.
+  # The modules of ours a module calls, read from its compiled code: the
+  # .beam on the code path, not what is loaded, which under `mix test
+  # --cover` is cover's instrumented copy (`:code.which/1` says
+  # `:cover_compiled`, and there is no file).
   defp calls(module) do
-    {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(:code.which(module), [:imports])
+    {^module, beam, _file} = :code.get_object_code(module)
+    {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(beam, [:imports])
     for({m, _f, _a} <- imports, m != module, m in ours(), uniq: true, do: m)
   end
 

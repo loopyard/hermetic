@@ -26,6 +26,7 @@ defmodule Hermetic.LocalTest do
       contract: Greeting,
       router: GreetingRouter,
       transport: :tcp,
+      anyone: true,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
     ]
@@ -98,7 +99,10 @@ defmodule Hermetic.LocalTest do
   describe "plain TCP" do
     defp client(opts) do
       Hermetic.Peer.init(
-        Keyword.merge([contract: Greeting, transport: :tcp, hello: %{id: "x"}, port: 1], opts)
+        Keyword.merge(
+          [contract: Greeting, transport: :tcp, anyone: true, hello: %{id: "x"}, port: 1],
+          opts
+        )
       )
     end
 

@@ -6,7 +6,11 @@ defmodule Hermetic.Transport.Local do
   The operating system is what keeps it private: the socket file is in a
   folder only its owner can open, so only they can reach it. Nothing is
   encrypted, and nothing leaves the machine. A listener refuses a folder
-  that anyone else could reach, or that belongs to another user.
+  that anyone else could reach, or that belongs to another user, and a
+  client checks the same before it dials, every time: in a folder
+  someone else could write to (or one of theirs), whoever got there first
+  could be listening in the listener's place. Such a dial fails, and the
+  client tries again after its backoff.
 
   A listener replaces a socket file nothing answers on, and nothing
   else: not a file of another kind, not one a listener in this BEAM
@@ -26,7 +30,46 @@ defmodule Hermetic.Transport.Local do
   def connect(_host, _port, opts, timeout) do
     path = Options.option!(opts, :path)
     base = Options.base(opts) ++ Options.writes(opts)
-    :gen_tcp.connect({:local, path}, 0, base ++ Options.socket(opts), timeout)
+
+    with :ok <- private(Path.dirname(path)),
+         :ok <- mine(Path.dirname(path)),
+         do: :gen_tcp.connect({:local, path}, 0, base ++ Options.socket(opts), timeout)
+  end
+
+  # The folder belongs to the user this BEAM runs as. (The mode alone
+  # leaves one case: root can open another user's private folder.)
+  defp mine(dir) do
+    case {File.stat(dir), me()} do
+      {{:ok, %{uid: uid}}, uid} -> :ok
+      {{:ok, _}, nil} -> :ok
+      {{:ok, _}, _me} -> {:error, {:not_private, dir, "it belongs to another user"}}
+      {{:error, reason}, _} -> {:error, {reason, dir}}
+    end
+  end
+
+  # Which user this BEAM runs as. Erlang has no getuid, so: the owner of
+  # a file it makes, found once. nil if it can't make one, and then only
+  # the folder's mode is checked.
+  defp me do
+    with nil <- :persistent_term.get({__MODULE__, :uid}, nil) do
+      file =
+        Path.join(
+          System.tmp_dir() || ".",
+          ".hermetic-#{System.pid()}-#{System.unique_integer([:positive])}"
+        )
+
+      uid =
+        with :ok <- File.write(file, "", [:exclusive]),
+             {:ok, %{uid: uid}} <- File.lstat(file) do
+          uid
+        else
+          _ -> nil
+        end
+
+      File.rm(file)
+      if uid, do: :persistent_term.put({__MODULE__, :uid}, uid)
+      uid
+    end
   end
 
   # One listener at a time, in this BEAM, works out whether a path is free

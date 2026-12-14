@@ -371,7 +371,9 @@ defmodule Hermetic.ShapesConcurrencyTest do
 
   describe "a listener serving peers of different shapes at once" do
     test "a hundred mixed clients at once: each shares what it should, broadcast reaches only those that share" do
-      {listener, _} = listen(transport: :tcp, port: 0, contract: Plus, router: PlusServer)
+      {listener, _} =
+        listen(transport: :tcp, anyone: true, port: 0, contract: Plus, router: PlusServer)
+
       port = Hermetic.port(listener)
       before = length(Process.list())
 
@@ -385,6 +387,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
           {contract,
            dial(
              transport: :tcp,
+             anyone: true,
              host: "127.0.0.1",
              port: port,
              contract: contract,

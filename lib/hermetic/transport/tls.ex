@@ -18,9 +18,17 @@ defmodule Hermetic.Transport.TLS do
   doesn't check it. What proves each end is then `secret:`, which both
   must have: each side's proof covers keying material exported from this
   TLS session, so someone in the middle, who has a different session
-  with each side, can pass neither proof along. With neither a secret
-  nor a certificate, starting is refused: that would be encryption to
-  whoever answered.
+  with each side, can pass neither proof along.
+
+  Each end must have a way to know the other, or it is refused at start:
+  that would be encryption to whoever is at the other end. A secret does,
+  and so does `identity:`. Without either, a client must check the
+  server's certificate against an authority (`socket: [cacertfile:]`,
+  and no `verify: :verify_none` or `verify_fun:`), and a listener must
+  check its clients' (`socket: [verify: :verify_peer,
+  fail_if_no_peer_cert: true, cacertfile:]`): its own certificate says
+  nothing about who connects. A listener that serves anyone who connects,
+  or a client that talks to whoever answers, says so with `anyone: true`.
 
   Give a listener `socket: [certfile:, keyfile:]` and a client
   `socket: [cacertfile:]` and the certificate is checked as well, in the
@@ -233,26 +241,20 @@ defmodule Hermetic.Transport.TLS do
   def classify(socket, {:ssl_error, socket, reason}), do: {:error, reason}
   def classify(_socket, _message), do: :other
 
+  # Each end must have a way to know the other: a secret, an identity, or
+  # a certificate of the other's that TLS checks against an authority.
+  # A listener's own certificate says nothing about its clients, and a
+  # client that checks no certificate (`verify: :verify_none`, or a
+  # `verify_fun` of its own, which can take anything) knows nothing of
+  # the server. Either would be encryption to whoever is at the other end,
+  # so it takes `anyone: true` to say that is what is meant.
   @impl true
   @spec private!(Transport.host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
   def private!(_where, opts, role) do
     Options.bind_with_ip!(opts, role)
 
-    keys = if role == :server, do: @shows, else: @checks
     identity = Keyword.get(opts, :identity)
     if identity, do: identity!(identity, opts, role)
-
-    unless identity != nil or given?(opts, keys) or
-             secret?(Keyword.get(opts, :secret)),
-           do:
-             raise(
-               ArgumentError,
-               "transport: :ssl needs a way to know the other end: secret:, identity:, or " <>
-                 if(role == :server,
-                   do: "a certificate to show (socket: [certfile: ..., keyfile: ...])",
-                   else: "something to check its certificate against (socket: [cacertfile: ...])"
-                 )
-             )
 
     # Every versions: given, since :ssl takes the last and Keyword.get the first.
     asked = Keyword.get_values(Options.socket(opts), :versions)
@@ -260,8 +262,44 @@ defmodule Hermetic.Transport.TLS do
     if Enum.any?(asked, &(&1 != [:"tlsv1.3"])),
       do: raise(ArgumentError, "Hermetic speaks TLS 1.3 only; socket: asks for #{inspect(asked)}")
 
+    unless identity != nil or secret?(Keyword.get(opts, :secret)) or
+             Keyword.get(opts, :anyone) == true or checks?(Options.socket(opts), role),
+           do:
+             raise(
+               ArgumentError,
+               "transport: :ssl needs a way to know the other end: secret:, identity:, or " <>
+                 if(role == :server,
+                   do:
+                     "client certificates checked against your authority (socket: " <>
+                       "[verify: :verify_peer, fail_if_no_peer_cert: true, cacertfile: ...]). " <>
+                       "A certificate of its own says nothing about who connects. If this " <>
+                       "listener serves anyone who connects, say anyone: true",
+                   else:
+                     "the server's certificate checked against an authority (socket: " <>
+                       "[cacertfile: ...], with no verify: :verify_none or verify_fun:). If " <>
+                       "this client talks to whoever answers, say anyone: true"
+                 )
+             )
+
     :ok
   end
+
+  # Whether TLS itself checks the other end's certificate against an
+  # authority given: a listener asks every client for one, and a client
+  # checks the server's, with no verify_fun of its own that could take
+  # anything.
+  defp checks?(socket, :server) do
+    Keyword.get(socket, :verify) == :verify_peer and
+      Keyword.get(socket, :fail_if_no_peer_cert) == true and authority?(socket)
+  end
+
+  defp checks?(socket, :client) do
+    authority?(socket) and Keyword.get(socket, :verify, :verify_peer) == :verify_peer and
+      not Keyword.has_key?(socket, :verify_fun)
+  end
+
+  defp authority?(socket),
+    do: Keyword.has_key?(socket, :cacertfile) or Keyword.has_key?(socket, :cacerts)
 
   # A secret, or a list of them with no gap in it: a nil there would be
   # no secret at all for whoever it fell to.

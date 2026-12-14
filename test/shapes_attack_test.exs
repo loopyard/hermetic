@@ -109,7 +109,7 @@ defmodule Hermetic.ShapesAttackTest do
   @runs String.to_integer(System.get_env("FUZZ_RUNS", "100"))
 
   defp listen(opts) do
-    defaults = [contract: V1, router: ServerRouter, transport: :tcp, port: 0]
+    defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
 
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
@@ -120,7 +120,7 @@ defmodule Hermetic.ShapesAttackTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: V1, transport: :tcp, host: "127.0.0.1", port: port]
+    defaults = [contract: V1, transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -560,7 +560,7 @@ defmodule Hermetic.ShapesAttackTest do
               shape <- one_of([constant(nil), hostile_shape(mine)]),
               payload <-
                 frequency([
-                  {6, constant({hello, shape}) |> map(&:erlang.term_to_binary/1)},
+                  {6, constant(Wire.said(hello, shape)) |> map(&:erlang.term_to_binary/1)},
                   {1, any_term() |> map(&:erlang.term_to_binary/1)},
                   {1, new_atom()},
                   {1, binary(max_length: 64)}

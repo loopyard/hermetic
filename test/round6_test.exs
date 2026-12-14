@@ -138,14 +138,19 @@ defmodule Hermetic.Round6Test do
           :gen_tcp.close(s)
         end)
 
-      {:ok, c} = Hermetic.Peer.start_link(client(transport: :tcp, host: "127.0.0.1", port: port))
+      {:ok, c} =
+        Hermetic.Peer.start_link(
+          client(transport: :tcp, anyone: true, host: "127.0.0.1", port: port)
+        )
+
       assert_receive :refused_it, 2_000
       Process.sleep(100)
       Process.exit(stranger, :kill)
       :gen_tcp.close(fake)
 
       # The real server comes (back) on its port.
-      {:ok, _listener} = Hermetic.Listener.start_link(server(transport: :tcp, port: port))
+      {:ok, _listener} =
+        Hermetic.Listener.start_link(server(transport: :tcp, anyone: true, port: port))
 
       assert eventually(fn -> up?(c) end),
              "one unauthenticated frame stopped the client for good: status " <>
@@ -342,7 +347,8 @@ defmodule Hermetic.Round6Test do
       Process.flag(:trap_exit, true)
 
       {:ok, sup} =
-        Supervisor.start_link([{Hermetic.Listener, server(transport: :tcp, port: 0)}],
+        Supervisor.start_link(
+          [{Hermetic.Listener, server(transport: :tcp, anyone: true, port: 0)}],
           strategy: :one_for_one,
           max_restarts: 3
         )

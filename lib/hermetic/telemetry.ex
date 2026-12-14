@@ -16,6 +16,12 @@ defmodule Hermetic.Telemetry do
     * `[:hermetic, :refused]`: something the other side sent was refused.
       Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:what`
       (`:hello`, `:call` or `:cast`), `:reason`.
+    * `[:hermetic, :handler, :failed]`: a handler of this side's raised,
+      or a call's gave a reply the contract does not allow. Only the
+      first on a connection is logged; every one is an event.
+      Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:id`,
+      `:what` (`:call` or `:cast`), `:message`, `:reason` (`:raised` or
+      `:bad_reply`).
   """
 
   @doc false
@@ -60,6 +66,16 @@ defmodule Hermetic.Telemetry do
       [:hermetic, :refused],
       %{count: 1},
       meta(state, %{what: what, reason: reason})
+    )
+  end
+
+  @doc false
+  @spec failed(map(), :call | :cast, atom(), :raised | :bad_reply) :: :ok
+  def failed(state, what, message, reason) do
+    :telemetry.execute(
+      [:hermetic, :handler, :failed],
+      %{count: 1},
+      meta(state, %{what: what, message: message, reason: reason})
     )
   end
 

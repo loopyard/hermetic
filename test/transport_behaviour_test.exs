@@ -61,6 +61,10 @@ defmodule Hermetic.TransportBehaviourTest do
       end
     end
 
+    # Its own option, which Hermetic would otherwise refuse as unknown.
+    @impl true
+    def options, do: [:marked]
+
     @impl true
     def private!(_where, opts, _role) do
       if Keyword.get(opts, :marked) != true, do: raise(ArgumentError, "not marked")

@@ -25,7 +25,7 @@ defmodule Hermetic.SecurityTest do
   end
 
   defp listen(opts) do
-    defaults = [contract: V1, router: ServerRouter, transport: :tcp, port: 0]
+    defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
 
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
@@ -36,7 +36,7 @@ defmodule Hermetic.SecurityTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: V1, transport: :tcp, host: "127.0.0.1", port: port]
+    defaults = [contract: V1, transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -261,6 +261,7 @@ defmodule Hermetic.SecurityTest do
         Hermetic.Peer.init(
           contract: V1,
           transport: :tcp,
+          anyone: true,
           host: "x",
           port: 1,
           secret: "passwordpassword"
