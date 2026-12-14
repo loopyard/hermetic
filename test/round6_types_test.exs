@@ -4,8 +4,8 @@ defmodule Hermetic.Round6TypesTest do
   `shared/2`, `diff/2`, `Codec.valid?/2`, `Codec.reply/2`, the router's
   compile checks and `Hermetic.Canonical`.
 
-  Tests tagged `@tag :red` fail against ae77341 and each shows a bug;
-  run the rest with `mix test --exclude red`.
+  The tests under "was red" failed against ae77341, each a bug; they now
+  hold the fix.
   """
   use ExUnit.Case, async: true
   use ExUnitProperties
@@ -40,7 +40,7 @@ defmodule Hermetic.Round6TypesTest do
   # RED
   # ======================================================================
 
-  describe "red" do
+  describe "was red" do
     # RED, medium. Scenario: a `{:map, fields}` type with a field named twice,
     # `{:map, [a: :integer, a: :integer]}`, compiles. valid? checks
     # `map_size(v) == length(fields)` and then each listed field, so the
@@ -51,13 +51,10 @@ defmodule Hermetic.Round6TypesTest do
     # long map, or after a merge), and nothing warns. Fix: fields!/3 raises
     # a CompileError on a repeated field name (for message fields, reply
     # fields, hellos and maps alike).
-    @tag :red
-    test "a map type with a field named twice lets an undescribed key through" do
-      t = {:map, [a: :integer, a: :integer]}
-      big = Bitwise.bsl(1, 4_000)
-
-      for stowaway <- [self(), make_ref(), big, %{deep: [[[[[]]]]]}] do
-        refute valid?(t, %{a: 1, b: stowaway}), inspect(stowaway)
+    test "a map type with a field named twice is a compile error" do
+      # Was: it compiled, and the second slot let an undescribed key through.
+      assert_raise CompileError, ~r/field :a is given twice/, fn ->
+        valid?({:map, [a: :integer, a: :integer]}, %{a: 1})
       end
     end
 
@@ -71,7 +68,6 @@ defmodule Hermetic.Round6TypesTest do
     # (S1, C1 in spirit). Messages are not hurt: the peer splits them into
     # name and args before dispatch. Fix: refuse a one-tuple in
     # split/1 (`tuple_size(tuple) > 1`), or normalise it to the bare atom.
-    @tag :red
     test "a field-less reply is only its bare name, never a one-tuple" do
       c = contract("call :ask, [], from: :client, reply: [refused: [], ok: [n: :integer]]")
       entry = c.__hermetic__(:messages).ask
@@ -87,7 +83,6 @@ defmodule Hermetic.Round6TypesTest do
     # first as Keyword semantics read. Here `min: 0` is ignored and
     # -50 is accepted. Impact: a bound that reads as enforced isn't. Fix:
     # a repeated option is a CompileError.
-    @tag :red
     test "an option written twice is a compile error, not a quiet choice" do
       assert compile_error?("cast :a, [n: {:integer, min: 0, min: -100}], from: :client")
     end
@@ -99,7 +94,6 @@ defmodule Hermetic.Round6TypesTest do
     # `max:`: the field silently gets the 65,536 default. The comment above
     # @options promises a typo can't leave a field unbounded. Fix: raise on
     # any element that isn't `{atom, integer}`.
-    @tag :red
     test "an option that isn't key: integer is a compile error" do
       assert compile_error?("cast :a, [b: {:binary, [1024]}], from: :client")
       assert compile_error?("cast :a, [b: {:string, [{:max, 5, 6}]}], from: :client")
@@ -111,7 +105,6 @@ defmodule Hermetic.Round6TypesTest do
     # who writes `cast :x, [...], from: :client, reply: [ok: []]` believes
     # it answers; nothing says otherwise. Fix: message!/2 and hello/2
     # accept only `from:` (and `reply:` for a call).
-    @tag :red
     test "a message or hello option it doesn't take is a compile error" do
       assert compile_error?("cast :a, [], from: :client, reply: [ok: []]")
       assert compile_error?("call :a, [], from: :client, reply: [ok: []], timeout: 5")
@@ -126,7 +119,6 @@ defmodule Hermetic.Round6TypesTest do
     # must route it. Impact: dead contract entries, a call that always
     # ends :bad_reply. Fix: names are atoms other than nil/true/false, and
     # unique, checked in message!/2.
-    @tag :red
     test "a reply named twice, or a name no message can carry, is a compile error" do
       assert compile_error?("call :a, [], from: :client, reply: [ok: [], ok: [n: :integer]]")
       assert compile_error?(~s|call :a, [], from: :client, reply: [{"ok", []}]|)
@@ -143,19 +135,16 @@ defmodule Hermetic.Round6TypesTest do
     # _}`, `one_of` values and pins aren't, and defaults aren't filled in.
     # Fix: in type!/3 fill in defaults (or drop ones equal to them) and
     # sort map fields; sort pins (or require a map) before the digest.
-    @tag :red
     test "a default written out is the same type" do
       assert type(:string) == type({:string, max: 65_536})
     end
 
-    @tag :red
     test "a map type's fields in another order are the same type" do
       a = contract("cast :s, [m: {:map, [a: :integer, b: :string]}], from: :client")
       b = contract("cast :s, [m: {:map, [b: :string, a: :integer]}], from: :client")
       assert Contract.diff(a, b).shared == ["s"]
     end
 
-    @tag :red
     test "pins in another order are the same pins" do
       a = contract("cast :s, [], from: :client", "name: :r6, pins: [unit: :cents, scale: 2]")
       b = contract("cast :s, [], from: :client", "name: :r6, pins: [scale: 2, unit: :cents]")
@@ -167,7 +156,6 @@ defmodule Hermetic.Round6TypesTest do
     # replace the first's and `__hermetic__/1` is defined twice; Elixir
     # only warns of redundant clauses. Here the name "first" is silently
     # lost. Fix: __using__ raises if @hermetic_opts is already set.
-    @tag :red
     test "using the DSL twice is a compile error" do
       assert compile_error?(
                "use Hermetic.Contract, name: :second\n  cast :s, [], from: :client",

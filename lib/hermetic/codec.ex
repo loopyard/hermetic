@@ -21,6 +21,19 @@ defmodule Hermetic.Codec do
   @min_int -Bitwise.bsl(1, 63)
   @max_int Bitwise.bsl(1, 63) - 1
 
+  @doc false
+  # What a type's options are when not given, so a contract that writes a
+  # default out is the same type as one that leaves it.
+  def defaults,
+    do: %{
+      string: [max: @default_bytes],
+      binary: [max: @default_bytes],
+      integer: [min: @min_int, max: @max_int],
+      list: [max: @default_items],
+      map_of: [max: @default_items],
+      plain: [max: @default_plain]
+    }
+
   @type entry :: %{
           kind: :call | :cast,
           name: atom(),
@@ -81,7 +94,9 @@ defmodule Hermetic.Codec do
 
   defp split(name) when is_atom(name) and name not in [nil, true, false], do: {:ok, name, []}
 
-  defp split(tuple) when is_tuple(tuple) and tuple_size(tuple) > 0 do
+  # A message or reply with no fields is its bare name, never a one-tuple:
+  # `{:refused}` would reach a caller's `case` that matches `:refused`.
+  defp split(tuple) when is_tuple(tuple) and tuple_size(tuple) > 1 do
     case Tuple.to_list(tuple) do
       [name | values] when is_atom(name) -> {:ok, name, values}
       _ -> {:error, :not_a_message}

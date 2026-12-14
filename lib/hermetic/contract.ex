@@ -96,6 +96,12 @@ defmodule Hermetic.Contract do
 
   defmacro __using__(opts) do
     quote do
+      if Module.has_attribute?(__MODULE__, :hermetic_opts),
+        do:
+          raise(CompileError,
+            description: "#{inspect(__MODULE__)}: use Hermetic.Contract once per module"
+          )
+
       import Hermetic.Contract, only: [call: 2, call: 3, cast: 2, cast: 3, hello: 2]
       Module.register_attribute(__MODULE__, :hermetic_messages, accumulate: true)
       Module.register_attribute(__MODULE__, :hermetic_hellos, accumulate: true)
@@ -120,6 +126,15 @@ defmodule Hermetic.Contract do
 
   @doc "What one side says when it connects: `from: :client` or `from: :server`."
   defmacro hello(fields, opts) do
+    case Keyword.keys(opts) -- [:from] do
+      [] ->
+        :ok
+
+      extra ->
+        raise CompileError,
+          description: "hello takes only from:, not #{inspect(extra)}"
+    end
+
     quote do
       @hermetic_hellos {unquote(Keyword.fetch!(opts, :from)), unquote(fields)}
     end
@@ -148,7 +163,15 @@ defmodule Hermetic.Contract do
           raise CompileError, description: "#{inspect(env.module)}: name: #{inspect(other)}"
       end
 
-    pins = Keyword.get(opts, :pins, [])
+    # Pins as a keyword list mean the same in any order.
+    pins =
+      case Keyword.get(opts, :pins, []) do
+        pins when is_list(pins) and pins != [] ->
+          if Keyword.keyword?(pins), do: Enum.sort(pins), else: pins
+
+        pins ->
+          pins
+      end
 
     unless Hermetic.Codec.plain?(pins),
       do:
@@ -307,7 +330,20 @@ defmodule Hermetic.Contract do
   end
 
   @doc false
-  def message!(module, {kind, name, fields, opts}) when kind in @kinds and is_atom(name) do
+  def message!(module, {kind, name, fields, opts})
+      when kind in @kinds and is_atom(name) and name not in [nil, true, false] do
+    allowed = if kind == :call, do: [:from, :reply], else: [:from]
+
+    case Keyword.keys(opts) -- allowed do
+      [] ->
+        :ok
+
+      extra ->
+        raise CompileError,
+          description:
+            "#{inspect(module)}: #{kind} #{name} takes #{inspect(allowed)}, not #{inspect(extra)}"
+    end
+
     from = Keyword.get(opts, :from)
 
     unless from in @roles or (from == :either and kind == :cast),
@@ -321,12 +357,22 @@ defmodule Hermetic.Contract do
     replies =
       case kind do
         :call ->
-          opts
-          |> Keyword.get(:reply, [])
-          |> Enum.map(fn {reply, reply_fields} ->
+          declared = Keyword.get(opts, :reply, [])
+
+          Enum.each(declared, fn
+            {reply, _} when is_atom(reply) and reply not in [nil, true, false] ->
+              :ok
+
+            other ->
+              raise CompileError,
+                description: "#{inspect(module)}: #{name}: #{inspect(other)} is not reply: fields"
+          end)
+
+          unique!(module, name, "reply", Enum.map(declared, &elem(&1, 0)))
+
+          Map.new(declared, fn {reply, reply_fields} ->
             {reply, fields!(module, reply, reply_fields)}
           end)
-          |> Map.new()
 
         :cast ->
           nil
@@ -338,7 +384,26 @@ defmodule Hermetic.Contract do
     %{kind: kind, name: name, from: from, fields: fields!(module, name, fields), replies: replies}
   end
 
+  def message!(module, {kind, name, _fields, _opts}),
+    do:
+      raise(CompileError,
+        description: "#{inspect(module)}: #{kind} #{inspect(name)}: a message is named by an atom"
+      )
+
+  defp unique!(module, name, what, names) do
+    case names -- Enum.uniq(names) do
+      [] ->
+        :ok
+
+      [twice | _] ->
+        raise CompileError,
+          description: "#{inspect(module)}: #{name}: #{what} #{inspect(twice)} is given twice"
+    end
+  end
+
   defp fields!(module, name, fields) when is_list(fields) do
+    unique!(module, name, "field", for({field, _} <- fields, do: field))
+
     Enum.map(fields, fn
       {field, type} when is_atom(field) ->
         {field, type!(module, name, type)}
@@ -393,7 +458,11 @@ defmodule Hermetic.Contract do
   def type!(module, name, {:list, type, opts}) when is_list(opts),
     do: {:list, type!(module, name, type), options!(module, name, :list, opts)}
 
-  def type!(module, name, {:map, fields}), do: {:map, fields!(module, name, fields)}
+  # A map's fields are named, so their order means nothing: sorted, the
+  # same map written in another order is the same type.
+  def type!(module, name, {:map, fields}),
+    do: {:map, module |> fields!(name, fields) |> Enum.sort()}
+
   def type!(module, name, {:optional, type}), do: {:optional, type!(module, name, type)}
 
   def type!(module, name, type),
@@ -403,18 +472,28 @@ defmodule Hermetic.Contract do
       )
 
   defp options!(module, name, type, opts) do
-    for {key, value} <- opts do
-      unless key in @options[type] and is_integer(value),
-        do:
-          raise(CompileError,
-            description:
-              "#{inspect(module)}: #{name}: #{inspect({key, value})} is not an option of " <>
-                "#{type} (it takes #{inspect(@options[type])}, as integers)"
-          )
-    end
+    Enum.each(opts, fn
+      {key, value} when is_atom(key) and is_integer(value) ->
+        unless key in @options[type], do: bad_option!(module, name, type, {key, value})
+
+      other ->
+        bad_option!(module, name, type, other)
+    end)
+
+    unique!(module, name, "option", Keyword.keys(opts))
+    defaults = Map.get(Hermetic.Codec.defaults(), type, [])
 
     # Sorted, so the same options written in another order are the same
-    # type, in the shape and on the wire.
-    Enum.sort(opts)
+    # type, in the shape and on the wire; and a default written out is
+    # left out, so it is the same type as one that leaves it.
+    opts |> Enum.reject(&(&1 in defaults)) |> Enum.sort()
   end
+
+  defp bad_option!(module, name, type, option),
+    do:
+      raise(CompileError,
+        description:
+          "#{inspect(module)}: #{name}: #{inspect(option)} is not an option of " <>
+            "#{type} (it takes #{inspect(@options[type])}, as integers)"
+      )
 end
