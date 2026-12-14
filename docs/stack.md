@@ -10,7 +10,7 @@ under it for one thing, and is tested on its own (see
 | router | which function answers which message | `Hermetic.Router` |
 | contract | what may cross: every message, field and reply, with sizes, and a fingerprint of all of it | `Hermetic.Contract` |
 | codec | bytes to terms and back, refusing anything the contract doesn't describe; never makes an atom | `Hermetic.Codec` |
-| handshake | whether the two contracts match and what they share, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Peer` |
+| handshake | whether the two contracts match and what they share, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Handshake` |
 | link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` (the behaviour), one module per link: `Hermetic.Transport.InMemory` (`:memory`), `.Local` (`:local`), `.TCP` (`:tcp`), `.TLS` (`:ssl`) |
 
 The layers above the link are the same whatever the link is. A peer in
