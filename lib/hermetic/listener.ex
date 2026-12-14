@@ -22,6 +22,14 @@ defmodule Hermetic.Listener do
       type: :supervisor
     }
 
+  # The most runs of one id remembered as replaced.
+  @retired 16
+
+  # How long an id's replaced runs are remembered once it has gone: as
+  # long as its client might take to notice a drop and dial again.
+  defp grace(opts),
+    do: Keyword.get(opts, :dead_after, 45_000) + Keyword.get(opts, :heartbeat, 15_000)
+
   @doc "Where it listens: its port; for `:local` its path, for `:memory` its address."
   def port(listener), do: GenServer.call(listener, :port)
 
@@ -48,7 +56,17 @@ defmodule Hermetic.Listener do
 
         me = self()
         acceptor = spawn_link(fn -> accept(listen, sup, me, opts) end)
-        {:ok, %{listen: listen, sup: sup, acceptor: acceptor, ids: %{}, pids: %{}, retired: %{}}}
+
+        {:ok,
+         %{
+           listen: listen,
+           sup: sup,
+           acceptor: acceptor,
+           ids: %{},
+           pids: %{},
+           retired: %{},
+           grace: grace(opts)
+         }}
 
       {:error, reason} ->
         {:stop, reason}
@@ -105,7 +123,7 @@ defmodule Hermetic.Listener do
   # replaced is turned away: that client missed being told (it was stuck,
   # or the frame was lost) and would otherwise evict its replacement.
   def handle_call({:register, id, pid, reaper, instance}, from, state) do
-    if instance != nil and Map.get(state.retired, id) == instance,
+    if instance != nil and instance in Map.get(state.retired, id, []),
       do: {:reply, {:error, :replaced}, state},
       else: register(id, pid, reaper, instance, from, state)
   end
@@ -120,8 +138,12 @@ defmodule Hermetic.Listener do
             {_id, _reaper, ^instance} ->
               state
 
+            {_id, _reaper, nil} ->
+              state
+
             {_id, _reaper, old_instance} ->
-              %{state | retired: Map.put(state.retired, id, old_instance)}
+              retired = Enum.take([old_instance | Map.get(state.retired, id, [])], @retired)
+              %{state | retired: Map.put(state.retired, id, retired)}
           end
 
         _ ->
@@ -156,15 +178,29 @@ defmodule Hermetic.Listener do
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
     {{id, _reaper, _instance}, pids} = Map.pop(state.pids, pid, {nil, nil, nil})
 
-    # When an id's connection goes, nothing of it is kept: not even which
-    # run of it was replaced, so `retired` holds only ids connected now.
-    {ids, retired} =
+    # When an id's connection goes, which runs of it were replaced is kept
+    # a while longer: long enough for its client to come back from an
+    # ordinary drop, which a run replaced earlier must not then evict. It
+    # is forgotten only once the id has stayed away that long.
+    ids =
       case Map.get(state.ids, id) do
-        ^pid -> {Map.delete(state.ids, id), Map.delete(state.retired, id)}
-        _ -> {state.ids, state.retired}
+        ^pid ->
+          if Map.has_key?(state.retired, id),
+            do: Process.send_after(self(), {:forget, id}, state.grace)
+
+          Map.delete(state.ids, id)
+
+        _ ->
+          state.ids
       end
 
-    {:noreply, %{state | ids: ids, pids: pids, retired: retired}}
+    {:noreply, %{state | ids: ids, pids: pids}}
+  end
+
+  def handle_info({:forget, id}, state) do
+    if Map.has_key?(state.ids, id),
+      do: {:noreply, state},
+      else: {:noreply, %{state | retired: Map.delete(state.retired, id)}}
   end
 
   # The acceptor ends only when the listening socket has gone, whatever

@@ -31,8 +31,8 @@ defmodule Hermetic.Round6Test do
   connection), and a client refused `:replaced` while redialing telling
   its watchers. Plus one more look at the handshake's refusals.
 
-  Tests tagged `:red` fail at ae77341; each says the scenario, the
-  impact, a severity and a fix. The rest are attacks that failed, kept so
+  Four of these failed at ae77341; each says the scenario, the impact,
+  a severity and the fix, and now holds it. The rest are attacks that failed, kept so
   they stay failed.
   """
   use ExUnit.Case, async: false
@@ -116,7 +116,6 @@ defmodule Hermetic.Round6Test do
     # :replaced only after the server's proof, and better, MAC it like
     # :ready (`{:refused, :replaced, mac(secret, :refused, transcript,
     # "replaced")}`) so it can't be injected on plain TCP either.
-    @tag :red
     test "a stranger answering the dial with {:refused, :replaced} doesn't stop the client for good" do
       {:ok, fake} =
         :gen_tcp.listen(0, [
@@ -178,7 +177,6 @@ defmodule Hermetic.Round6Test do
     # still unconnected), or keep it with the id's newest instance: a
     # newcomer that is neither the current nor a newer instance is
     # refused. Memory stays bounded by ids connected or recently so.
-    @tag :red
     test "a frozen client doesn't evict its replacement after the replacement reconnects once" do
       at = address()
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
@@ -223,7 +221,6 @@ defmodule Hermetic.Round6Test do
     # Severity: low.
     # Fix: retired[id] as every instance replaced while the id stays
     # connected (a set, cleared as above), not only the last.
-    @tag :red
     test "a frozen client doesn't come back after two replacements" do
       at = address()
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
@@ -291,7 +288,7 @@ defmodule Hermetic.Round6Test do
       assert_receive {:hermetic, ^c, :down}, 2_000
 
       instance = :sys.get_state(c).instance
-      :sys.replace_state(listener, &%{&1 | retired: Map.put(&1.retired, "x", instance)})
+      :sys.replace_state(listener, &%{&1 | retired: Map.put(&1.retired, "x", [instance])})
 
       assert_receive {:hermetic, ^c, :replaced}, 2_000
       assert_receive {:replaced_event, %{reason: :replaced}}, 500
@@ -337,7 +334,6 @@ defmodule Hermetic.Round6Test do
     # nil) || put`). Specs crossing nodes can't be helped by any key
     # local to a BEAM; say so in the docs, or fail with a clear error
     # ("sealed in another BEAM") instead of ArgumentError.
-    @tag :red
     test "a listener sealed before :hermetic restarts can still be restarted by its supervisor" do
       Process.flag(:trap_exit, true)
 

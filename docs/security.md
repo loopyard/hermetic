@@ -36,7 +36,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Put words in Hermetic's mouth.** A failed call is one of the reasons Hermetic gives (`:refused`, `:busy`, `:no_route`, `:raised`, `:bad_reply`); anything else the other side sends is `:failed`. It can't make a call look as if it timed out or never left.
 
-**Speak alongside its replacement.** When a second connection claims the same id, the older one is told it was replaced and closed.
+**Speak alongside its replacement.** When a second connection claims the same id, the older one is told it was replaced and closed, and its handlers and casts stop at once. A run of a client that was replaced and missed being told (it was frozen, or the frame was lost) is turned away if it dials again, so it can't evict its replacement. A refusal from a server that hasn't proven itself is never taken as final, so a stranger answering a client's dial can't stop it.
 
 ## What it doesn't do
 
