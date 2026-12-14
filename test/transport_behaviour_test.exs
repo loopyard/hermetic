@@ -2,7 +2,7 @@ defmodule Hermetic.TransportBehaviourTest do
   @moduledoc """
   A link is a module. One of your own, passed as `transport:`, carries
   two peers as the built-in ones do; it alone says what keeps it
-  private.
+  private; and over TLS a connection says who the other end is.
   """
   use ExUnit.Case, async: false
 
@@ -10,12 +10,13 @@ defmodule Hermetic.TransportBehaviourTest do
   alias Hermetic.Transport
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @tls Path.expand("support/tls", __DIR__)
 
   defmodule Marked do
     @moduledoc """
     TCP on loopback, with every frame marked: a frame that isn't is
-    refused. Only the callbacks a link must have: no handshake, binding
-    or unlisten of its own. Private only when asked to be
+    refused. Only the callbacks a link must have: no handshake, binding,
+    identity or unlisten of its own. Private only when asked to be
     (`marked: true`), so its own rule is the one that holds.
     """
     @behaviour Hermetic.Transport
@@ -142,6 +143,7 @@ defmodule Hermetic.TransportBehaviourTest do
 
       assert {:ok, ^s} = Transport.handshake(s, 1_000)
       assert Transport.binding(s) == <<>>
+      assert Transport.identity(s) == %{link: Marked, certificate: nil}
 
       :ok = Transport.send(c, "one")
       assert {:ok, "one"} = Transport.recv(s, 1_000)
@@ -165,6 +167,75 @@ defmodule Hermetic.TransportBehaviourTest do
                      "transport must be :memory, :local, :ssl or :tcp, got #{inspect(kind)}",
                      fn -> Transport.private!(kind, nil, [], :client) end
       end
+    end
+  end
+
+  describe "identity" do
+    defp der(file) do
+      [{:Certificate, der, _}] = :public_key.pem_decode(File.read!(Path.join(@tls, file)))
+      der
+    end
+
+    defp pair(server, client) do
+      {:ok, l} = Transport.listen(:ssl, 0, socket: server)
+      {:ok, port} = Transport.port(l)
+      on_exit(fn -> Transport.close(l) end)
+
+      # The client end is handed to this process: a socket closes when its owner goes.
+      me = self()
+
+      task =
+        Task.async(fn ->
+          with {:ok, c} <- Transport.connect(:ssl, "localhost", port, [socket: client], 5_000),
+               :ok <- Transport.give(c, me),
+               do: {:ok, c}
+        end)
+
+      {:ok, s} = Transport.accept(l, 5_000)
+      {:ok, s} = Transport.handshake(s, 5_000)
+      {:ok, c} = Task.await(task)
+      {s, c}
+    end
+
+    test "over TLS: the client sees the server's certificate; the server sees none" do
+      {s, c} =
+        pair(
+          [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"],
+          verify: :verify_peer,
+          cacertfile: ~c"#{@tls}/ca.pem"
+        )
+
+      assert Transport.identity(c) == %{link: :ssl, certificate: der("cert.pem")}
+      assert Transport.identity(s) == %{link: :ssl, certificate: nil}
+    end
+
+    test "over TLS: a server that asks sees the client's certificate" do
+      {s, _c} =
+        pair(
+          [
+            certfile: ~c"#{@tls}/cert.pem",
+            keyfile: ~c"#{@tls}/key.pem",
+            verify: :verify_peer,
+            fail_if_no_peer_cert: true,
+            cacertfile: ~c"#{@tls}/ca.pem"
+          ],
+          verify: :verify_peer,
+          cacertfile: ~c"#{@tls}/ca.pem",
+          certfile: ~c"#{@tls}/cert.pem",
+          keyfile: ~c"#{@tls}/key.pem"
+        )
+
+      assert Transport.identity(s) == %{link: :ssl, certificate: der("cert.pem")}
+    end
+
+    test "nil over every other link" do
+      {:ok, l} = Transport.listen(:tcp, 0, [])
+      {:ok, port} = Transport.port(l)
+      task = Task.async(fn -> Transport.connect(:tcp, "localhost", port, [], 1_000) end)
+      {:ok, s} = Transport.accept(l, 1_000)
+      {:ok, _c} = Task.await(task)
+      assert Transport.identity(s) == %{link: :tcp, certificate: nil}
+      Transport.close(l)
     end
   end
 end

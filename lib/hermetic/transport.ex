@@ -87,6 +87,12 @@ defmodule Hermetic.Transport do
   """
   @type reason :: term()
 
+  @typedoc """
+  Who the other end is, as the link knows it: the link, and for TLS the
+  certificate the other end presented (DER), if it presented one.
+  """
+  @type identity :: %{link: kind(), certificate: binary() | nil}
+
   # ---- the behaviour ----
 
   @doc "Dial. `host` and `port` are the client's `host:` and `port:`; `opts` all its options."
@@ -136,6 +142,9 @@ defmodule Hermetic.Transport do
   """
   @callback binding(socket()) :: binary()
 
+  @doc "The other end's certificate (DER), or nil. Default: nil."
+  @callback identity(socket()) :: %{certificate: binary() | nil}
+
   @doc "What a message to the socket's owner is: a frame, a close, an error, or not its."
   @callback classify(socket(), message :: term()) ::
               {:data, binary()} | :closed | {:error, reason()} | :other
@@ -146,7 +155,7 @@ defmodule Hermetic.Transport do
   """
   @callback private!(where :: host() | nil, opts :: keyword(), Hermetic.Contract.role()) :: :ok
 
-  @optional_callbacks unlisten: 1, handshake: 2, binding: 1
+  @optional_callbacks unlisten: 1, handshake: 2, binding: 1, identity: 1
 
   @links %{tcp: TCP, ssl: TLS, local: Local, memory: InMemory}
 
@@ -249,6 +258,19 @@ defmodule Hermetic.Transport do
   @spec binding(t()) :: binary()
   def binding(%__MODULE__{mod: mod, socket: s}),
     do: if(exports?(mod, :binding, 1), do: mod.binding(s), else: <<>>)
+
+  @doc """
+  Who the other end of a connection is, as the link knows it. Over TLS,
+  the certificate it presented (DER), or nil if it presented none (a
+  client, unless the server asked for one); nil over every other link.
+  """
+  @spec identity(t()) :: identity()
+  def identity(%__MODULE__{mod: mod, kind: kind, socket: s}) do
+    %{certificate: certificate} =
+      if exports?(mod, :identity, 1), do: mod.identity(s), else: %{certificate: nil}
+
+    %{link: kind, certificate: certificate}
+  end
 
   @doc "Whether a listening socket is still open."
   @spec open?(t()) :: boolean()

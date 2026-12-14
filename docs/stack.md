@@ -87,12 +87,16 @@ send and read one frame, hand a socket to another process, cap the frame
 size, and say which messages are its frames. The facade wraps what they
 return. A link that needs nothing after accepting, has no channel
 binding, and knows nothing of who is at the other end can leave
-`handshake` and `binding` out. The one callback it must think
+`handshake`, `binding` and `identity` out. The one callback it must think
 hard about is `private!`: it is the only thing standing between an
 option and a link that isn't private, and Hermetic asks nothing else of
 it. Peers dial a link of your own with `host:` and `port:`, and the
 built-in links' helpers in `Hermetic.Transport.Options` are there to
 make its sockets behave like theirs.
+
+`Hermetic.Transport.identity/1` says who the other end is, as the link
+knows it: over TLS, the certificate it presented, if any. Nothing in
+Hermetic acts on it yet.
 
 ## Telling which is which
 

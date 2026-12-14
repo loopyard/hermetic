@@ -110,6 +110,15 @@ defmodule Hermetic.Transport.TLS do
   end
 
   @impl true
+  @spec identity(:ssl.sslsocket()) :: %{certificate: binary() | nil}
+  def identity(socket) do
+    case :ssl.peercert(socket) do
+      {:ok, der} -> %{certificate: der}
+      {:error, _} -> %{certificate: nil}
+    end
+  end
+
+  @impl true
   @spec classify(:ssl.sslsocket(), term()) ::
           {:data, binary()} | :closed | {:error, Transport.reason()} | :other
   def classify(socket, {:ssl, socket, data}), do: {:data, data}
