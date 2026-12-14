@@ -255,13 +255,13 @@ If the connection drops after you cast, you are handed the casts the other side 
 
 So if a message must arrive, plan for it. Send it again when the connection is back and make the handler safe to run twice, or have each side ask the other for its current state when they reconnect.
 
-### Fields are positional
+### Arguments go in order, like any function call
 
-A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run.
+A message is a tuple: `{:transfer, from, to, cents}`. Write `{:transfer, to, from, cents}` by mistake and it is still a valid message, because both are strings. This is the same mistake as calling `transfer(to, from, cents)`, and the contract can't catch it for the same reason the compiler can't. The two sides can never disagree about the order, since they share the contract.
 
-### You learn a message isn't shared when you send it
+### An older peer doesn't have your newer message
 
-A message only one side describes fails with `{:error, :not_shared}`. Keep the contract in a package both applications depend on, and test the messages you rely on ([docs/evolving.md](docs/evolving.md) has a lock-file test).
+Add a message to the contract and deploy one side first. The two still connect and everything they both have still works. Sending the new message returns `{:error, :not_shared}`, and nothing goes over the wire. You find that out when you send it, not when you connect, so keep the contract in one package both applications depend on. [docs/evolving.md](docs/evolving.md) has a test that fails the build when a message you rely on stops being shared.
 
 ### A peer is one process
 
