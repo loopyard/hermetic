@@ -55,9 +55,13 @@ both sides can share a folder.
 
 **Across a network, LAN included: `transport: :ssl`
 (`Hermetic.Transport.TLS`).** You trust nothing
-between the two machines. TLS 1.3 (only: Hermetic refuses older) encrypts, the certificate says who the
-server is, and the handshake's proof is bound to the TLS session, so a
-relay in the middle can't pass it on.
+between the two machines. TLS 1.3 (only: Hermetic refuses older) encrypts,
+and the handshake's proof is bound to the TLS session, so a relay in the
+middle can't pass it on. It needs no certificates: a listener given none
+makes its own, a client given nothing to check one against doesn't, and
+the `secret:` proves each end. Give certificates and they are checked as
+well, and say who the server (and, asked for, the client) is. With
+neither a secret nor certificates it won't start.
 
 **Across a network that encrypts already: `transport: :tcp,
 unencrypted: :network_encrypts`.** WireGuard, Fly's private network. The
