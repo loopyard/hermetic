@@ -112,11 +112,45 @@ The two work together. Use distribution inside a cluster of machines you own, an
 
 ## What you get
 
+Three parts, stacked. Each one only knows the one below it.
+
+```
+ your code      GiftCards.charge(card, cents)
+ ────────────────────────────────────────────
+ contract       what may be said, and by whom
+ router         which function answers it
+ ────────────────────────────────────────────
+ connection     call, cast, monitor
+                handshake, heartbeats,
+                reconnects, acknowledgements
+ ────────────────────────────────────────────
+ link           TLS, TCP, Unix socket, memory
+```
+
+The connection alone would carry any Erlang term, which is what makes distributed Erlang unsafe with a stranger. The contract is the list of what you agreed to accept, and it is why the other machine can't call whatever it likes. The contract code doesn't know about connections and the link doesn't know about contracts ([a test](test/layers_test.exs) holds the code to that), so either could be used without the other.
+
 **A contract.** Messages, their fields and types, which side may send each, and the replies a call may get. Both sides share it. It is only description, so no code crosses the wire.
 
 **A check on every frame.** Each frame is decoded with `[:safe]`, so a peer can't create atoms, then checked against the contract. A wrong type, an oversized field, an extra field, a pid, a reference or a function is refused before your code runs. A refused call is answered `{:error, :refused}`, a refused cast is dropped and logged, and the connection stays up. A frame that isn't a term at all closes it.
 
+```elixir
+# The contract says: cents: {:integer, min: 1, max: 50_000}
+Hermetic.call(hq, {:charge, card, 450})        # sent
+Hermetic.call(hq, {:charge, card, 9_999_999})  # {:error, {:invalid, _}}, never sent
+Hermetic.call(hq, {:charge, card, self()})     # {:error, {:invalid, _}}, never sent
+# A peer that sends either one anyway, with its own client, is answered {:error, :refused}.
+```
+
 **A router.** Which function answers which message, checked when it compiles. A message with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error.
+
+```elixir
+defmodule Coffee.Headquarters do
+  use Hermetic.Router, contract: Coffee.Protocol, role: :server
+
+  call :charge, GiftCards, :charge   # GiftCards.charge/2 must exist
+  call :refund, GiftCards, :refund   # compile error: the contract has no :refund
+end
+```
 
 **Calls that say what happened.** `call/3` returns `{:ok, reply}` or `{:error, reason}`, and the reason says what you can know. `:disconnected` means the call never left, so asking again is safe. `:interrupted` and `:timeout` mean it was sent and may have run. `:refused` means the other side's contract turned it down.
 
@@ -227,9 +261,54 @@ Messages both ways over a WebSocket, with heartbeats and reconnects. You could b
 
 **Why not:** it is more than the job needs: a web server, a WebSocket and a serializer between two BEAMs. A payload can be anything, and nothing checks it against a contract, so that part would still be yours to write.
 
-## Prior art
+## This has been tried before
 
-The ideas are old. The link, where calls and one-way sends arrive in order or the stream breaks and tells you, is Liskov and Shrira's call-streams (1988). Acknowledging a cast once it is handled, not when it arrives, follows Saltzer, Reed and Clark's end-to-end argument (1984). The limit on outstanding casts is AMQP 1.0's credit. [docs/prior-art.md](docs/prior-art.md) goes back to 1972, and says why the earlier attempts didn't last.
+Most of these ideas are older than Erlang. They didn't fail because they were wrong.
+
+### MIT, 1972
+
+Michael Schroeder's thesis, "Cooperation of Mutually Suspicious Subsystems in a Computer Utility", named the problem: two programs that must work together and neither may assume the other behaves. It was about protection rings on one Multics machine; the phrase outlived them.
+
+### Mainframes, early 1980s
+
+IBM's LU 6.2 (APPC) let programs on different machines hold conversations, and gave them a `CONFIRM` verb: ask the other program to acknowledge, and wait for `CONFIRMED`. That's an application-level acknowledgement, the thing TCP can't give you, forty years ago. It lived and died with SNA networks.
+
+### Xerox, 1984
+
+Birrell and Nelson's "Implementing Remote Procedure Calls" made a remote call look like a local one, building on Xerox's Courier. It shaped everything after it, including the mistake of pretending the network isn't there.
+
+### The transputer, 1980s
+
+In occam, every channel declared a protocol: the exact structure of every message it could carry, checked by the compiler. A contract on the wire, enforced before the program ran. It went down with the transputer.
+
+### MIT, 1984 and 1988
+
+Saltzer, Reed and Clark's "End-to-End Arguments in System Design" showed that only the two ends can know a thing was done: no acknowledgement lower down can say so. Liskov and Shrira's "Promises" then gave Argus call-streams: calls and one-way sends over a stream, delivered in order exactly once, or the stream *breaks* and every call without a reply is told. That is Hermetic's link, nearly word for word, and where its acknowledged casts come from.
+
+### Sun, 1994
+
+Waldo, Wyant, Wollrath and Kendall's "A Note on Distributed Computing" argued that systems hiding the difference between local and remote calls fail at robustness, because partial failure and latency don't go away when you hide them. CORBA and its cousins proved them right.
+
+### SafeErlang, 1997 to 1999
+
+Brown and Sahlin extended Erlang so remotely sourced code could run under a policy restricting what it may call. It needed changes to the runtime, was prototyped as a layer over OTP, and was never adopted.
+
+### UBF, 2002
+
+Joe Armstrong's contract checker, placed between client and server, checking every interaction is legal. Erlang's own co-creator, solving this exact problem. A UBF contract is also a state machine: which messages are legal depends on what was said before. Hermetic's is not, on purpose: a state would have to survive a reconnect, and a connection that drops is the ordinary case here. It stayed a niche format while the world went to HTTP and JSON.
+
+### Why they didn't last
+
+They were tied to platforms that died (SNA, the transputer). They hid the network instead of admitting it (RPC, CORBA). They needed changes to the runtime (SafeErlang). Or they bet on their own format against the web's (UBF).
+
+### Why now
+
+- Both ends speak Elixir, so the contract needs no translation between languages, which is where most of IDL's pain lived.
+- The BEAM already has the right semantics. Processes, monitors and timeouts assume failure, so Hermetic doesn't hide the network: every call says ok, error, timeout, interrupted or disconnected. That's Waldo's lesson, taken.
+- It's a library, not a runtime change.
+- TLS is free, and dialing out over it goes through almost any network.
+- Running pieces of one application on machines you don't control (edge nodes, agents, relays) is now ordinary.
+- Elixir is gaining a type system, and a contract is exactly what one could check.
 
 ## Status
 
