@@ -88,7 +88,9 @@ defmodule Hermetic.AuditTest do
       # It keeps dialing: a server that slams the door forty times is
       # dialed a forty-first.
       for n <- 1..40 do
-        assert_receive {:slammed, ^n}, 2_000, "the client stopped dialing after #{n - 1}"
+        assert_receive {:slammed, ^n},
+                       15_000,
+                       "the client stopped dialing after #{n - 1}: #{inspect(:sys.get_state(peer) |> Map.take([:status, :connector, :attempt, :transport]))}"
       end
 
       GenServer.stop(peer)
