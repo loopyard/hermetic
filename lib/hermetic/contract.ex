@@ -151,6 +151,17 @@ defmodule Hermetic.Contract do
               "shape. For one that means something new, change a name or a pin"
         )
 
+    case Keyword.keys(opts) -- [:name, :pins] do
+      [] ->
+        :ok
+
+      unknown ->
+        raise CompileError,
+          description:
+            "#{inspect(env.module)}: use Hermetic.Contract takes name: and pins:, " <>
+              "not #{Enum.map_join(unknown, ", ", &"#{&1}:")}"
+    end
+
     name =
       case Keyword.get(opts, :name, env.module) do
         name when is_atom(name) and name not in [nil, true, false] ->
@@ -163,15 +174,8 @@ defmodule Hermetic.Contract do
           raise CompileError, description: "#{inspect(env.module)}: name: #{inspect(other)}"
       end
 
-    # Pins as a keyword list mean the same in any order.
-    pins =
-      case Keyword.get(opts, :pins, []) do
-        pins when is_list(pins) and pins != [] ->
-          if Keyword.keyword?(pins), do: Enum.sort(pins), else: pins
-
-        pins ->
-          pins
-      end
+    # Pins as a keyword list mean the same in any order, at any depth.
+    pins = opts |> Keyword.get(:pins, []) |> sorted_keywords()
 
     unless Hermetic.Codec.plain?(pins),
       do:
@@ -230,6 +234,14 @@ defmodule Hermetic.Contract do
     end
   end
 
+  defp sorted_keywords([_ | _] = list) do
+    if Keyword.keyword?(list),
+      do: list |> Enum.map(fn {k, v} -> {k, sorted_keywords(v)} end) |> Enum.sort(),
+      else: list
+  end
+
+  defp sorted_keywords(other), do: other
+
   defp hellos!(module, declared) do
     for {from, _} <- declared, from not in @roles do
       raise CompileError,
@@ -239,7 +251,8 @@ defmodule Hermetic.Contract do
     for role <- @roles, into: %{} do
       case for({^role, fields} <- declared, do: fields) do
         [] -> {role, nil}
-        [fields] -> {role, fields!(module, :hello, fields)}
+        # A hello is a map: its fields' order means nothing.
+        [fields] -> {role, module |> fields!(:hello, fields) |> Enum.sort()}
         _ -> raise CompileError, description: "#{inspect(module)}: two hellos from #{role}"
       end
     end
@@ -450,8 +463,9 @@ defmodule Hermetic.Contract do
   def type!(module, name, {type, opts}) when type in @scalars and is_list(opts),
     do: {type, options!(module, name, type, opts)}
 
-  def type!(_module, _name, {:one_of, values} = type) when is_list(values) and values != [],
-    do: type
+  # A set of values: their order, or one written twice, means nothing.
+  def type!(_module, _name, {:one_of, values}) when is_list(values) and values != [],
+    do: {:one_of, values |> Enum.uniq() |> Enum.sort()}
 
   def type!(module, name, {:list, type}), do: {:list, type!(module, name, type), []}
 
