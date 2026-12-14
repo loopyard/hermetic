@@ -109,10 +109,11 @@ defmodule Hermetic.CodecLawsTest do
       """
     )
 
-    # As asked (requires only is_integer(n)) this law is false: with a
-    # negative max, which Contract.type!/3 accepts, the empty list is
-    # valid, and length([]) = 0 > max. Counterexample: n = -1, v = [].
-    # Proved here for a max of zero or more.
+    # Without n >= 0 this law is false for valid?/2 itself: with a negative
+    # max the empty list is valid, and length([]) = 0 > max (n = -1, v = []).
+    # Contract.type!/3 now refuses a negative max:, so every type it
+    # produces has n >= 0; the law ranges over valid?/2's inputs, not only
+    # type!/3's, so it keeps the condition.
     law(list_bound(type, n, v),
       requires: is_integer(n) and n >= 0 and Codec.valid?({:list, type, [max: n]}, v),
       ensures: proper?(v) and length(v) <= n and all_valid?(type, v),
