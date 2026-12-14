@@ -44,8 +44,9 @@ defmodule Hermetic.Round3StressTest do
   Round three: the round-two rewrites raced. The in-BEAM socket's
   pairing, backpressure and hand-off; `:local` paths claimed and given
   back; a listener that stops when it can't accept; handlers linked to
-  their peer, across reconnects. Each red says the scenario, the impact,
-  a severity and a fix. Timing-sensitive ones run their scenario many
+  their peer, across reconnects. Six failed at bdc89da; each says the
+  scenario, the impact, a severity and the fix, and now holds it.
+  Timing-sensitive ones run their scenario many
   times and report how many runs went wrong.
   """
   use ExUnit.Case, async: false
@@ -298,7 +299,6 @@ defmodule Hermetic.Round3StressTest do
     # connection ending (`case ... {:error, r} -> down(state, r)`), and
     # the same for `handshaken`/`next` in up/1; or check for a send that
     # failed before re-arming.
-    @tag :red
     test "both sides streaming, neither able to read: each peer goes down, neither crashes" do
       {bad, examples} =
         trials(4, fn _ ->
@@ -390,7 +390,6 @@ defmodule Hermetic.Round3StressTest do
     # Hermetic.Local: Registry frees a dead owner's unique key at once on
     # the next register. Or link the Listen to its owner and have it
     # unregister first thing on the owner's exit.
-    @tag :red
     test "is restarted by its supervisor at its address, under a burst of dialers" do
       Process.flag(:trap_exit, true)
 
@@ -452,7 +451,6 @@ defmodule Hermetic.Round3StressTest do
     # Transport.unlisten(:local): skip the file and the Registry when
     # sockname fails, and remember the path from listen instead of
     # asking the socket for it.
-    @tag :red
     test "a listener whose listening socket is gone stops as {:shutdown, {:not_accepting, _}}" do
       Process.flag(:trap_exit, true)
 
@@ -510,7 +508,6 @@ defmodule Hermetic.Round3StressTest do
     # Fix: have the peer's wait for :hermetic_go also take {:EXIT, _, _}
     # from its parent (stop at once); and make register/2 treat a
     # listener that is gone as a refusal ({:error, :closed}), not an exit.
-    @tag :red
     test "a listener that stops mid-handshakes leaves no peer, and no peer crashes" do
       Process.flag(:trap_exit, true)
 
@@ -695,7 +692,6 @@ defmodule Hermetic.Round3StressTest do
     # the folder, e.g. :file.read_link_all walk or `realpath` via the
     # folder's {dev, inode}) plus the base name, or key by the socket
     # file's {major_device, inode} instead of the spelled path.
-    @tag :red
     test "a busy listener's socket is not taken through another spelling of its path" do
       {bad, examples} =
         trials(5, fn i ->
@@ -874,7 +870,6 @@ defmodule Hermetic.Round3StressTest do
     # something the listener can stop; or move sends out of the peer
     # process (a writer process per connection), so the peer stays able
     # to handle :replaced and its heartbeat while a send waits.
-    @tag :red
     test "a replaced connection blocked in a send: its handlers don't run on beside its replacement's" do
       test = self()
       at = address()

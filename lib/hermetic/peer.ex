@@ -225,6 +225,10 @@ defmodule Hermetic.Peer do
             Transport.close(transport)
             {:stop, :normal, state}
         end
+
+      # Its supervisor stopping, before the socket came.
+      {:EXIT, _from, reason} ->
+        {:stop, reason, state}
     after
       @hello_ms -> {:stop, :normal, state}
     end
@@ -419,7 +423,7 @@ defmodule Hermetic.Peer do
            {:ok, shared} <- shared(state.contract, their_print == print, shape),
            :ok <- Codec.hello(state.contract.__hermetic__(:hello)[:client], their),
            {:ok, id, assigns} <- authenticate(state.opts, their),
-           :ok <- register(state.opts, id),
+           :ok <- register(state.opts, id, state.reaper),
            shape =
              Codec.encode(if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))),
            ready = {:ready, shape, mac(secret, :ready, transcript, shape)},
@@ -536,16 +540,32 @@ defmodule Hermetic.Peer do
       :error
   end
 
-  defp register(opts, id) do
+  # The listener can be stopping while this handshake finishes; then
+  # there is nothing to register with, and the client is turned away.
+  defp register(opts, id, reaper) do
     case Keyword.get(opts, :listener) do
-      nil -> :ok
-      listener -> GenServer.call(listener, {:register, id, self()})
+      nil ->
+        :ok
+
+      listener ->
+        try do
+          GenServer.call(listener, {:register, id, self(), reaper})
+        catch
+          :exit, _ -> {:error, :closing}
+        end
     end
   end
 
   defp up(state) do
-    :ok = Transport.handshaken(state.transport, state.opts)
-    :ok = Transport.next(state.transport)
+    with :ok <- Transport.handshaken(state.transport, state.opts),
+         :ok <- Transport.next(state.transport) do
+      went_up(state)
+    else
+      {:error, reason} -> down(state, reason)
+    end
+  end
+
+  defp went_up(state) do
     {:ok, inbox} = Task.start_link(fn -> inbox(state.router) end)
     state = %{state | status: :up, last_heard: now(), inbox: inbox}
     tell(state, :up)
@@ -844,8 +864,12 @@ defmodule Hermetic.Peer do
           {:ok, envelope} ->
             case arrived(envelope, state) do
               {:ok, state} ->
-                :ok = Transport.next(t)
-                {:noreply, state}
+                # The socket can be gone by now: a send that timed out
+                # while handling this frame closed it.
+                case Transport.next(t) do
+                  :ok -> {:noreply, state}
+                  {:error, reason} -> {:noreply, down(state, reason)}
+                end
 
               {:close, reason, state} ->
                 {:noreply, down(state, reason)}
@@ -1029,6 +1053,12 @@ defmodule Hermetic.Peer do
       {:handler, pid} ->
         Process.monitor(pid)
         reap(ref, MapSet.put(handlers, pid))
+
+      # The connection was replaced: its handlers go now, even if the
+      # peer is too busy (stuck in a send) to hear it was.
+      :reap ->
+        Enum.each(handlers, &Process.exit(&1, :kill))
+        reap(ref, handlers)
 
       {:DOWN, ^ref, :process, _, _} ->
         Enum.each(handlers, &Process.exit(&1, :kill))

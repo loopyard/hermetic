@@ -162,7 +162,7 @@ defmodule Hermetic.Transport do
   # queue is full from a socket file nothing listens on.
   def listen(:local, _port, opts) do
     path = option!(opts, :path)
-    key = Path.expand(path)
+    key = where(path)
     :global.trans({{__MODULE__, key}, self()}, fn -> claim(path, key, opts) end, [node()])
   end
 
@@ -186,6 +186,15 @@ defmodule Hermetic.Transport do
     end
   end
 
+  # A path however it is spelled (relative, through a symlinked folder):
+  # its folder's device and inode, and its name.
+  defp where(path) do
+    case File.stat(Path.dirname(path)) do
+      {:ok, %{major_device: dev, inode: inode}} -> {dev, inode, Path.basename(path)}
+      {:error, _} -> {:unknown, Path.expand(path)}
+    end
+  end
+
   defp claim(path, key, opts) do
     base =
       [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++
@@ -202,7 +211,7 @@ defmodule Hermetic.Transport do
       with :ok <- File.chmod(path, 0o600),
            {:ok, %{uid: mine, inode: inode}} <- File.lstat(path),
            {:ok, %{uid: ^mine}} <- File.stat(dir) do
-        {:ok, _} = Registry.register(Hermetic.Local, key, inode)
+        {:ok, _} = Registry.register(Hermetic.Local, key, {inode, Path.expand(path)})
         {:ok, %__MODULE__{kind: :local, socket: socket}}
       else
         _ ->
@@ -215,7 +224,7 @@ defmodule Hermetic.Transport do
 
   defp held_here(path, key) do
     with {:ok, %{inode: inode}} <- File.lstat(path),
-         true <- Enum.any?(Registry.lookup(Hermetic.Local, key), &(elem(&1, 1) == inode)) do
+         true <- Enum.any?(Registry.lookup(Hermetic.Local, key), &match?({_, {^inode, _}}, &1)) do
       {:error, {:in_use, path}}
     else
       _ -> :ok
@@ -227,17 +236,16 @@ defmodule Hermetic.Transport do
   this listener's: one that another listener has since put at the path
   stays.
   """
-  def unlisten(%__MODULE__{kind: :local, socket: s} = t) do
-    path = with {:ok, {:local, path}} <- :inet.sockname(s), do: to_string(path)
+  def unlisten(%__MODULE__{kind: :local} = t) do
     close(t)
+    me = self()
 
-    with path when is_binary(path) <- path,
-         {:ok, %{inode: inode}} <- File.lstat(path),
-         true <- {self(), inode} in Registry.lookup(Hermetic.Local, Path.expand(path)) do
-      File.rm(path)
+    for key <- Registry.keys(Hermetic.Local, me),
+        {^me, {inode, path}} <- Registry.lookup(Hermetic.Local, key) do
+      with {:ok, %{inode: ^inode}} <- File.lstat(path), do: File.rm(path)
+      Registry.unregister(Hermetic.Local, key)
     end
 
-    Registry.unregister(Hermetic.Local, Path.expand(to_string(path)))
     :ok
   end
 

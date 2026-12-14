@@ -100,20 +100,30 @@ defmodule Hermetic.Listener do
   def handle_call(:peers, _from, state), do: {:reply, Map.to_list(state.ids), state}
   def handle_call({:whereis, id}, _from, state), do: {:reply, Map.get(state.ids, id), state}
 
-  def handle_call({:register, id, pid}, _from, state) do
+  def handle_call({:register, id, pid, reaper}, _from, state) do
     case Map.get(state.ids, id) do
-      nil -> :ok
-      ^pid -> :ok
-      old -> send(old, :replaced)
+      nil ->
+        :ok
+
+      ^pid ->
+        :ok
+
+      old ->
+        # Its handlers go at once, through its reaper: the old peer may be
+        # stuck in a send and not hear :replaced for a while.
+        send(old, :replaced)
+        with {_id, old_reaper} <- Map.get(state.pids, old), do: send(old_reaper, :reap)
     end
 
     Process.monitor(pid)
-    {:reply, :ok, %{state | ids: Map.put(state.ids, id, pid), pids: Map.put(state.pids, pid, id)}}
+
+    {:reply, :ok,
+     %{state | ids: Map.put(state.ids, id, pid), pids: Map.put(state.pids, pid, {id, reaper})}}
   end
 
   @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
-    {id, pids} = Map.pop(state.pids, pid)
+    {{id, _reaper}, pids} = Map.pop(state.pids, pid, {nil, nil})
 
     ids =
       case Map.get(state.ids, id) do
@@ -128,6 +138,10 @@ defmodule Hermetic.Listener do
   # the reason; a listener that can no longer accept stops, so whatever
   # supervises it can start it again.
   def handle_info({:EXIT, pid, reason}, %{acceptor: pid} = state),
+    do: {:stop, {:shutdown, {:not_accepting, reason}}, state}
+
+  # For :memory, the listening socket is a process, linked to this one.
+  def handle_info({:EXIT, pid, reason}, %{listen: %{kind: :memory, socket: {pid, _}}} = state),
     do: {:stop, {:shutdown, {:not_accepting, reason}}, state}
 
   def handle_info({:EXIT, _pid, reason}, state) when reason not in [:normal, :shutdown],
