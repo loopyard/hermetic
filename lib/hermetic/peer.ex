@@ -20,7 +20,9 @@ defmodule Hermetic.Peer do
       server -> client   :replaced (another connection took this identity;
                          the client stops reconnecting; one that missed
                          this and dials again is refused :replaced, known
-                         by `instance`, random for each run of a client)
+                         by `instance`, random for each run of a client:
+                         {:refused, :replaced, proof}, believed only
+                         under the server's proof)
 
   The `2` is the handshake's own revision. Each hello travels as the bytes
   of its term, so its proof can be checked before it is decoded. Until the
@@ -320,6 +322,19 @@ defmodule Hermetic.Peer do
             {:error, reason} -> refuse(t, reason)
           end
 
+        # Being told it was replaced stops a client for good, so it is
+        # believed only under the server's proof, made over this
+        # handshake. Bare, anyone on the path could have said it (having
+        # passed the real welcome along), and the client dials again.
+        {:refused, :replaced, mac} ->
+          case proven(secret, :refused, transcript, "replaced", mac) do
+            :ok -> refuse(t, {:refused, :replaced})
+            {:error, _} -> refuse(t, {:refused_before_proof, :replaced})
+          end
+
+        {:refused, :replaced} ->
+          refuse(t, {:refused_before_proof, :replaced})
+
         {:refused, reason} when is_atom(reason) ->
           refuse(t, {:refused, reason})
 
@@ -446,7 +461,9 @@ defmodule Hermetic.Peer do
            {:ok, shared} <- shared(state.contract, their_print == print, shape),
            :ok <- Codec.hello(state.contract.__hermetic__(:hello)[:client], their),
            {:ok, id, assigns} <- authenticate(state.opts, their),
-           :ok <- register(state.opts, id, state.reaper, instance),
+           :ok <-
+             register(state.opts, id, state.reaper, instance)
+             |> replaced_with_proof(secret, transcript),
            shape =
              Codec.encode(if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))),
            ready = {:ready, shape, mac(secret, :ready, transcript, shape)},
@@ -464,6 +481,12 @@ defmodule Hermetic.Peer do
             assigns: assigns
         })
 
+      {:error, {:replaced_with_proof, mac}} ->
+        Transport.send(t, Codec.encode({:refused, :replaced, mac}))
+        Hermetic.Telemetry.refused(state, :hello, :replaced)
+        Transport.close(t)
+        exit_soon(%{state | transport: nil})
+
       {:error, reason} when is_atom(reason) or is_tuple(reason) ->
         # Said as one atom: `{:bad_hello, :id}` goes as `:bad_hello`.
         reason = if is_tuple(reason), do: elem(reason, 0), else: reason
@@ -477,6 +500,13 @@ defmodule Hermetic.Peer do
         exit_soon(%{state | transport: nil})
     end
   end
+
+  # A run turned away as replaced is told so under a proof over this
+  # handshake: it will stop for good, and must know who said so.
+  defp replaced_with_proof({:error, :replaced}, secret, transcript),
+    do: {:error, {:replaced_with_proof, mac(secret, :refused, transcript, "replaced")}}
+
+  defp replaced_with_proof(other, _secret, _transcript), do: other
 
   # The client's proof, read as bytes; anything else is as good as a
   # wrong proof.

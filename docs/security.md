@@ -36,7 +36,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Put words in Hermetic's mouth.** A failed call is one of the reasons Hermetic gives (`:refused`, `:busy`, `:no_route`, `:raised`, `:bad_reply`); anything else the other side sends is `:failed`. It can't make a call look as if it timed out or never left.
 
-**Speak alongside its replacement.** When a second connection claims the same id, the older one is told it was replaced and closed, and its handlers and casts stop at once. A run of a client that was replaced and missed being told (it was frozen, or the frame was lost) is turned away if it dials again, so it can't evict its replacement. A refusal from a server that hasn't proven itself is never taken as final, so a stranger answering a client's dial can't stop it.
+**Speak alongside its replacement.** When a second connection claims the same id, the older one is told it was replaced and closed, and its handlers and casts stop at once. A run of a client that was replaced and missed being told (it was frozen, or the frame was lost) is turned away if it dials again, so it can't evict its replacement. Being told it was replaced is the one refusal that stops a client for good, so it is believed only under the server's proof, made over that handshake: said bare, before the welcome or after it, the client dials again. A stranger answering a client's dial, or passing the real server's welcome along, can't stop it. (The model of the handshake in `formal/handshake` found the second: the refusal after the welcome used to carry no proof.)
 
 ## What it doesn't do
 
@@ -44,7 +44,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Stop a relay over plain TCP.** A server a client is tricked into dialing can pass the handshake through to the real one, untouched, and then speak on the connection it opened: the proofs say who was there when it opened, nothing after. Over TLS this fails, because each proof covers the TLS session it was made on, and a relay has two. This is the same "someone on the path" as above, and the same answer: a network that encrypts, or TLS.
 
-**Tell clients apart.** Everyone with the secret is the same principal; the id comes from the hello and is the client's own claim. A client with the secret can claim another's id and replace its connection, and the client replaced doesn't reconnect: it stays down until your application restarts it. Per-node certificates will fix this.
+**Tell clients apart.** Everyone with the secret is the same principal; the id comes from the hello and is the client's own claim. A client with the secret can claim another's id and replace its connection, and the client replaced doesn't reconnect: it stays down until your application restarts it. It can also pass for the server: answer another client's dial, read its hello, whatever `authenticate:` would have checked included, and answer its calls. And the handshake doesn't name the server, so over plain TCP, or over TLS with certificates not checked against the name dialed, a client can be handed to a different server that holds the same secret and contract. Per-node certificates will fix this; RFC 9257 says the same of any key a group shares.
 
 **Rate-limit connections.** `max_peers` (1,000) bounds how many there are, including ones mid-handshake, so a flood of connections that never finish their hello can fill it for a few seconds at a time. Put a firewall or a private network in front of it.
 

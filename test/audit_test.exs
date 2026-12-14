@@ -104,6 +104,29 @@ defmodule Hermetic.AuditTest do
     end
   end
 
+  # Between a client and the real server: the hello and the welcome go
+  # through untouched, and then the client is told it was replaced.
+  defp meddle(listen, real, test, n) do
+    {:ok, c} = :gen_tcp.accept(listen)
+    {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", real, [:binary, packet: 4, active: false])
+
+    with {:ok, hello} <- :gen_tcp.recv(c, 0, 2_000),
+         :ok <- :gen_tcp.send(s, hello),
+         {:ok, welcome} <- :gen_tcp.recv(s, 0, 2_000),
+         :ok <- :gen_tcp.send(c, welcome),
+         {:ok, _proof} <- :gen_tcp.recv(c, 0, 2_000) do
+      for frame <- [{:refused, :replaced}, {:refused, :replaced, :crypto.strong_rand_bytes(32)}],
+          rem(n, 2) == rem(if(tuple_size(frame) == 2, do: 1, else: 0), 2),
+          do: :gen_tcp.send(c, :erlang.term_to_binary(frame))
+
+      send(test, {:meddled, n})
+    end
+
+    :gen_tcp.close(c)
+    :gen_tcp.close(s)
+    meddle(listen, real, test, n + 1)
+  end
+
   # Finish the handshake, then close at once, again and again.
   defp slam(listen, test, n \\ 1) do
     {:ok, s} = :ssl.transport_accept(listen)
@@ -291,6 +314,45 @@ defmodule Hermetic.AuditTest do
 
       for id <- ~w(a b c), do: :sys.resume(Hermetic.whereis(listener, id))
       Enum.each(clients, &GenServer.stop/1)
+      GenServer.stop(listener)
+    end
+  end
+
+  describe "S3: no one without the secret stops a client" do
+    # Found by the handshake's model (formal/handshake, refusal_authentic).
+    # Someone on the path passes the real server's welcome along, and
+    # then, in place of :ready, says {:refused, :replaced}. It carried no
+    # proof, and the client took it as final: down for good.
+    test "a refusal as replaced, passed off after the real welcome, is not believed" do
+      secret = :crypto.strong_rand_bytes(32)
+      {:ok, listener} = Hermetic.listen(contract: V1, port: 0, secret: secret)
+      real = Hermetic.port(listener)
+
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(listen)
+      test = self()
+
+      spawn_link(fn -> meddle(listen, real, test, 1) end)
+
+      {:ok, peer} =
+        Hermetic.connect(
+          contract: V1,
+          host: "127.0.0.1",
+          port: port,
+          secret: secret,
+          backoff: {10, 20}
+        )
+
+      Hermetic.monitor(peer)
+
+      # It dials again, and again.
+      assert_receive {:meddled, 1}, 5_000
+      assert_receive {:meddled, 2}, 5_000
+      assert_receive {:meddled, 3}, 5_000
+      refute_received {:hermetic, ^peer, :replaced}
+      assert Hermetic.info(peer).status == :down
+
+      GenServer.stop(peer)
       GenServer.stop(listener)
     end
   end
