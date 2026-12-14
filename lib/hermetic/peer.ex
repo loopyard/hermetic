@@ -258,8 +258,12 @@ defmodule Hermetic.Peer do
             # The peer may have stopped while this dialed; then the socket
             # has nowhere to go.
             case Transport.give(t, me) do
-              :ok -> send(me, {:connected, self(), t, shared, their})
-              {:error, _} -> Transport.close(t)
+              :ok ->
+                send(me, {:connected, self(), t, shared, their})
+
+              {:error, reason} ->
+                Transport.close(t)
+                send(me, {:not_connected, self(), {:handover, reason}})
             end
 
           {:error, reason} ->
@@ -600,10 +604,11 @@ defmodule Hermetic.Peer do
     if state.inbox, do: Process.exit(state.inbox, :kill)
     stop_handlers(state)
 
+    # Sent, and never answered: the other side may have run them.
     for {_ref, {from, entry, timer, started}} <- state.pending do
       cancel(timer)
-      GenServer.reply(from, {:error, :disconnected})
-      Hermetic.Telemetry.call(state, entry.name, started, {:error, :disconnected})
+      GenServer.reply(from, {:error, :interrupted})
+      Hermetic.Telemetry.call(state, entry.name, started, {:error, :interrupted})
     end
 
     # A client told it was replaced stops: another process holds its
@@ -672,14 +677,23 @@ defmodule Hermetic.Peer do
   def handle_call(_request, _from, %{status: status} = state) when status != :up,
     do: {:reply, {:error, :disconnected}, state}
 
-  def handle_call({:call, message, timeout}, from, state) do
+  # `by` is when the caller stops waiting. A request that waited in this
+  # mailbox past it (behind a write to a peer that had stopped reading) is
+  # not sent: its caller has been told :timeout and gone, and the other
+  # side would run a call no one is waiting on.
+  def handle_call({:call, message, by}, from, state) do
+    left = if by == :infinity, do: :infinity, else: by - now()
+
     case outgoing(state, :call, message) do
+      {:ok, _entry} when left != :infinity and left < 0 ->
+        {:reply, {:error, :timeout}, state}
+
       {:ok, entry} ->
         ref = state.next_ref
         send_frame(state, {:call, ref, message})
 
         timer =
-          if timeout != :infinity, do: Process.send_after(self(), {:call_timeout, ref}, timeout)
+          if left != :infinity, do: Process.send_after(self(), {:call_timeout, ref}, left)
 
         {:noreply,
          %{
@@ -696,8 +710,13 @@ defmodule Hermetic.Peer do
     end
   end
 
-  def handle_call({:cast, message}, _from, state) do
+  def handle_call({:cast, message, by}, _from, state) do
+    late = by < now()
+
     case outgoing(state, :cast, message) do
+      {:ok, _} when late ->
+        {:reply, {:error, :timeout}, state}
+
       {:ok, _} ->
         case send_frame(state, {:cast, message}) do
           :ok -> {:reply, :ok, state}
@@ -854,8 +873,10 @@ defmodule Hermetic.Peer do
 
   def handle_info({:hermetic_send_failed, _t, _reason}, state), do: {:noreply, state}
 
-  def handle_info({:DOWN, _mref, :process, pid, reason}, %{connector: pid} = state)
-      when reason != :normal do
+  # A connector says how it went before it ends, and that is taken first.
+  # One still waited for when it ends said nothing, however it ended: dial
+  # again, or this client would wait for it forever.
+  def handle_info({:DOWN, _mref, :process, pid, reason}, %{connector: pid} = state) do
     Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")
     {:noreply, retry(%{state | connector: nil})}
   end

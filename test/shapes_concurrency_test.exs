@@ -333,14 +333,20 @@ defmodule Hermetic.ShapesConcurrencyTest do
 
       # Answered on the old connection, cut off, or not shared on the new
       # one. Never :refused (sent where it wasn't shared), never a timeout.
-      assert Map.keys(results) -- [{:ok, :ok}, {:error, :disconnected}, {:error, :not_shared}] ==
+      assert Map.keys(results) --
+               [
+                 {:ok, :ok},
+                 {:error, :disconnected},
+                 {:error, :interrupted},
+                 {:error, :not_shared}
+               ] ==
                []
 
       assert results[{:error, :not_shared}] > 0
       assert results[{:ok, :ok}] > 0
     end
 
-    test "a call in flight when the connection drops is answered :disconnected, then the new shape applies" do
+    test "a call in flight when the connection drops is answered :interrupted, then the new shape applies" do
       at = address()
       {_, l1} = listen(address: at, contract: Plus, router: PlusServer)
       client = dial(address: at, contract: Plus, router: PlusClient)
@@ -350,7 +356,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       assert_receive {:hermetic, ^client, :up}
       task = Task.async(fn -> Hermetic.call(client, :ask2, 5_000) end)
       :ok = stop_supervised(l1)
-      assert Task.await(task) in [{:ok, :ok}, {:error, :disconnected}]
+      assert Task.await(task) in [{:ok, :ok}, {:error, :interrupted}]
 
       # The listener's server peers end just after it does: wait until the
       # client has seen its connection go before the new server starts.

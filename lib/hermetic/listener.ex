@@ -65,6 +65,7 @@ defmodule Hermetic.Listener do
            ids: %{},
            pids: %{},
            retired: %{},
+           away: %{},
            grace: grace(opts)
          }}
 
@@ -184,23 +185,31 @@ defmodule Hermetic.Listener do
     # is forgotten only once the id has stayed away that long.
     ids =
       case Map.get(state.ids, id) do
-        ^pid ->
-          if Map.has_key?(state.retired, id),
-            do: Process.send_after(self(), {:forget, id}, state.grace)
-
-          Map.delete(state.ids, id)
-
-        _ ->
-          state.ids
+        ^pid -> Map.delete(state.ids, id)
+        _ -> state.ids
       end
 
-    {:noreply, %{state | ids: ids, pids: pids}}
+    # Each going is marked, so only the timer of the last one forgets: an
+    # id that came back and went again is away from then, not from before.
+    away =
+      if not is_map_key(ids, id) and is_map_key(state.ids, id) and
+           is_map_key(state.retired, id) do
+        mark = make_ref()
+        Process.send_after(self(), {:forget, id, mark}, state.grace)
+        Map.put(state.away, id, mark)
+      else
+        state.away
+      end
+
+    {:noreply, %{state | ids: ids, pids: pids, away: away}}
   end
 
-  def handle_info({:forget, id}, state) do
-    if Map.has_key?(state.ids, id),
-      do: {:noreply, state},
-      else: {:noreply, %{state | retired: Map.delete(state.retired, id)}}
+  def handle_info({:forget, id, mark}, state) do
+    if not is_map_key(state.ids, id) and Map.get(state.away, id) == mark,
+      do:
+        {:noreply,
+         %{state | retired: Map.delete(state.retired, id), away: Map.delete(state.away, id)}},
+      else: {:noreply, state}
   end
 
   # The acceptor ends only when the listening socket has gone, whatever

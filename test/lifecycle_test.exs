@@ -123,7 +123,7 @@ defmodule Hermetic.LifecycleTest do
 
     # The connection drops while the client's handler for ref 0 is still running.
     Proxy.cut(proxy)
-    assert {:error, :disconnected} = Task.await(first)
+    assert {:error, :interrupted} = Task.await(first)
 
     assert eventually(fn ->
              new = Hermetic.whereis(listener, "c")

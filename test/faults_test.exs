@@ -55,7 +55,7 @@ defmodule Hermetic.FaultsTest do
     assert_receive {:slow_started, 300}, 1_000
     Proxy.cut(ctx.proxy)
 
-    assert {:error, :disconnected} = Task.await(task)
+    assert {:error, :interrupted} = Task.await(task)
     assert_receive {:hermetic, _, :down}, 1_000
     assert_receive {:hermetic, _, :up}, 2_000
     assert {:ok, {:granted, 1}} = Hermetic.call(ctx.peer, {:grant, "a"})

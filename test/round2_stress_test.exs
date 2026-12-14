@@ -988,7 +988,9 @@ defmodule Hermetic.Round2StressTest do
 
       assert results
              |> Map.keys()
-             |> Enum.all?(&(&1 in [{:ok, {:echo, 1}}, {:error, :disconnected}])),
+             |> Enum.all?(
+               &(&1 in [{:ok, {:echo, 1}}, {:error, :disconnected}, {:error, :interrupted}])
+             ),
              "unexpected call results: #{inspect(results)}"
     end
   end

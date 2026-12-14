@@ -734,7 +734,7 @@ defmodule Hermetic.Round3HandshakeTest do
       assert eventually(fn -> not Process.alive?(handler) end)
       :sys.resume(server)
 
-      assert {:error, :disconnected} = Task.await(caller)
+      assert {:error, :interrupted} = Task.await(caller)
       assert eventually(fn -> not Process.alive?(server) end)
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
     end

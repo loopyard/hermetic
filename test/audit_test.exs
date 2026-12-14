@@ -1,0 +1,243 @@
+defmodule Hermetic.AuditTest do
+  @moduledoc """
+  What a read of the whole library found, each as a test that failed
+  before its fix.
+  """
+  use ExUnit.Case, async: false
+
+  alias Hermetic.Test.{V1, Wire}
+
+  @tls Path.expand("support/tls", __DIR__)
+
+  defp eventually(fun, tries \\ 150) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
+  # A server by hand that fills the client's socket: it finishes the
+  # handshake and then reads nothing until told to.
+  defp deaf_server do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true, recbuf: 4_096])
+
+    {:ok, port} = :inet.port(listen)
+    test = self()
+
+    pid =
+      spawn_link(fn ->
+        {:ok, s} = :gen_tcp.accept(listen)
+        :ok = Wire.welcome(s)
+        :ok = Wire.send_term(s, Wire.ready())
+        send(test, :handshaken)
+
+        receive do
+          :read -> :ok
+        end
+
+        send(test, {:frames, drain(s, [])})
+      end)
+
+    {port, pid}
+  end
+
+  defp drain(s, acc) do
+    case :gen_tcp.recv(s, 0, 500) do
+      {:ok, frame} -> drain(s, [:erlang.binary_to_term(frame) | acc])
+      {:error, _} -> Enum.reverse(acc)
+    end
+  end
+
+  describe "F3: a client comes back by itself" do
+    # A server that finishes the handshake and closes at once, over and
+    # over, is dialed again each time. (A connector that could not hand
+    # its socket over used to end without a word, and the peer would have
+    # waited for it forever; nothing here makes a handover fail, so this
+    # holds the behaviour, and the connector now always says how it went.)
+    test "after a server that closes the moment the handshake is done" do
+      {:ok, listen} =
+        :ssl.listen(0, [
+          :binary,
+          packet: 4,
+          active: false,
+          reuseaddr: true,
+          versions: [:"tlsv1.3"],
+          certfile: ~c"#{@tls}/cert.pem",
+          keyfile: ~c"#{@tls}/key.pem"
+        ])
+
+      {:ok, {_, port}} = :ssl.sockname(listen)
+      test = self()
+
+      spawn_link(fn -> slam(listen, test) end)
+
+      {:ok, peer} =
+        Hermetic.connect(
+          contract: V1,
+          host: "localhost",
+          port: port,
+          transport: :ssl,
+          socket: [verify: :verify_peer, cacertfile: ~c"#{@tls}/ca.pem"],
+          backoff: {10, 20},
+          heartbeat: 50,
+          dead_after: 2_000
+        )
+
+      # It keeps dialing: a server that slams the door forty times is
+      # dialed a forty-first.
+      for n <- 1..40 do
+        assert_receive {:slammed, ^n}, 2_000, "the client stopped dialing after #{n - 1}"
+      end
+
+      GenServer.stop(peer)
+    end
+  end
+
+  defp until_call(s) do
+    case Wire.recv_term(s, 5_000) do
+      {:ok, {:call, _, _} = call} -> call
+      {:ok, _} -> until_call(s)
+    end
+  end
+
+  # Finish the handshake, then close at once, again and again.
+  defp slam(listen, test, n \\ 1) do
+    {:ok, s} = :ssl.transport_accept(listen)
+
+    with {:ok, s} <- :ssl.handshake(s, 2_000),
+         {:ok, frame} <- :ssl.recv(s, 0, 2_000),
+         {:hello, 2, _name, print, _nonce} = :erlang.binary_to_term(frame),
+         welcome =
+           {:welcome, print, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil},
+         :ok <- :ssl.send(s, :erlang.term_to_binary(welcome)),
+         {:ok, _proof} <- :ssl.recv(s, 0, 2_000),
+         :ok <- :ssl.send(s, :erlang.term_to_binary(Wire.ready())) do
+      :ssl.close(s)
+      send(test, {:slammed, n})
+    end
+
+    slam(listen, test, n + 1)
+  end
+
+  describe "C3: a caller can tell it didn't happen from it might have" do
+    # A call that waited in the peer's mailbox past its own timeout, behind
+    # a write to a server that had stopped reading, used to be sent when
+    # the write let go: asked of the server after its caller had been told
+    # {:error, :timeout} and gone.
+    test "a call whose caller gave up before it was sent is never sent" do
+      {port, server} = deaf_server()
+
+      {:ok, peer} =
+        Hermetic.connect(
+          contract: V1,
+          port: port,
+          host: "127.0.0.1",
+          heartbeat: 5_000,
+          dead_after: 20_000,
+          socket: [sndbuf: 4_096]
+        )
+
+      assert_receive :handshaken, 2_000
+      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+
+      # Fill the socket until a write blocks the peer.
+      big = String.duplicate("x", 60_000)
+
+      for _ <- 1..200 do
+        spawn(fn -> Hermetic.cast(peer, {:note, big}) end)
+      end
+
+      assert eventually(fn -> Hermetic.info(peer).status == :unresponsive end, 20)
+
+      assert {:error, :timeout} = Hermetic.call(peer, {:grant, "late.example"}, 100)
+
+      send(server, :read)
+      assert_receive {:frames, frames}, 30_000
+
+      refute Enum.any?(frames, &match?({:call, _, {:grant, "late.example"}}, &1)),
+             "the call was sent after its caller had been told :timeout"
+
+      GenServer.stop(peer)
+    end
+
+    test "a call cut off in flight is :interrupted; one never sent is :disconnected" do
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(listen)
+      test = self()
+
+      spawn_link(fn ->
+        {:ok, s} = :gen_tcp.accept(listen)
+        :ok = Wire.welcome(s)
+        :ok = Wire.send_term(s, Wire.ready())
+        # The call arrives, and the connection goes with it unanswered.
+        {:call, _ref, {:grant, "a.example"}} = until_call(s)
+        :gen_tcp.close(s)
+        :gen_tcp.close(listen)
+        send(test, :cut)
+      end)
+
+      {:ok, peer} =
+        Hermetic.connect(
+          contract: V1,
+          port: port,
+          host: "127.0.0.1",
+          backoff: {2_000, 2_000},
+          heartbeat: 100,
+          dead_after: 2_000
+        )
+
+      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+
+      # Sent, and then the connection ended: it may have run.
+      assert {:error, :interrupted} = Hermetic.call(peer, {:grant, "a.example"}, 5_000)
+      assert_receive :cut
+
+      # Down when asked: it never left.
+      assert {:error, :disconnected} = Hermetic.call(peer, {:grant, "a.example"}, 5_000)
+
+      GenServer.stop(peer)
+    end
+  end
+
+  describe "a run replaced is remembered while its id is away" do
+    # Each time an id's connection went, a timer was set to forget its
+    # replaced runs after the grace; the first to fire forgot them even if
+    # the id had come back and gone again a moment before.
+    test "for the whole grace after it last went, not after it first went" do
+      {:ok, listener} =
+        Hermetic.listen(contract: V1, port: 0, heartbeat: 100, dead_after: 300)
+
+      # Grace is dead_after + heartbeat: 400 ms.
+      reaper = spawn(fn -> Process.sleep(:infinity) end)
+      run = fn -> spawn(fn -> Process.sleep(:infinity) end) end
+
+      old = run.()
+      assert :ok = GenServer.call(listener, {:register, "x", old, reaper, "run-a"})
+
+      new = run.()
+      assert :ok = GenServer.call(listener, {:register, "x", new, reaper, "run-b"})
+
+      assert {:error, :replaced} =
+               GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
+
+      # run-b drops (the first timer starts), comes back, and drops again.
+      Process.exit(new, :kill)
+      Process.sleep(250)
+      again = run.()
+      assert :ok = GenServer.call(listener, {:register, "x", again, reaper, "run-b"})
+      Process.sleep(100)
+      Process.exit(again, :kill)
+
+      # 100 ms on, the first timer has fired; the id has been away 100 ms
+      # of its 400.
+      Process.sleep(100)
+
+      assert {:error, :replaced} =
+               GenServer.call(listener, {:register, "x", run.(), reaper, "run-a"})
+
+      GenServer.stop(listener)
+    end
+  end
+end
