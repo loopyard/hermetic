@@ -58,7 +58,7 @@ When code and this page disagree, one of them is wrong, and a test decides which
 
 ## Proven, not only tested
 
-**P1. The peer's life across reconnects is modelled and checked.** **Red.** A TLA+ model of a peer (dialing, up, down, replaced; calls pending and running) checked for C1, C2 and F4 under every interleaving. C2's bug would have been found here first.
+**P1. The peer's life across reconnects is modelled and checked.** A TLA+ model of two peers and a connection that drops (`formal/tla`), checked by TLC for C1, C2, C3, F4 and L2 under every interleaving of two calls over three connections, whichever side asks. With the handlers left running across a drop, as they once were, it finds C2's bug in fourteen steps. C3 holds one way only: an answer that says "never left" is never wrong, while one that says "it may have" is sometimes said of a call that didn't (a write that failed, a peer that ended with the request still waiting), which errs on the safe side. Not modelled yet: casts, heartbeats, `:replaced`, more than one handler at once.
 
 **P2. The races in the small pieces are explored exhaustively.** **Red.** Concuerror on the listener's register/replace and the peer's answer/DOWN ordering.
 
