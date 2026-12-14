@@ -9,10 +9,9 @@ defmodule Hermetic.Peer do
 
   ## On the wire
 
-      client -> server   {:hello, 2, contract_name, fingerprint, nonce}
-      server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
-      client -> server   {:proof, proof, bytes of {hello, shape | nil, instance}}
-      server -> client   {:ready, bytes of shape | nil, proof} | {:refused, reason}
+  The handshake, its frames and its proofs are `Hermetic.Handshake`'s.
+  Once it is done:
+
       either way         {:call, ref, message}
                          {:reply, ref, reply} | {:fail, ref, reason}
                          {:cast, message}
@@ -24,30 +23,20 @@ defmodule Hermetic.Peer do
                          {:refused, :replaced, proof}, believed only
                          under the server's proof)
 
-  The `2` is the handshake's own revision. Each hello travels as the bytes
-  of its term, so its proof can be checked before it is decoded. Until the
-  handshake is done, frames are capped at `max_hello` (64 KB).
-
-  When the fingerprints differ, each side sends its contract's shape (a
-  digest of each message, `Hermetic.Contract.shape/4`), the client with
-  its proof and the server with `:ready` and a proof of its own, each only
-  to a side that has proven itself, and both speak only the messages the two shapes
-  describe alike (`Hermetic.Contract.shared/2`).
+  When the fingerprints differed, both sides speak only the messages the
+  two shapes describe alike (`Hermetic.Contract.shared/2`).
 
   Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
   or not an envelope, ends the connection: a peer that sends one is broken
   or hostile. A call the contract does not allow is answered
   `{:fail, ref, :refused}`; a cast it does not allow is dropped and logged.
 
-  With a `secret:`, each side proves it holds it, with an HMAC over the
-  handshake: the contract's name and both fingerprints, both nonces, the sender's hello, and over TLS the TLS session
-  itself. The server proves itself first, and the client's hello goes
-  only to a server that has. The secret never crosses the wire, a
-  recorded handshake is no use later, and over TLS a proof made on one
-  connection is no use on another. Over plain TCP, someone who can sit in
-  the middle can relay a handshake and then speak on the connection: the
-  proof says who was there when it opened, nothing after. See
-  docs/security.md.
+  With a `secret:`, each side proves it holds it (see
+  `Hermetic.Handshake`). The server proves itself first, and the client's
+  hello goes only to a server that has. Over plain TCP, someone who can
+  sit in the middle can relay a handshake and then speak on the
+  connection: the proof says who was there when it opened, nothing after.
+  See docs/security.md.
 
   Calls are answered each in its own process, at most `max_calls` (100)
   at once; past that `:busy`. Casts are handled one at a time, in order;
@@ -62,16 +51,10 @@ defmodule Hermetic.Peer do
   use GenServer
   require Logger
 
-  alias Hermetic.{Codec, Frame, Router, Transport}
+  alias Hermetic.{Codec, Handshake, Router, Transport}
 
   @connect_ms 5_000
   @hello_ms 5_000
-
-  # The handshake's own revision, first in the client's hello. A change to
-  # the handshake gets a new number, and a peer that doesn't know it is
-  # refused (`:handshake`) instead of misread.
-  @revision 2
-  @any 0xFFFFFFFF
 
   # ---- starting ----
 
@@ -227,7 +210,7 @@ defmodule Hermetic.Peer do
     end
   end
 
-  # ---- the handshake ----
+  # ---- the handshake (Hermetic.Handshake) ----
 
   @impl true
   def handle_continue(:connect, state), do: {:noreply, connect(state)}
@@ -286,151 +269,17 @@ defmodule Hermetic.Peer do
     %{state | connector: pid}
   end
 
-  # The client's side of the handshake (see the moduledoc). Nothing the
-  # server sends is decoded until the server has proven itself (its
-  # welcome is read as bytes), and the client's hello is not sent until
-  # then.
+  # The client's side: dial, then the handshake, which closes the socket
+  # whenever it fails.
   defp handshake(opts, contract, hello, instance) do
     kind = Keyword.get(opts, :transport, :tcp)
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
     host = Keyword.get(opts, :host)
     port = Keyword.get(opts, :port)
-    secret = Keyword.get(opts, :secret)
-    name = contract.__hermetic__(:name)
-    print = contract.__hermetic__(:fingerprint)
-    nonce = :crypto.strong_rand_bytes(32)
 
     with {:ok, t} <- Transport.connect(kind, host, port, opts, timeout),
-         :ok <- Transport.handshaking(t, opts) |> close_on_error(t),
-         :ok <- Transport.send(t, Codec.encode({:hello, @revision, name, print, nonce})),
-         {:ok, frame} <- recv_or_close(t, timeout),
-         {:ok, their_print, theirs, their_nonce, mac} <- welcomed(t, frame),
-         transcript = transcript(t, name, print, their_print, nonce, their_nonce),
-         :ok <- proven(secret, :server, transcript, theirs, mac) |> refuse_on_error(t),
-         {:ok, their} <- open(contract, :server, theirs) |> refuse_on_error(t),
-         same = their_print == print,
-         mine =
-           Codec.encode({hello, if(same, do: nil, else: contract.__hermetic__(:shape)), instance}),
-         proof = {:proof, mac(secret, :client, transcript, mine), mine},
-         :ok <- Transport.send(t, Codec.encode(proof)),
-         {:ok, frame} <- recv_or_close(t, timeout),
-         {:ok, answer} <- decode_or_close(t, frame) do
-      case answer do
-        {:ready, bytes, mac} when is_binary(bytes) ->
-          with :ok <- proven(secret, :ready, transcript, bytes, mac),
-               {:ok, shape} <- Codec.decode(bytes),
-               {:ok, shared} <- ready(contract, same, shape) do
-            {:ok, t, shared, their, transcript}
-          else
-            {:error, reason} -> refuse(t, reason)
-          end
-
-        # Being told it was replaced stops a client for good, so it is
-        # believed only under the server's proof, made over this
-        # handshake. Bare, anyone on the path could have said it (having
-        # passed the real welcome along), and the client dials again.
-        {:refused, :replaced, mac} ->
-          case proven(secret, :refused, transcript, "replaced", mac) do
-            :ok -> refuse(t, {:refused, :replaced})
-            {:error, _} -> refuse(t, {:refused_before_proof, :replaced})
-          end
-
-        {:refused, :replaced} ->
-          refuse(t, {:refused_before_proof, :replaced})
-
-        {:refused, reason} when is_atom(reason) ->
-          refuse(t, {:refused, reason})
-
-        _ ->
-          refuse(t, :not_ready)
-      end
-    end
-  end
-
-  defp ready(_contract, true, nil), do: {:ok, :all}
-
-  defp ready(contract, false, shape) when shape != nil,
-    do: Hermetic.Contract.shared(contract, shape)
-
-  defp ready(_contract, _same, _shape), do: {:error, :not_ready}
-
-  # Read as bytes: the server hasn't proven itself yet, so nothing of its
-  # is decoded (see Hermetic.Frame).
-  defp welcomed(t, frame) do
-    welcome = [{:atom, :welcome}, {:binary, 0, 64}, {:binary, 0, @any}, {:binary, 32, 32}]
-
-    with :error <- Frame.read(frame, welcome ++ [{:mac, 64}]),
-         :error <- Frame.read(frame, [{:atom, :refused}, :atom]) do
-      refuse(t, :not_a_welcome)
-    else
-      {:ok, {:welcome, print, hello, nonce, mac}} -> {:ok, print, hello, nonce, mac}
-      # A real server refuses :replaced only after the client's proof, so
-      # one before the welcome is from whoever answered the dial, proven
-      # nothing, and is not taken as final: the client dials again.
-      {:ok, {:refused, :replaced}} -> refuse(t, {:refused_before_proof, :replaced})
-      {:ok, {:refused, reason}} -> refuse(t, {:refused, reason})
-    end
-  end
-
-  # What both proofs cover: the contract's name, both fingerprints, both
-  # nonces, and, over TLS, the TLS session itself. Each side's proof also
-  # covers what it sends with it (its hello, and the client's shape). So a
-  # proof can't be replayed into another handshake, a relay can't swap a
-  # fingerprint, and over TLS a proof made on one connection is no use on
-  # another.
-  defp transcript(t, name, client_print, server_print, client_nonce, server_nonce) do
-    Hermetic.Canonical.encode(
-      {name, client_print, server_print, client_nonce, server_nonce, Transport.binding(t)}
-    )
-  end
-
-  defp mac(nil, _side, _transcript, _hello), do: nil
-
-  defp mac(secret, side, transcript, hello) do
-    :crypto.mac(:hmac, :sha256, secret, [
-      "hermetic ",
-      Atom.to_string(side),
-      0,
-      <<byte_size(transcript)::32>>,
-      transcript,
-      hello
-    ])
-  end
-
-  # Checked over the bytes as they came, before they are decoded: someone
-  # without the secret can't make this side decode anything of theirs.
-  defp proven(nil, _side, _transcript, _hello, _mac), do: :ok
-
-  defp proven(secret, side, transcript, hello, mac) do
-    if is_binary(mac) and byte_size(mac) == 32 and
-         :crypto.hash_equals(mac, mac(secret, side, transcript, hello)),
-       do: :ok,
-       else: {:error, if(side == :client, do: :not_allowed, else: :server_not_proven)}
-  end
-
-  # The other side's hello: decoded, then checked against the contract.
-  defp open(contract, from, bytes) do
-    with {:ok, hello} <- Codec.decode(bytes),
-         :ok <- Codec.hello(contract.__hermetic__(:hello)[from], hello),
-         do: {:ok, hello}
-  end
-
-  defp recv_or_close(t, timeout), do: Transport.recv(t, timeout) |> close_on_error(t)
-  defp decode_or_close(t, frame), do: Codec.decode(frame) |> close_on_error(t)
-
-  defp close_on_error({:error, _} = error, t) do
-    Transport.close(t)
-    error
-  end
-
-  defp close_on_error(ok, _t), do: ok
-
-  defp refuse_on_error({:error, reason}, t), do: refuse(t, reason)
-  defp refuse_on_error(ok, _t), do: ok
-
-  defp refuse(t, reason) do
-    Transport.close(t)
-    {:error, reason}
+         {:ok, done} <- Handshake.client(t, opts, contract, hello, instance),
+         do: {:ok, t, done.shared, done.their_hello, done.transcript}
   end
 
   defp retry(state) do
@@ -441,141 +290,43 @@ defmodule Hermetic.Peer do
     %{state | attempt: state.attempt + 1}
   end
 
-  # The server's side. The client's hello arrives only with its proof,
-  # and is decoded only once the proof holds.
+  # The server's side. The handshake sends no refusal itself: it says
+  # which, and this sends it, tells :telemetry, and ends.
   defp welcome(state) do
     t = state.transport
-    secret = Keyword.get(state.opts, :secret)
 
-    result =
-      with {:ok, frame} <- Transport.recv(t, @hello_ms),
-           {:ok, name, their_print, nonce} <- first(frame, state.name),
-           print = state.contract.__hermetic__(:fingerprint),
-           mine = Codec.encode(state.hello),
-           server_nonce = :crypto.strong_rand_bytes(32),
-           transcript = transcript(t, name, their_print, print, nonce, server_nonce),
-           welcome =
-             {:welcome, print, mine, server_nonce, mac(secret, :server, transcript, mine)},
-           :ok <- Transport.send(t, Codec.encode(welcome)),
-           {:ok, frame} <- Transport.recv(t, @hello_ms),
-           {:ok, {:proof, mac, theirs}} <- proof(frame),
-           :ok <- proven(secret, :client, transcript, theirs, mac),
-           {:ok, {their, shape, instance}} <- opened(theirs),
-           {:ok, shared} <- shared(state.contract, their_print == print, shape),
-           :ok <- Codec.hello(state.contract.__hermetic__(:hello)[:client], their),
-           {:ok, id, assigns} <- authenticate(state.opts, their),
-           :ok <-
-             register(state.opts, id, state.reaper, instance)
-             |> replaced_with_proof(secret, transcript),
-           shape =
-             Codec.encode(if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))),
-           ready = {:ready, shape, mac(secret, :ready, transcript, shape)},
-           :ok <- Transport.send(t, Codec.encode(ready)) do
-        {:ok, shared, their, id, assigns, transcript}
-      end
+    callbacks = %{
+      authenticate: &authenticate(state.opts, &1),
+      register: &register(state.opts, &1, state.reaper, &2)
+    }
 
-    case result do
-      {:ok, shared, their, id, assigns, transcript} ->
+    case Handshake.server(t, state.opts, state.contract, state.hello, callbacks) do
+      {:ok, done} ->
         up(%{
           state
-          | shared: shared,
-            transcript: transcript,
-            their_hello: their,
-            id: id,
-            assigns: assigns
+          | shared: done.shared,
+            transcript: done.transcript,
+            their_hello: done.their_hello,
+            id: done.id,
+            assigns: done.assigns
         })
 
-      {:error, {:replaced_with_proof, mac}} ->
-        Transport.send(t, Codec.encode({:refused, :replaced, mac}))
-        Hermetic.Telemetry.refused(state, :hello, :replaced)
-        Transport.close(t)
-        exit_soon(%{state | transport: nil})
-
-      {:error, reason} when is_atom(reason) or is_tuple(reason) ->
-        # Said as one atom: `{:bad_hello, :id}` goes as `:bad_hello`.
-        reason = if is_tuple(reason), do: elem(reason, 0), else: reason
-        Transport.send(t, Codec.encode({:refused, reason}))
+      {:refuse, frame, reason} ->
+        Transport.send(t, Codec.encode(frame))
         Hermetic.Telemetry.refused(state, :hello, reason)
         Transport.close(t)
         exit_soon(%{state | transport: nil})
 
-      _ ->
+      {:error, _} ->
         Transport.close(t)
         exit_soon(%{state | transport: nil})
     end
   end
-
-  # A run turned away as replaced is told so under a proof over this
-  # handshake: it will stop for good, and must know who said so.
-  defp replaced_with_proof({:error, :replaced}, secret, transcript),
-    do: {:error, {:replaced_with_proof, mac(secret, :refused, transcript, "replaced")}}
-
-  defp replaced_with_proof(other, _secret, _transcript), do: other
-
-  # The client's proof, read as bytes; anything else is as good as a
-  # wrong proof.
-  defp proof(frame) do
-    case Frame.read(frame, [{:atom, :proof}, {:mac, 64}, {:binary, 0, @any}]) do
-      {:ok, proof} -> {:ok, proof}
-      :error -> {:error, :not_allowed}
-    end
-  end
-
-  # The client's first frame, read as bytes (see Hermetic.Frame).
-  defp first(<<131, 80, _::binary>>, _name), do: {:error, :compressed}
-
-  defp first(frame, name) do
-    hello = [{:atom, :hello}, :int, {:binary, 0, @any}, {:binary, 0, 64}, {:binary, 32, 32}]
-
-    case Frame.read(frame, hello) do
-      {:ok, first} ->
-        hello(first, name)
-
-      :error ->
-        case Frame.head(frame, 5, [{:atom, :hello}, :int]) do
-          {:ok, [:hello, revision]} when revision != @revision -> {:error, :handshake}
-          _ -> {:error, :not_a_hello}
-        end
-    end
-  end
-
-  defp hello({:hello, @revision, name, print, nonce}, name)
-       when is_binary(print) and byte_size(print) <= 64 and is_binary(nonce) and
-              byte_size(nonce) == 32,
-       do: {:ok, name, print, nonce}
-
-  defp hello({:hello, @revision, name, _print, _nonce}, name), do: {:error, :not_a_hello}
-  defp hello({:hello, @revision, _other, _print, _nonce}, _name), do: {:error, :wrong_contract}
-  defp hello({:hello, _revision, _, _, _}, _name), do: {:error, :handshake}
-  defp hello(_first, _name), do: {:error, :not_a_hello}
 
   defp exit_soon(state) do
     send(self(), :stop)
     state
   end
-
-  # What a proven client sent with its proof: its hello and, when its
-  # fingerprint differs from ours, its shape.
-  defp opened(bytes) do
-    case Codec.decode(bytes) do
-      {:ok, {hello, shape}} ->
-        {:ok, {hello, shape, nil}}
-
-      {:ok, {hello, shape, instance}} when is_binary(instance) and byte_size(instance) <= 32 ->
-        {:ok, {hello, shape, instance}}
-
-      {:ok, _} ->
-        {:error, :bad_hello}
-
-      error ->
-        error
-    end
-  end
-
-  defp shared(_contract, true, nil), do: {:ok, :all}
-  defp shared(_contract, true, _shape), do: {:error, :bad_hello}
-  defp shared(_contract, false, nil), do: {:error, :contract_mismatch}
-  defp shared(contract, false, shape), do: Hermetic.Contract.shared(contract, shape)
 
   defp authenticate(opts, hello) do
     case Keyword.get(opts, :authenticate) do
@@ -869,7 +620,7 @@ defmodule Hermetic.Peer do
     )
 
     if state.status == :up,
-      do: send_frame(state, {:replaced, mac(secret(state), :replaced, state.transcript, "")})
+      do: send_frame(state, Handshake.replaced_frame(secret(state), state.transcript))
 
     {:noreply, down(state, :replaced)}
   end
@@ -1002,10 +753,9 @@ defmodule Hermetic.Peer do
   # write to a plain TCP connection, it ends the connection and no more,
   # and the client dials again.
   defp arrived({:replaced, mac}, %{role: :client} = state) do
-    case proven(secret(state), :replaced, state.transcript, "", mac) do
-      :ok -> {:close, :replaced, state}
-      {:error, _} -> {:close, :not_an_envelope, state}
-    end
+    if Handshake.replaced?(secret(state), state.transcript, mac),
+      do: {:close, :replaced, state},
+      else: {:close, :not_an_envelope, state}
   end
 
   defp arrived({:call, ref, message}, state) when is_integer(ref) do
