@@ -48,10 +48,41 @@ defmodule Hermetic.Transport do
 
   defstruct [:kind, :socket]
 
+  @typedoc "What carries a connection."
+  @type kind :: :memory | :local | :tcp | :ssl
+
+  @typedoc """
+  An open connection or listening socket. A `:memory` listener's socket is
+  its process and the frame cap of the ends it accepts.
+  """
+  @type t :: %__MODULE__{
+          kind: kind(),
+          socket:
+            :gen_tcp.socket()
+            | :ssl.sslsocket()
+            | Memory.socket()
+            | {Memory.listen(), pos_integer()}
+        }
+
+  @typedoc "A name or address to dial or bind."
+  @type host :: String.t() | charlist() | :inet.ip_address()
+
+  @typedoc "Where a listener is: a port, a socket file's path, or a `:memory` address."
+  @type where :: :inet.port_number() | String.t() | Memory.address()
+
+  @typedoc """
+  Why a socket operation failed: what `:gen_tcp`, `:ssl` or
+  `Hermetic.Transport.Memory` gave (`:ssl`'s own reasons are any term),
+  `:not_tls13`, or for a `:local` listener a tuple naming the path.
+  """
+  @type reason :: term()
+
   @doc """
   Dial: `address:` in this BEAM for `:memory`, `path:` on this machine for
   `:local`, else `host:port`. `opts` are passed to the socket.
   """
+  @spec connect(kind(), host() | nil, :inet.port_number() | nil, keyword(), timeout()) ::
+          {:ok, t()} | {:error, reason()}
   def connect(:memory, _host, _port, opts, timeout) do
     with {:ok, socket} <-
            Memory.connect(
@@ -116,6 +147,7 @@ defmodule Hermetic.Transport do
   defp tls13(t), do: {:ok, t}
 
   @doc "The address for `host`: IPv4 if it has one, else IPv6."
+  @spec resolve(host()) :: {:ok, :inet.ip_address()} | {:error, :inet.posix()}
   def resolve(host) when is_tuple(host), do: {:ok, host}
 
   def resolve(host) when is_binary(host) or is_list(host) do
@@ -149,6 +181,7 @@ defmodule Hermetic.Transport do
   (a socket file left there by a listener that is gone is replaced; one
   that something still answers on is not); else on `port` (0 for any).
   """
+  @spec listen(kind(), :inet.port_number(), keyword()) :: {:ok, t()} | {:error, reason()}
   def listen(:memory, _port, opts) do
     with {:ok, listen} <- Memory.listen(option!(opts, :address), opts),
          do: {:ok, %__MODULE__{kind: :memory, socket: {listen, max_frame(opts)}}}
@@ -246,6 +279,7 @@ defmodule Hermetic.Transport do
   this listener's: one that another listener has since put at the path
   stays, and so do other listeners' in the same process.
   """
+  @spec unlisten(t()) :: :ok | {:error, reason()}
   def unlisten(%__MODULE__{kind: :local, socket: socket} = t) do
     close(t)
     me = self()
@@ -265,6 +299,7 @@ defmodule Hermetic.Transport do
   Accept the next connection. For TLS this does not do the TLS handshake;
   the process given the connection does that, with `handshake/2`.
   """
+  @spec accept(t(), timeout()) :: {:ok, t()} | {:error, reason()}
   def accept(%__MODULE__{kind: kind, socket: listen}, timeout) when kind in [:tcp, :local] do
     with {:ok, socket} <- :gen_tcp.accept(listen, timeout),
          do: {:ok, %__MODULE__{kind: kind, socket: socket}}
@@ -281,6 +316,7 @@ defmodule Hermetic.Transport do
   end
 
   @doc "Finish accepting a connection: for TLS, its handshake. Nothing for TCP."
+  @spec handshake(t(), timeout()) :: {:ok, t()} | {:error, reason()}
   def handshake(%__MODULE__{kind: kind} = t, _timeout) when kind in [:tcp, :local, :memory],
     do: {:ok, t}
 
@@ -295,9 +331,11 @@ defmodule Hermetic.Transport do
   Until the handshake is done, frames are capped at `max_hello:` (64 KB),
   so someone who hasn't proven anything can't make this side hold much.
   """
+  @spec handshaking(t(), keyword()) :: :ok | {:error, reason()}
   def handshaking(t, opts), do: setopts(t, packet_size: Keyword.get(opts, :max_hello, @max_hello))
 
   @doc "Once the handshake is done, frames may be up to `max_frame:`."
+  @spec handshaken(t(), keyword()) :: :ok | {:error, reason()}
   def handshaken(t, opts), do: setopts(t, packet_size: max_frame(opts))
 
   @doc """
@@ -305,6 +343,7 @@ defmodule Hermetic.Transport do
   exported from the TLS session (RFC 5705), which a relay in the middle
   can't share; over TCP or a Unix socket, nothing.
   """
+  @spec binding(t()) :: binary()
   def binding(%__MODULE__{kind: kind}) when kind in [:tcp, :local, :memory], do: <<>>
 
   def binding(%__MODULE__{kind: :ssl, socket: s}) do
@@ -323,9 +362,11 @@ defmodule Hermetic.Transport do
   defp setopts(%__MODULE__{kind: :ssl, socket: s}, opts), do: :ssl.setopts(s, opts)
 
   @doc "Whether a listening socket is still open."
+  @spec open?(t()) :: boolean()
   def open?(t), do: match?({:ok, _}, port(t))
 
   @doc "Where a listener is: its port, or for `:local` its path."
+  @spec port(t()) :: {:ok, where()} | {:error, reason()}
   def port(%__MODULE__{kind: :tcp, socket: s}), do: :inet.port(s)
 
   def port(%__MODULE__{kind: :local, socket: s}),
@@ -336,24 +377,32 @@ defmodule Hermetic.Transport do
   def port(%__MODULE__{kind: :ssl, socket: s}),
     do: with({:ok, {_, port}} <- :ssl.sockname(s), do: {:ok, port})
 
+  @spec send(t(), iodata()) :: :ok | {:error, reason()}
   def send(%__MODULE__{kind: :memory, socket: s}, data), do: Memory.send(s, data)
   def send(%__MODULE__{kind: kind, socket: s}, data), do: mod(kind).send(s, data)
+
+  @spec recv(t(), timeout()) :: {:ok, binary()} | {:error, reason()}
   def recv(%__MODULE__{kind: :memory, socket: s}, timeout), do: Memory.recv(s, timeout)
   def recv(%__MODULE__{kind: kind, socket: s}, timeout), do: mod(kind).recv(s, 0, timeout)
+
+  @spec close(t()) :: :ok | {:error, reason()}
   def close(%__MODULE__{kind: :memory, socket: {listen, _}}), do: Memory.close_listen(listen)
   def close(%__MODULE__{kind: :memory, socket: s}), do: Memory.close(s)
   def close(%__MODULE__{kind: kind, socket: s}), do: mod(kind).close(s)
 
+  @spec next(t()) :: :ok | {:error, reason()}
   def next(%__MODULE__{kind: kind, socket: s}) when kind in [:tcp, :local],
     do: :inet.setopts(s, active: :once)
 
   def next(%__MODULE__{kind: :ssl, socket: s}), do: :ssl.setopts(s, active: :once)
   def next(%__MODULE__{kind: :memory, socket: s}), do: Memory.setopts(s, active: :once)
 
+  @spec give(t(), pid()) :: :ok | {:error, reason()}
   def give(%__MODULE__{kind: :memory, socket: s}, pid), do: Memory.controlling_process(s, pid)
   def give(%__MODULE__{kind: kind, socket: s}, pid), do: mod(kind).controlling_process(s, pid)
 
   @doc "What a frame, a close or an error on `transport` looks like as a message."
+  @spec classify(t(), term()) :: {:data, binary()} | :closed | {:error, reason()} | :other
   def classify(%__MODULE__{socket: s}, {tag, s, data}) when tag in [:tcp, :ssl, :hermetic_memory],
     do: {:data, data}
 
@@ -376,6 +425,7 @@ defmodule Hermetic.Transport do
   doesn't when `host` (or a listener's `ip`) is loopback. Names other
   than "localhost" count as crossing one, since a name can point anywhere.
   """
+  @spec loopback?(host() | nil) :: boolean()
   def loopback?(nil), do: false
   def loopback?("localhost"), do: true
   def loopback?(~c"localhost"), do: true
@@ -396,6 +446,7 @@ defmodule Hermetic.Transport do
   `unencrypted: :network_encrypts`. `where` is the `host:` dialled, or a
   listener's `ip:` (nil, for TCP, binds loopback).
   """
+  @spec private!(kind(), host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
   def private!(kind, where, opts, role) do
     socket!(kind, socket_opts(opts), role)
     plain!(kind, where, opts, role)
@@ -502,6 +553,7 @@ defmodule Hermetic.Transport do
   @doc false
   # An option that must be given. Missing, it is named alone: Keyword.fetch!
   # would print every option, the secret too.
+  @spec option!(keyword(), atom()) :: term()
   def option!(opts, key) do
     case Keyword.fetch(opts, key) do
       {:ok, value} -> value

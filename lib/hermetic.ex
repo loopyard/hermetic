@@ -71,7 +71,12 @@ defmodule Hermetic do
   @type listener :: pid()
   @typedoc "A message or reply: its name, or a tuple of its name and fields in contract order."
   @type message :: atom() | tuple()
-  @typedoc "Why a call or cast did not happen."
+  @typedoc """
+  Why a call or cast did not happen. It never left: `:disconnected`,
+  `:not_shared`, `{:invalid, _}`. It was answered: `:refused`, `:busy`,
+  `:no_route`, `:raised`, `:bad_reply`, `:failed`. It may have happened:
+  `:timeout`, `:interrupted`.
+  """
   @type reason ::
           :timeout
           | :interrupted
@@ -80,10 +85,25 @@ defmodule Hermetic do
           | :busy
           | :raised
           | :bad_reply
+          | :failed
           | :no_route
           | :not_shared
           | {:invalid, term()}
-          | atom()
+  @typedoc "What `info/1` gives."
+  @type info ::
+          %{
+            status: :up | :down | :replaced,
+            role: Hermetic.Contract.role(),
+            link: Hermetic.Transport.kind(),
+            id: term(),
+            contract: module(),
+            shared: :all | [atom()] | nil,
+            hello: map() | nil,
+            pending: non_neg_integer(),
+            running: non_neg_integer(),
+            quiet_ms: integer()
+          }
+          | %{status: :down | :unresponsive}
 
   @doc """
   Dial a server and stay connected. Gives the peer to talk to.
@@ -228,7 +248,7 @@ defmodule Hermetic do
   machine, or neither. A peer that is not running is `%{status: :down}`; one too busy
   to answer within 5 seconds is `%{status: :unresponsive}`.
   """
-  @spec info(peer()) :: map()
+  @spec info(peer()) :: info()
   def info(peer) do
     case safely(fn -> GenServer.call(peer, :info) end) do
       {:error, reason} when reason in [:disconnected, :interrupted] -> %{status: :down}
@@ -238,12 +258,15 @@ defmodule Hermetic do
   end
 
   @doc "A listener's connected peers: `[{id, pid}]`."
+  @spec peers(listener()) :: [{term(), peer()}]
   defdelegate peers(listener), to: Listener
 
   @doc "The peer connected to a listener under `id`, or nil."
+  @spec whereis(listener(), term()) :: peer() | nil
   defdelegate whereis(listener, id), to: Listener
 
   @doc "Where a listener is: its port; for `:local` its path, for `:memory` its address."
+  @spec port(listener()) :: Hermetic.Transport.where()
   defdelegate port(listener), to: Listener
 
   # A peer that isn't there was never asked. One that ended while this

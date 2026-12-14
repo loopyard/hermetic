@@ -16,11 +16,13 @@ defmodule Hermetic.Telemetry do
   """
 
   @doc false
+  @spec connection(map(), :up | :down | :replaced, term()) :: :ok
   def connection(state, status, reason) do
     :telemetry.execute([:hermetic, :connection, status], %{}, meta(state, %{reason: reason}))
   end
 
   @doc false
+  @spec call(map(), atom(), integer(), {:ok, term()} | {:error, term()}) :: :ok
   def call(state, message, started, answer) do
     result =
       case answer do
@@ -43,6 +45,7 @@ defmodule Hermetic.Telemetry do
   end
 
   @doc false
+  @spec refused(map(), :hello | :call | :cast, term()) :: :ok
   def refused(state, what, reason) do
     :telemetry.execute(
       [:hermetic, :refused],

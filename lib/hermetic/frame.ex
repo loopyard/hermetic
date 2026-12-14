@@ -13,12 +13,20 @@ defmodule Hermetic.Frame do
   #   {:binary, min, max}  a binary of min to max bytes
   #   {:mac, max}          a binary of up to `max` bytes, or nil (no secret)
 
+  @type field ::
+          {:atom, atom()}
+          | :atom
+          | :int
+          | {:binary, non_neg_integer(), non_neg_integer()}
+          | {:mac, non_neg_integer()}
+
   @doc """
   The tuple in `frame`, if it is a tuple of exactly `fields`; `:error`
   otherwise. With `prefix: true`, only the first `length(fields)`
   elements of a tuple of `arity` are read, and the rest are skipped
   unread: `{:ok, list}`.
   """
+  @spec read(binary(), [field()]) :: {:ok, tuple()} | :error
   def read(<<131, 104, arity, rest::binary>>, fields) when arity == length(fields) do
     case fields(rest, fields, []) do
       {:ok, values, <<>>} -> {:ok, List.to_tuple(values)}
@@ -29,6 +37,7 @@ defmodule Hermetic.Frame do
   def read(_frame, _fields), do: :error
 
   @doc "The first `length(fields)` elements of a tuple of `arity`, the rest unread."
+  @spec head(binary(), non_neg_integer(), [field()]) :: {:ok, list()} | :error
   def head(<<131, 104, arity, rest::binary>>, arity, fields) when arity >= length(fields) do
     case fields(rest, fields, []) do
       {:ok, values, _rest} -> {:ok, values}

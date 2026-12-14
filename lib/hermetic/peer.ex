@@ -74,17 +74,20 @@ defmodule Hermetic.Peer do
   # ---- starting ----
 
   @doc false
+  @spec start_link(Hermetic.Sealed.t() | keyword()) :: GenServer.on_start()
   def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   @doc false
   # A listener's options come sealed in a function, so the secret in them
   # doesn't sit in its supervisor's child specs for anything to print.
+  @spec start_server(Hermetic.Sealed.t()) :: GenServer.on_start()
   def start_server(%Hermetic.Sealed{} = sealed),
     do:
       GenServer.start_link(__MODULE__, Keyword.put(Hermetic.Sealed.open(sealed), :role, :server))
 
   @doc false
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts),
     do: %{
       id: Keyword.get(opts, :id, __MODULE__),
@@ -97,6 +100,7 @@ defmodule Hermetic.Peer do
   # Everything about `opts` that can be wrong before a connection: a
   # listener checks its peers' options with this at start, so a mistake
   # is an error there, not a refusal of every client.
+  @spec check!(keyword()) :: {module(), map(), Hermetic.Contract.role()}
   def check!(opts) do
     contract = Transport.option!(opts, :contract)
 
@@ -1103,6 +1107,7 @@ defmodule Hermetic.Peer do
     end)
   end
 
+  @spec reap(reference(), MapSet.t(pid())) :: :ok
   defp reap(ref, handlers) do
     receive do
       {:handler, pid} ->

@@ -94,6 +94,66 @@ defmodule Hermetic.Contract do
   @kinds [:call, :cast]
   @roles [:client, :server]
 
+  @typedoc "A side of a connection."
+  @type role :: :client | :server
+
+  @typedoc "A field type as a contract writes it (see Field types)."
+  @type declared_type ::
+          :string
+          | :binary
+          | :integer
+          | :float
+          | :boolean
+          | :plain
+          | {:string | :binary | :integer | :float | :boolean | :plain, keyword(integer())}
+          | {:one_of, nonempty_list(term())}
+          | {:list, declared_type()}
+          | {:list, declared_type(), keyword(integer())}
+          | {:map, keyword(declared_type())}
+          | {:map_of, declared_type(), declared_type()}
+          | {:map_of, declared_type(), declared_type(), keyword(integer())}
+          | {:tuple, nonempty_list(declared_type())}
+          | {:optional, declared_type()}
+
+  @typedoc """
+  A field type as `type!/3` leaves it: every type with its options (sorted,
+  defaults left out), maps' fields sorted, `one_of` values deduplicated and
+  sorted by their canonical bytes. What `Hermetic.Codec.valid?/2` checks
+  against.
+  """
+  @type field_type ::
+          {:string | :binary | :integer | :float | :boolean | :plain, options()}
+          | {:one_of, nonempty_list(term())}
+          | {:list, field_type(), options()}
+          | {:map, fields()}
+          | {:map_of, field_type(), field_type(), options()}
+          | {:tuple, nonempty_list(field_type())}
+          | {:optional, field_type()}
+
+  @typedoc "A type's options, such as `max:`, sorted."
+  @type options :: [{atom(), integer()}]
+
+  @typedoc "A message's, reply's or hello's fields, in order."
+  @type fields :: [{atom(), field_type()}]
+
+  @typedoc """
+  What a contract is, as a peer is sent it: `"name"`, and 16-byte digests
+  under `"pins"`, `"hello"`, and `"messages"` (a map of each message's name
+  to its digest).
+  """
+  @type shape :: %{
+          optional(String.t()) => String.t() | binary() | %{optional(String.t()) => binary()}
+        }
+
+  @typedoc "How two contracts compare (`diff/2`)."
+  @type diff :: %{
+          same?: boolean(),
+          shared: [String.t()],
+          changed: [String.t()],
+          only_left: [String.t()],
+          only_right: [String.t()]
+        }
+
   defmacro __using__(opts) do
     quote do
       if Module.has_attribute?(__MODULE__, :hermetic_opts),
@@ -300,6 +360,8 @@ defmodule Hermetic.Contract do
   a tuple, never pass for each other. Each message costs about 30 bytes
   plus its name, under a cap of 48,000 bytes for the whole shape.
   """
+  @spec shape(String.t(), term(), [Hermetic.Codec.entry()], %{role() => fields() | nil}) ::
+          shape()
   def shape(name, pins, messages, hellos) do
     %{
       "name" => name,
@@ -321,7 +383,7 @@ defmodule Hermetic.Contract do
   before it. For a test that a change still shares what peers already in
   production use (see docs/evolving.md).
   """
-  @spec diff(module() | map(), module() | map()) :: map()
+  @spec diff(module() | shape(), module() | shape()) :: diff()
   def diff(left, right) do
     left = if is_atom(left), do: left.__hermetic__(:shape), else: left
     right = if is_atom(right), do: right.__hermetic__(:shape), else: right
@@ -343,6 +405,7 @@ defmodule Hermetic.Contract do
   A short hash of a contract's shape. Peers send it when they connect:
   the same fingerprint is the same contract.
   """
+  @spec fingerprint(shape()) :: String.t()
   def fingerprint(shape) do
     :crypto.hash(:sha256, Hermetic.Canonical.encode(shape))
     |> binary_part(0, 12)
@@ -354,7 +417,8 @@ defmodule Hermetic.Contract do
   other: the names of the messages both describe exactly alike. Refused
   when the names or pins differ, or nothing is shared.
   """
-  @spec shared(module(), term()) :: {:ok, MapSet.t(atom())} | {:error, atom()}
+  @spec shared(module(), term()) ::
+          {:ok, MapSet.t(atom())} | {:error, :contract_mismatch | :wrong_contract}
   def shared(contract, theirs) do
     %{"name" => my_name, "pins" => my_pins, "messages" => my_messages} =
       contract.__hermetic__(:shape)
@@ -378,6 +442,7 @@ defmodule Hermetic.Contract do
   end
 
   @doc false
+  @spec message!(module(), {atom(), term(), list(), keyword()}) :: Hermetic.Codec.entry()
   def message!(module, {kind, name, fields, opts})
       when kind in @kinds and is_atom(name) and name not in [nil, true, false] do
     allowed = if kind == :call, do: [:from, :reply], else: [:from]
@@ -478,6 +543,7 @@ defmodule Hermetic.Contract do
   }
 
   @doc false
+  @spec type!(module(), atom(), declared_type()) :: field_type()
   def type!(_module, _name, type) when type in @scalars, do: {type, []}
   def type!(_module, _name, :plain), do: {:plain, []}
 
@@ -554,6 +620,7 @@ defmodule Hermetic.Contract do
     opts |> Enum.reject(&(&1 in defaults)) |> Enum.sort()
   end
 
+  @spec bad_option!(module(), atom(), atom(), term()) :: no_return()
   defp bad_option!(module, name, type, option),
     do:
       raise(CompileError,

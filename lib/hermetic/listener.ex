@@ -11,9 +11,11 @@ defmodule Hermetic.Listener do
 
   alias Hermetic.{Peer, Transport}
 
+  @spec start_link(Hermetic.Sealed.t() | keyword()) :: GenServer.on_start()
   def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
+  @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts),
     do: %{
       id: Keyword.get(opts, :id, __MODULE__),
@@ -31,12 +33,15 @@ defmodule Hermetic.Listener do
     do: Keyword.get(opts, :dead_after, 45_000) + Keyword.get(opts, :heartbeat, 15_000)
 
   @doc "Where it listens: its port; for `:local` its path, for `:memory` its address."
+  @spec port(Hermetic.listener()) :: Hermetic.Transport.where()
   def port(listener), do: GenServer.call(listener, :port)
 
   @doc "Connected peers: `[{id, pid}]`."
+  @spec peers(Hermetic.listener()) :: [{term(), Hermetic.peer()}]
   def peers(listener), do: GenServer.call(listener, :peers)
 
   @doc "The peer connected under `id`, or nil."
+  @spec whereis(Hermetic.listener(), term()) :: Hermetic.peer() | nil
   def whereis(listener, id), do: GenServer.call(listener, {:whereis, id})
 
   @impl true
