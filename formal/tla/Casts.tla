@@ -1,15 +1,20 @@
 -------------------------------- MODULE Casts --------------------------------
 (***************************************************************************)
-(* Acknowledged casts (docs/spec.md L5), modelled before they are built.  *)
+(* Acknowledged casts (docs/spec.md L5): the rules in Hermetic.Casts.    *)
+(* test/conformance_casts_test.exs replays traces of this module through   *)
+(* lib/hermetic/casts.ex, action by action (see formal/tla/README.md).     *)
 (*                                                                         *)
 (* One direction: a sender S, which lives across connections, and one     *)
 (* receiver R per connection (epoch). Casts are numbered from 1 within a  *)
 (* connection; R hands them to its inbox, a FIFO a separate handler takes *)
 (* one at a time, and acknowledges the highest number handled,            *)
-(* cumulatively, whenever it likes. S keeps every cast not yet            *)
-(* acknowledged; past the window W it answers busy. When the connection   *)
-(* ends S reports what it still holds, in order, as unacknowledged for    *)
-(* that epoch. Nothing is resent. Liskov & Shrira's call-streams with     *)
+(* cumulatively: at once when it is due (all received handled, or half a  *)
+(* window since the last), and on every heartbeat. S's heartbeat says how *)
+(* many it has sent, so a lost last cast shows as a gap. S keeps every    *)
+(* cast not yet acknowledged; past the window W it answers busy. When the *)
+(* connection ends S reports what it still holds, in order, as           *)
+(* unacknowledged for that epoch (Casts.unacknowledged/1). Nothing         *)
+(* is resent. Liskov & Shrira's call-streams with                       *)
 (* AMQP 1.0-style credit.                                                  *)
 (*                                                                         *)
 (* Casts are the ids 1..NumCasts, tried in that order (the same as        *)
@@ -18,7 +23,8 @@
 (* Switches: Honest = FALSE lets S ignore its window (R must close        *)
 (* overloaded). LoseOne lets the network drop one cast frame (R must      *)
 (* close with gap). NetFails = FALSE keeps the connection up.             *)
-(* AckOnReceipt = TRUE is the deliberately broken receiver.               *)
+(* AckOnReceipt = TRUE is the deliberately broken receiver. Beats = FALSE *)
+(* leaves heartbeats out, only to keep the three-connection check small.  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -28,7 +34,8 @@ CONSTANTS NumCasts,      \* casts the caller makes, each at most once
           Honest,        \* S keeps to the window
           LoseOne,       \* the network may drop one cast frame mid-stream
           NetFails,      \* connections may drop and either side may stop
-          AckOnReceipt   \* broken: R acks what it received, not what it handled
+          AckOnReceipt,  \* broken: R acks what it received, not what it handled
+          Beats          \* heartbeats are sent (FALSE only to keep a big check small)
 
 ASSUME NumCasts \in Nat /\ W \in Nat \ {0} /\ MaxEpoch \in Nat \ {0}
 
@@ -113,7 +120,8 @@ Drop(e) ==
 LoseFrame(e) ==
   /\ LoseOne /\ ~lostOne
   /\ \E i \in DOMAIN toR[e] :
-       toR' = [toR EXCEPT ![e] = SubSeq(@, 1, i - 1) \o SubSeq(@, i + 1, Len(@))]
+       /\ toR[e][i].t = "cast"
+       /\ toR' = [toR EXCEPT ![e] = SubSeq(@, 1, i - 1) \o SubSeq(@, i + 1, Len(@))]
   /\ lostOne' = TRUE
   /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toS, answer, sync>>
   /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
@@ -153,46 +161,83 @@ RNotice(e) == ~alive[e] /\ RDown(e, "drop")
 RStop(e)   == NetFails /\ RDown(e, "stop")
 
 -----------------------------------------------------------------------------
-(* The sender *)
+(* The sender. Each action below is one function of Hermetic.Casts, or one *)
+(* outcome of it; conformance_casts_test.exs replays traces of them.       *)
 
-\* cast(c): the caller's next cast.
-Cast ==
+CastFrame(n, c) == [t |-> "cast", n |-> n, c |-> c]
+BeatFrame(n)    == [t |-> "beat", n |-> n]
+
+\* The caller's next cast is c (casts are tried in order).
+Turn(c) == answer[c] = "none" /\ \A d \in 1..(c - 1) : answer[d] # "none"
+
+\* cast(c) while down: disconnected, nothing sent.
+CastDown ==
+  /\ sSt # "up"
+  /\ \E c \in Casts : Turn(c) /\ answer' = [answer EXCEPT ![c] = "disconnected"]
+  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, toS, lostOne, sync>>
+  /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
+
+\* Casts.next/1 says busy: a whole window is unacknowledged. Nothing sent.
+CastBusy ==
+  /\ sSt = "up" /\ Honest /\ Len(unacked) >= W
+  /\ \E c \in Casts : Turn(c) /\ answer' = [answer EXCEPT ![c] = "busy"]
+  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, toS, lostOne, sync>>
+  /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
+
+\* Casts.next/1 then Casts.sent/3: numbered next + 1, written, held.
+\* A write on a connection the network has dropped goes nowhere.
+CastSend ==
+  /\ sSt = "up" /\ (~Honest \/ Len(unacked) < W)
   /\ \E c \in Casts :
-       /\ answer[c] = "none"
-       /\ \A d \in 1..(c - 1) : answer[d] # "none"
-       /\ CASE sSt # "up" ->
-                 /\ answer' = [answer EXCEPT ![c] = "disconnected"]
-                 /\ UNCHANGED <<next, unacked, toR, sent>>
-            [] Honest /\ Len(unacked) >= W ->
-                 /\ answer' = [answer EXCEPT ![c] = "busy"]
-                 /\ UNCHANGED <<next, unacked, toR, sent>>
-            [] OTHER ->
-                 LET n == next + 1 IN
-                   /\ next' = n
-                   /\ unacked' = Append(unacked, [n |-> n, c |-> c])
-                   /\ toR' = IF alive[sEp]
-                               THEN [toR EXCEPT ![sEp] = Append(@, [n |-> n, c |-> c])]
-                               ELSE toR
-                   /\ sent' = [sent EXCEPT ![sEp] = Append(@, c)]
-                   /\ answer' = [answer EXCEPT ![c] = "ok"]
+       /\ Turn(c)
+       /\ LET n == next + 1 IN
+            /\ next' = n
+            /\ unacked' = Append(unacked, [n |-> n, c |-> c])
+            /\ toR' = IF alive[sEp]
+                        THEN [toR EXCEPT ![sEp] = Append(@, CastFrame(n, c))]
+                        ELSE toR
+            /\ sent' = [sent EXCEPT ![sEp] = Append(@, c)]
+            /\ answer' = [answer EXCEPT ![c] = "ok"]
   /\ UNCHANGED <<sSt, sEp, lastAcked, alive, toS, lostOne, sync, handled, acked, reported>>
   /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>>
 
-\* S reads Ack(n): it must lie between what was acked and what was sent.
-SAck ==
+Cast == CastDown \/ CastBusy \/ CastSend
+
+\* S's heartbeat carries how many casts it has sent (beat/2 in the peer:
+\* sending.next). At most one heartbeat with the same count is in flight,
+\* which keeps the state space finite and loses nothing: a second would
+\* say the same.
+SBeat ==
+  /\ Beats
+  /\ sSt = "up" /\ alive[sEp]
+  /\ ~(toR[sEp] # <<>> /\ toR[sEp][Len(toR[sEp])] = BeatFrame(next))
+  /\ toR' = [toR EXCEPT ![sEp] = Append(@, BeatFrame(next))]
+  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toS, lostOne, answer, sync>>
+  /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
+
+\* S reads an acknowledgement n (an {:ack, n} or the count on a heartbeat):
+\* Casts.acked/2. It must lie between what was acked and what was sent.
+SAckOk ==
   /\ sSt = "up"
   /\ toS[sEp] # <<>>
   /\ LET n == Head(toS[sEp]) IN
-       IF n < lastAcked \/ n > next
-         THEN SDown("hostile")
-         ELSE LET k == Cardinality({i \in DOMAIN unacked : unacked[i].n <= n}) IN
-              /\ toS' = [toS EXCEPT ![sEp] = Tail(@)]
-              /\ acked' = acked \cup {unacked[i].c : i \in 1..k}
-              /\ unacked' = SubSeq(unacked, k + 1, Len(unacked))
-              /\ lastAcked' = n
-              /\ UNCHANGED <<sSt, sEp, next, alive, toR, lostOne, answer, sync,
-                             sent, handled, reported>>
-              /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>>
+       /\ lastAcked <= n /\ n <= next
+       /\ LET k == Cardinality({i \in DOMAIN unacked : unacked[i].n <= n}) IN
+            /\ toS' = [toS EXCEPT ![sEp] = Tail(@)]
+            /\ acked' = acked \cup {unacked[i].c : i \in 1..k}
+            /\ unacked' = SubSeq(unacked, k + 1, Len(unacked))
+            /\ lastAcked' = n
+  /\ UNCHANGED <<sSt, sEp, next, alive, toR, lostOne, answer, sync, sent, handled, reported>>
+  /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>>
+
+\* Casts.acked/2 says bad_ack: the connection ends.
+SAckBad ==
+  /\ sSt = "up"
+  /\ toS[sEp] # <<>>
+  /\ LET n == Head(toS[sEp]) IN n < lastAcked \/ n > next
+  /\ SDown("hostile")
+
+SAck == SAckOk \/ SAckBad
 
 \* sync(): ok once every cast made before it on this connection is acked.
 SyncCall ==
@@ -202,6 +247,7 @@ SyncCall ==
   /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, toS, lostOne, answer>>
   /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
 
+\* Casts.settled?/2.
 SyncDone ==
   /\ sync.st = "waiting"
   /\ sSt = "up" /\ sEp = sync.ep /\ lastAcked >= sync.upto
@@ -212,22 +258,58 @@ SyncDone ==
 -----------------------------------------------------------------------------
 (* The receiver of connection e *)
 
-\* R reads Cast(n, c).
-RCast(e) ==
-  /\ rSt[e] = "up"
-  /\ toR[e] # <<>>
-  /\ LET f == Head(toR[e]) IN
-       CASE f.n # received[e] + 1 -> RDown(e, "gap")
-         [] Len(inbox[e]) >= W    -> RDown(e, "overloaded")
-         [] OTHER ->
-              /\ toR' = [toR EXCEPT ![e] = Tail(@)]
-              /\ received' = [received EXCEPT ![e] = f.n]
-              /\ inbox' = [inbox EXCEPT ![e] = Append(@, f)]
-              /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toS, rSt,
-                             handledSeq, lastAckSent, rWhy, sWhy, lostOne, answer, sync>>
-              /\ UNCHANGED hist
+IsCast(e) == rSt[e] = "up" /\ toR[e] # <<>> /\ Head(toR[e]).t = "cast"
+IsBeat(e) == rSt[e] = "up" /\ toR[e] # <<>> /\ Head(toR[e]).t = "beat"
 
-\* The handler takes the head of the inbox and handles it.
+\* Casts.arrived/2 takes the next number into the inbox.
+RTake(e) ==
+  /\ IsCast(e)
+  /\ LET f == Head(toR[e]) IN
+       /\ f.n = received[e] + 1 /\ Len(inbox[e]) < W
+       /\ toR' = [toR EXCEPT ![e] = Tail(@)]
+       /\ received' = [received EXCEPT ![e] = f.n]
+       /\ inbox' = [inbox EXCEPT ![e] = Append(@, [n |-> f.n, c |-> f.c])]
+  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toS, rSt,
+                 handledSeq, lastAckSent, rWhy, sWhy, lostOne, answer, sync>>
+  /\ UNCHANGED hist
+
+\* Casts.arrived/2 says gap: a number skipped.
+RGap(e) ==
+  /\ IsCast(e)
+  /\ Head(toR[e]).n # received[e] + 1
+  /\ RDown(e, "gap")
+
+\* Casts.arrived/2 says overloaded: the sender ignored the window.
+ROverloaded(e) ==
+  /\ IsCast(e)
+  /\ Head(toR[e]).n = received[e] + 1 /\ Len(inbox[e]) >= W
+  /\ RDown(e, "overloaded")
+
+\* Casts.check/2 on a heartbeat: everything the sender says it sent is here.
+RBeatOk(e) ==
+  /\ IsBeat(e)
+  /\ Head(toR[e]).n = received[e]
+  /\ toR' = [toR EXCEPT ![e] = Tail(@)]
+  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toS, rSt, received, inbox,
+                 handledSeq, lastAckSent, rWhy, sWhy, lostOne, answer, sync>>
+  /\ UNCHANGED hist
+
+\* Casts.check/2 says gap: fewer here than sent, even if the lost one was
+\* the last.
+RBeatGap(e) ==
+  /\ IsBeat(e)
+  /\ Head(toR[e]).n # received[e]
+  /\ RDown(e, "gap")
+
+RCast(e) == RTake(e) \/ RGap(e) \/ ROverloaded(e) \/ RBeatOk(e) \/ RBeatGap(e)
+
+\* Casts.due/1: an acknowledgement is due when everything received has
+\* been handled, or half a window (at least one) has been since the last.
+Half == IF W \div 2 > 1 THEN W \div 2 ELSE 1
+Due(e, h) == h > lastAckSent[e] /\ (h = received[e] \/ h - lastAckSent[e] >= Half)
+
+\* The handler takes the head of the inbox and handles it (Casts.handled/2);
+\* if an acknowledgement is then due (Casts.due/1) it is sent at once.
 RHandle(e) ==
   /\ rSt[e] = "up"
   /\ inbox[e] # <<>>
@@ -235,18 +317,24 @@ RHandle(e) ==
        /\ handled' = [handled EXCEPT ![e] = Append(@, f.c)]
        /\ handledSeq' = [handledSeq EXCEPT ![e] = f.n]
        /\ inbox' = [inbox EXCEPT ![e] = Tail(@)]
-  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, toS, rSt, received,
-                 lastAckSent, rWhy, sWhy, lostOne, answer, sync, sent, acked, reported>>
+       /\ IF Due(e, f.n)
+            THEN /\ lastAckSent' = [lastAckSent EXCEPT ![e] = f.n]
+                 /\ toS' = IF alive[e] THEN [toS EXCEPT ![e] = Append(@, f.n)] ELSE toS
+            ELSE UNCHANGED <<lastAckSent, toS>>
+  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, rSt, received,
+                 rWhy, sWhy, lostOne, answer, sync, sent, acked, reported>>
 
-\* R acknowledges, cumulatively, whenever it likes (inbox idle, half a
-\* window, a heartbeat).
+\* R's heartbeat says how far it has handled (Casts.heartbeat/1), due or
+\* not. AckOnReceipt is the broken receiver that says how far it received.
+\* At most one with the same count in flight, as for SBeat.
 AckPoint(e) == IF AckOnReceipt THEN received[e] ELSE handledSeq[e]
 
-RAck(e) ==
-  /\ rSt[e] = "up"
-  /\ AckPoint(e) > lastAckSent[e]
+RBeat(e) ==
+  /\ Beats
+  /\ rSt[e] = "up" /\ alive[e]
+  /\ ~(toS[e] # <<>> /\ toS[e][Len(toS[e])] = AckPoint(e))
   /\ lastAckSent' = [lastAckSent EXCEPT ![e] = AckPoint(e)]
-  /\ toS' = IF alive[e] THEN [toS EXCEPT ![e] = Append(@, AckPoint(e))] ELSE toS
+  /\ toS' = [toS EXCEPT ![e] = Append(@, AckPoint(e))]
   /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, rSt, received, inbox,
                  handledSeq, rWhy, sWhy, lostOne, answer, sync>>
   /\ UNCHANGED hist
@@ -254,18 +342,25 @@ RAck(e) ==
 -----------------------------------------------------------------------------
 
 Next ==
-  \/ Connect \/ Cast \/ SAck \/ SNotice \/ SStop \/ SyncCall \/ SyncDone
+  \/ Connect \/ CastDown \/ CastBusy \/ CastSend \/ SBeat \/ SAckOk \/ SAckBad
+  \/ SNotice \/ SStop \/ SyncCall \/ SyncDone
   \/ \E e \in Epochs :
-       Drop(e) \/ LoseFrame(e) \/ RNotice(e) \/ RStop(e) \/ RCast(e) \/ RHandle(e) \/ RAck(e)
+       \/ Drop(e) \/ LoseFrame(e) \/ RNotice(e) \/ RStop(e)
+       \/ RTake(e) \/ RGap(e) \/ ROverloaded(e) \/ RBeatOk(e) \/ RBeatGap(e)
+       \/ RHandle(e) \/ RBeat(e)
 
 \* Weak fairness for both sides' own steps, the handler, and a drop being
-\* noticed. None for the network, a side stopping, or the caller.
+\* noticed. None for the network, a side stopping, the caller, or
+\* heartbeats (the acknowledgement policy alone must drain the window).
 Fairness ==
   /\ WF_vars(SAck) /\ WF_vars(SNotice) /\ WF_vars(SyncDone)
   /\ \A e \in Epochs :
-       WF_vars(RCast(e)) /\ WF_vars(RHandle(e)) /\ WF_vars(RAck(e)) /\ WF_vars(RNotice(e))
+       WF_vars(RCast(e)) /\ WF_vars(RHandle(e)) /\ WF_vars(RNotice(e))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
+
+\* With the sender's heartbeat fair too: a lost last cast is found.
+SpecBeats == Spec /\ WF_vars(SBeat)
 
 -----------------------------------------------------------------------------
 (* Properties *)

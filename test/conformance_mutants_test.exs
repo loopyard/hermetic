@@ -1,0 +1,30 @@
+defmodule Hermetic.ConformanceMutantsTest do
+  @moduledoc """
+  The replays in conformance_casts_test.exs and conformance_calls_test.exs
+  have teeth: each copy of the code with one deliberate mistake
+  (`Hermetic.Conformance.Mutants`) must disagree with the model somewhere.
+  """
+  use ExUnit.Case, async: true
+
+  alias Hermetic.Conformance
+  alias Hermetic.Conformance.Mutants
+
+  for {mutant, replayer, prefix} <- [
+        {Mutants.CastsDue, Conformance.Casts, "CastsTrace"},
+        {Mutants.CastsWindow, Conformance.Casts, "CastsTrace"},
+        {Mutants.CastsCheck, Conformance.Casts, "CastsTrace"},
+        {Mutants.CallsLimit, Conformance.Calls, "PeerTrace"},
+        {Mutants.CallsEnded, Conformance.Calls, "PeerTrace"}
+      ] do
+    test "#{inspect(mutant)} is caught" do
+      result =
+        Conformance.replay_all(
+          Conformance.files(unquote(prefix)),
+          unquote(replayer),
+          unquote(mutant)
+        )
+
+      assert result.failures != [], "#{inspect(unquote(mutant))} passed every trace"
+    end
+  end
+end

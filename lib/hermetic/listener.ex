@@ -160,7 +160,7 @@ defmodule Hermetic.Listener.Registrar do
   def init({sealed, sup}) do
     Process.flag(:trap_exit, true)
     opts = Hermetic.Sealed.open(sealed)
-    Hermetic.Options.check!(opts)
+    Hermetic.Options.check_listener!(opts)
     kind = Transport.kind(opts)
     Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
     Peer.check!(Keyword.put(opts, :role, :server))

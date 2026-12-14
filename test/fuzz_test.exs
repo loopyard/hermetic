@@ -17,6 +17,7 @@ defmodule Hermetic.FuzzTest do
 
   @secret :crypto.strong_rand_bytes(32)
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
   @runs String.to_integer(System.get_env("FUZZ_RUNS", "150"))
 
   defp listen(opts) do
@@ -31,7 +32,7 @@ defmodule Hermetic.FuzzTest do
     ]
 
     listener =
-      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
+      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
         id: make_ref()
       )
 

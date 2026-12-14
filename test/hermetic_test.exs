@@ -4,6 +4,7 @@ defmodule HermeticTest do
   alias Hermetic.Test.{V1, V2, ServerRouter, ClientRouter}
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   # Each side's handlers find this test through assigns: the server's from
   # what authenticate gives, the client's from what it connected with.
@@ -20,7 +21,8 @@ defmodule HermeticTest do
 
     opts =
       Keyword.merge(
-        [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0] ++ @fast,
+        [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0] ++
+          @fast_listener,
         opts
       )
       |> Keyword.put(:authenticate, authenticate)

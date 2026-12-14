@@ -9,6 +9,7 @@ defmodule Hermetic.ListenerTest do
   alias Hermetic.Test.{Greeting, GreetingRouter}
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
   @tls Path.expand("support/tls", __DIR__)
 
   defp server_tls, do: [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"]
@@ -28,7 +29,7 @@ defmodule Hermetic.ListenerTest do
     ]
 
     listener =
-      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
+      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
         id: make_ref()
       )
 

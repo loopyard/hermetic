@@ -11,6 +11,7 @@ defmodule Hermetic.HardeningTest do
 
   @secret :crypto.strong_rand_bytes(32)
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   defp eventually(fun, tries \\ 100) do
     cond do
@@ -33,7 +34,9 @@ defmodule Hermetic.HardeningTest do
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test}} end
     ]
 
-    listener = start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)})
+    listener =
+      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)})
+
     {listener, Hermetic.port(listener)}
   end
 

@@ -1,48 +1,90 @@
 #!/usr/bin/env bash
-# Model-checks Peer.tla: the faithful model both ways round (must pass), then
-# the historical bug (must fail C2) and C3 as the spec wants it (must fail
-# today). Then Casts.tla, acknowledged casts before they are built: the design
-# (must pass), the switches (must pass), and three controls (must fail).
-# Exits non-zero if any of those comes out otherwise.
+# Model-checks Peer.tla and Casts.tla with TLC: each config below must
+# pass, or (a control) must break the property it names. Exits non-zero if
+# any comes out otherwise.
+#
+# Every passing config is also run with coverage, and must fire exactly
+# the actions it is expected to: an action that never fires where it
+# should (a guard typo, say) fails the run, and so does one listed as
+# unreachable that fires (the list has gone stale).
+#
+#   ./run.sh          everything
+#   ./run.sh Casts    only the configs whose names start with Casts
 set -uo pipefail
-here="$(cd "$(dirname "$0")" && pwd)"
-tools="$here/../.tools"
-jar="$tools/tla2tools.jar"
-java="${JAVA:-/opt/homebrew/opt/openjdk/bin/java}"
-[ -x "$java" ] || java=java
-
-mkdir -p "$tools"
-if [ ! -f "$jar" ]; then
-  curl -fsSL -o "$jar" https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar
-fi
+source "$(dirname "$0")/tools.sh"
 
 status=0
-only="${1:-}"   # ./run.sh Casts runs only the configs whose names start with Casts
-tlc() {  # tlc CONFIG EXPECT [MODULE]   (EXPECT: pass, or the name of the invariant that must break)
-  local cfg="$1" expect="$2" spec="${3:-Peer.tla}" log="$tools/states/$1.log"
+only="${1:-}"
+
+# tlc CONFIG EXPECT SPEC [UNREACHABLE]
+#   EXPECT: pass, the invariant that must break, or "temporal" for a
+#   temporal property that must break. UNREACHABLE: the actions of SPEC
+#   that this config cannot fire, and why is in the comment above it.
+tlc() {
+  local cfg="$1" expect="$2" spec="$3" unreachable="${4:-}" log="$tools/states/$1.log"
   [ -n "$only" ] && [[ "$cfg" != "$only"* ]] && return
   mkdir -p "$tools/states"
   echo "== $cfg (expect: $expect)"
-  (cd "$here" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto \
-     -metadir "$tools/states/$cfg" -config "$cfg" "$spec") > "$log" 2>&1
-  grep -E "states generated|depth of the complete|violated|Finished in" "$log"
-  if [ "$expect" = pass ]; then
-    grep -q "No error has been found" "$log" || { echo "!! $cfg: expected no error, see $log"; status=1; }
-  else
-    grep -q "Invariant $expect is violated" "$log" || { echo "!! $cfg: expected $expect to be violated, see $log"; status=1; }
+  local coverage=()
+  [ "$expect" = pass ] && coverage=(-coverage 600)
+  (cd "$here" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC -workers auto "${coverage[@]}" \
+     -metadir "$tools/states/${cfg%.cfg}" -config "$cfg" "$spec") > "$log" 2>&1
+  grep -E "states generated,|depth of the complete|violated|Finished in" "$log"
+  case "$expect" in
+    pass)
+      grep -q "No error has been found" "$log" || { echo "!! $cfg: expected no error, see $log"; status=1; return; }
+      dead "$cfg" "$log" "$unreachable" ;;
+    temporal)
+      grep -q "Temporal properties were violated" "$log" || { echo "!! $cfg: expected a temporal property to be violated, see $log"; status=1; } ;;
+    *)
+      grep -q "Invariant $expect is violated" "$log" || { echo "!! $cfg: expected $expect to be violated, see $log"; status=1; } ;;
+  esac
+}
+
+# The actions TLC's coverage says never fired, against those expected not to.
+dead() {
+  local cfg="$1" log="$2" unreachable="$3" never
+  never=$(grep -E '^<[A-Za-z_][A-Za-z0-9_]* line [0-9]+, col [0-9]+ to line [0-9]+, col [0-9]+ of module [A-Za-z0-9_]+>: [0-9]+:[0-9]+$' "$log" \
+    | sed -E 's/^<([A-Za-z0-9_]+) .*: [0-9]+:([0-9]+)$/\1 \2/' \
+    | awk '{ if (!($1 in n) || $2 > n[$1]) n[$1] = $2 } END { for (a in n) if (n[a] == 0) print a }' | sort)
+  if ! grep -qE '^<Init line' "$log"; then
+    echo "!! $cfg: no coverage in $log"; status=1; return
+  fi
+  local expected
+  expected=$(printf '%s\n' $unreachable | sed '/^$/d' | sort)
+  if [ "$never" != "$expected" ]; then
+    echo "!! $cfg: actions that never fired: [$(echo $never)], expected: [$(echo $expected)]"
+    status=1
   fi
 }
 
-tlc Peer.cfg pass
-tlc PeerServerAsks.cfg pass
-tlc PeerBroken.cfg C2
-tlc PeerC3Red.cfg C3Red
-tlc Casts.cfg pass Casts.tla
-tlc Casts3.cfg pass Casts.tla
-tlc CastsUp.cfg pass Casts.tla
-tlc CastsGap.cfg pass Casts.tla
-tlc CastsGreedy.cfg pass Casts.tla
+# --- Peer.tla ---
+# Client asks, MaxWaiting = |Calls|: the table never fills; no caller
+# exits; the client peer never goes (only servers stop).
+tlc Peer.cfg pass Peer.tla "RequestBusy CallerDie CallerGone CallerExit"
+# Server asks: the same, but a server peer can go with a request in its mailbox.
+tlc PeerServerAsks.cfg pass Peer.tla "RequestBusy CallerDie CallerGone"
+# The call table at its limit, with callers that exit.
+tlc PeerCalls.cfg pass Peer.tla "CallerExit"
+tlc PeerBroken.cfg C2 Peer.tla
+tlc PeerC3Red.cfg C3Red Peer.tla
+
+# --- Casts.tla ---
+# An honest sender and receiver on an in-order link: no gap, no overload,
+# no bad ack (the receiver never says a number it could not have).
+tlc Casts.cfg pass Casts.tla "LoseFrame RGap ROverloaded RBeatGap SAckBad"
+# The same over three connections, without heartbeats (to keep it small).
+tlc Casts3.cfg pass Casts.tla "LoseFrame RGap ROverloaded RBeatGap SAckBad SBeat RBeat RBeatOk"
+# The connection stays up: nothing ends.
+tlc CastsUp.cfg pass Casts.tla "Drop LoseFrame SNotice SStop RNotice RStop RGap ROverloaded RBeatGap SAckBad"
+# One cast frame may be lost: gaps, found by the next cast or the heartbeat.
+tlc CastsGap.cfg pass Casts.tla "ROverloaded SAckBad"
+# (CastsGapLive has 2 casts and a window of 2, so it is never busy: smaller.)
+tlc CastsGapLive.cfg pass Casts.tla "CastBusy ROverloaded SAckBad"
+# A sender that ignores the window is never busy; the receiver overloads.
+tlc CastsGreedy.cfg pass Casts.tla "CastBusy LoseFrame RGap RBeatGap SAckBad"
 tlc CastsGapSeen.cfg NoGap Casts.tla
+tlc CastsGapNoBeat.cfg temporal Casts.tla
 tlc CastsA3Red.cfg A3Red Casts.tla
 tlc CastsAckOnReceipt.cfg A2 Casts.tla
 exit $status

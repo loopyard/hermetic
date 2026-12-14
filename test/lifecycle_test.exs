@@ -64,6 +64,7 @@ defmodule Hermetic.LifecycleTest do
   alias Hermetic.Test.{V1, Proxy}
 
   @fast [heartbeat: 100, dead_after: 2_000, backoff: {10, 30}]
+  @fast_listener Keyword.delete(@fast, :backoff)
 
   defp listen(opts \\ []) do
     test = self()
@@ -77,7 +78,7 @@ defmodule Hermetic.LifecycleTest do
           anyone: true,
           port: 0,
           authenticate: fn h -> {:ok, h[:id] || make_ref(), %{test: test}} end
-        ] ++ @fast,
+        ] ++ @fast_listener,
         opts
       )
 
