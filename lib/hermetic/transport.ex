@@ -9,8 +9,8 @@ defmodule Hermetic.Transport do
   `Hermetic.Transport.TCP`) on loopback or a network that already
   encrypts, or processes in one BEAM (`:memory`,
   `Hermetic.Transport.InMemory`). `transport:` takes one of those atoms
-  or any module that implements this behaviour. Each link's moduledoc
-  says what keeps it private.
+  or any module that implements this behaviour, and is `:ssl` when not
+  given. Each link's moduledoc says what keeps it private.
 
   Frames are length-prefixed (`packet: 4`) and capped (`max_frame:`,
   default 1 MB), so a peer can never send half a message or an endless
@@ -160,6 +160,12 @@ defmodule Hermetic.Transport do
   @links %{tcp: TCP, ssl: TLS, local: Local, memory: InMemory}
 
   # ---- the facade ----
+
+  @doc """
+  The link `opts` asks for: `transport:`, or `:ssl` when it says none.
+  """
+  @spec kind(keyword()) :: kind()
+  def kind(opts), do: Keyword.get(opts, :transport, :ssl)
 
   @doc """
   The module that carries `kind`. Raises `ArgumentError` for an atom that

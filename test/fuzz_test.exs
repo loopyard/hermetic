@@ -23,6 +23,7 @@ defmodule Hermetic.FuzzTest do
     defaults = [
       contract: Greeting,
       router: GreetingRouter,
+      transport: :tcp,
       port: 0,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -37,7 +38,14 @@ defmodule Hermetic.FuzzTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: Greeting, host: "127.0.0.1", port: port, hello: %{id: "honest"}]
+    defaults = [
+      contract: Greeting,
+      transport: :tcp,
+      host: "127.0.0.1",
+      port: port,
+      hello: %{id: "honest"}
+    ]
+
     id = make_ref()
     pid = start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: id)
     {id, pid}

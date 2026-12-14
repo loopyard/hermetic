@@ -76,7 +76,7 @@ defmodule Hermetic.Round3HandshakeTest do
   @refused [{:atom, :refused}, :atom]
 
   defp listen(opts) do
-    defaults = [contract: V1, router: ServerRouter, port: 0]
+    defaults = [contract: V1, router: ServerRouter, transport: :tcp, port: 0]
 
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast, opts)},
@@ -87,7 +87,7 @@ defmodule Hermetic.Round3HandshakeTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: V1, host: "127.0.0.1", port: port]
+    defaults = [contract: V1, transport: :tcp, host: "127.0.0.1", port: port]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -571,7 +571,14 @@ defmodule Hermetic.Round3HandshakeTest do
       capture_log(fn ->
         send(
           self(),
-          {:r, Hermetic.listen(contract: V1, router: ServerRouter, port: 0, socket: [fd: fd])}
+          {:r,
+           Hermetic.listen(
+             contract: V1,
+             router: ServerRouter,
+             transport: :tcp,
+             port: 0,
+             socket: [fd: fd]
+           )}
         )
       end)
 
@@ -819,7 +826,13 @@ defmodule Hermetic.Round3HandshakeTest do
       log =
         capture_log(fn ->
           {:ok, listener} =
-            Hermetic.listen(contract: V1, router: ServerRouter, port: 0, secret: @secret)
+            Hermetic.listen(
+              contract: V1,
+              router: ServerRouter,
+              transport: :tcp,
+              port: 0,
+              secret: @secret
+            )
 
           Process.unlink(listener)
           ref = Process.monitor(listener)
@@ -850,7 +863,7 @@ defmodule Hermetic.Round3HandshakeTest do
     # from opts before anything that can raise and carry it separately.
     test "isn't printed when the listener's options miss a required key" do
       for opts <- [
-            [router: ServerRouter, port: 0, secret: @secret],
+            [router: ServerRouter, transport: :tcp, port: 0, secret: @secret],
             [contract: V1, router: ServerRouter, transport: :local, secret: @secret],
             [contract: V1, router: ServerRouter, transport: :memory, secret: @secret]
           ] do
@@ -873,7 +886,11 @@ defmodule Hermetic.Round3HandshakeTest do
 
       log =
         capture_log(fn ->
-          send(self(), {:result, Hermetic.connect(contract: V1, port: 1, secret: @secret)})
+          send(
+            self(),
+            {:result, Hermetic.connect(contract: V1, transport: :tcp, port: 1, secret: @secret)}
+          )
+
           Process.sleep(50)
         end)
 
@@ -899,7 +916,10 @@ defmodule Hermetic.Round3HandshakeTest do
     test "isn't in the child spec its own supervisor holds" do
       {:ok, sup} =
         Supervisor.start_link(
-          [{Hermetic.Listener, [contract: V1, router: ServerRouter, port: 0, secret: @secret]}],
+          [
+            {Hermetic.Listener,
+             [contract: V1, router: ServerRouter, transport: :tcp, port: 0, secret: @secret]}
+          ],
           strategy: :one_for_one
         )
 

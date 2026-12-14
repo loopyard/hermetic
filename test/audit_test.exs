@@ -184,6 +184,7 @@ defmodule Hermetic.AuditTest do
       {:ok, peer} =
         Hermetic.connect(
           contract: V1,
+          transport: :tcp,
           port: port,
           host: "127.0.0.1",
           heartbeat: 5_000,
@@ -233,6 +234,7 @@ defmodule Hermetic.AuditTest do
       {:ok, peer} =
         Hermetic.connect(
           contract: V1,
+          transport: :tcp,
           port: port,
           host: "127.0.0.1",
           backoff: {2_000, 2_000},
@@ -259,7 +261,7 @@ defmodule Hermetic.AuditTest do
     # the id had come back and gone again a moment before.
     test "for the whole grace after it last went, not after it first went" do
       {:ok, listener} =
-        Hermetic.listen(contract: V1, port: 0)
+        Hermetic.listen(contract: V1, transport: :tcp, port: 0)
 
       reaper = spawn(fn -> Process.sleep(:infinity) end)
       run = fn -> spawn(fn -> Process.sleep(:infinity) end) end
@@ -305,6 +307,7 @@ defmodule Hermetic.AuditTest do
       {:ok, listener} =
         Hermetic.listen(
           contract: V1,
+          transport: :tcp,
           router: Hermetic.Test.ServerRouter,
           port: 0,
           authenticate: fn hello -> {:ok, hello.id} end
@@ -317,6 +320,7 @@ defmodule Hermetic.AuditTest do
           {:ok, peer} =
             Hermetic.connect(
               contract: V1,
+              transport: :tcp,
               router: Hermetic.Test.ClientRouter,
               host: "127.0.0.1",
               port: port,
@@ -352,7 +356,7 @@ defmodule Hermetic.AuditTest do
     # proof, and the client took it as final: down for good.
     test "a refusal as replaced, passed off after the real welcome, is not believed" do
       secret = :crypto.strong_rand_bytes(32)
-      {:ok, listener} = Hermetic.listen(contract: V1, port: 0, secret: secret)
+      {:ok, listener} = Hermetic.listen(contract: V1, transport: :tcp, port: 0, secret: secret)
       real = Hermetic.port(listener)
 
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
@@ -364,6 +368,7 @@ defmodule Hermetic.AuditTest do
       {:ok, peer} =
         Hermetic.connect(
           contract: V1,
+          transport: :tcp,
           host: "127.0.0.1",
           port: port,
           secret: secret,
@@ -389,7 +394,7 @@ defmodule Hermetic.AuditTest do
     # frame on a live connection carried no proof either.
     test "a bare :replaced written to a live connection ends it, and the client dials again" do
       secret = :crypto.strong_rand_bytes(32)
-      {:ok, listener} = Hermetic.listen(contract: V1, port: 0, secret: secret)
+      {:ok, listener} = Hermetic.listen(contract: V1, transport: :tcp, port: 0, secret: secret)
       real = Hermetic.port(listener)
 
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
@@ -400,6 +405,7 @@ defmodule Hermetic.AuditTest do
       {:ok, peer} =
         Hermetic.connect(
           contract: V1,
+          transport: :tcp,
           host: "127.0.0.1",
           port: port,
           secret: secret,
@@ -423,6 +429,7 @@ defmodule Hermetic.AuditTest do
       {:ok, listener} =
         Hermetic.listen(
           contract: V1,
+          transport: :tcp,
           port: 0,
           secret: secret,
           authenticate: fn hello -> {:ok, hello.id} end
@@ -432,6 +439,7 @@ defmodule Hermetic.AuditTest do
         {:ok, peer} =
           Hermetic.connect(
             contract: V1,
+            transport: :tcp,
             host: "127.0.0.1",
             port: Hermetic.port(listener),
             secret: secret,
@@ -493,6 +501,7 @@ defmodule Hermetic.AuditTest do
       {:ok, listener} =
         Hermetic.listen(
           contract: V1,
+          transport: :tcp,
           port: 0,
           authenticate_timeout: 200,
           authenticate: fn _hello ->
@@ -520,7 +529,7 @@ defmodule Hermetic.AuditTest do
       Process.flag(:trap_exit, true)
 
       assert {:error, {%ArgumentError{message: message}, _}} =
-               Hermetic.listen(contract: V1, port: 0, authenticate_timeout: -1)
+               Hermetic.listen(contract: V1, transport: :tcp, port: 0, authenticate_timeout: -1)
 
       assert message =~ "authenticate_timeout"
     end
@@ -539,6 +548,7 @@ defmodule Hermetic.AuditTest do
       {:ok, listener} =
         Hermetic.listen(
           contract: Greeting,
+          transport: :tcp,
           port: 0,
           secret: @secret,
           hello: %{site: site},
@@ -551,12 +561,13 @@ defmodule Hermetic.AuditTest do
       listener
     end
 
-    defp expecting(site, opts \\ []) do
+    defp expecting(site, opts) do
       test = self()
 
       Keyword.merge(
         [
           contract: Greeting,
+          transport: :tcp,
           host: "127.0.0.1",
           secret: @secret,
           hello: %{id: "c"},
@@ -698,6 +709,7 @@ defmodule Hermetic.AuditTest do
       {:ok, listener} =
         Hermetic.listen(
           contract: V1,
+          transport: :tcp,
           port: 0,
           authenticate: fn _hello, identity ->
             send(test, {:saw, identity})
@@ -706,7 +718,12 @@ defmodule Hermetic.AuditTest do
         )
 
       {:ok, peer} =
-        Hermetic.connect(contract: V1, host: "127.0.0.1", port: Hermetic.port(listener))
+        Hermetic.connect(
+          contract: V1,
+          transport: :tcp,
+          host: "127.0.0.1",
+          port: Hermetic.port(listener)
+        )
 
       assert eventually(fn -> Hermetic.info(peer).status == :up end)
       assert_received {:saw, %{link: :tcp, certificate: nil}}
@@ -720,14 +737,20 @@ defmodule Hermetic.AuditTest do
       Process.flag(:trap_exit, true)
 
       assert {:error, {%ArgumentError{message: message}, _}} =
-               Hermetic.Peer.start_link(contract: V1, role: :both, host: "127.0.0.1", port: 1)
+               Hermetic.Peer.start_link(
+                 contract: V1,
+                 transport: :tcp,
+                 role: :both,
+                 host: "127.0.0.1",
+                 port: 1
+               )
 
       assert message =~ "role:"
     end
 
     test "a listener says where it listens even once its socket has gone" do
       Process.flag(:trap_exit, true)
-      {:ok, listener} = Hermetic.listen(contract: V1, port: 0)
+      {:ok, listener} = Hermetic.listen(contract: V1, transport: :tcp, port: 0)
       port = Hermetic.port(listener)
       assert is_integer(port)
 

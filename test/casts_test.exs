@@ -26,6 +26,7 @@ defmodule Hermetic.CastsTest do
           [
             contract: Greeting,
             router: GreetingRouter,
+            transport: :tcp,
             port: 0,
             hello: %{site: "here"},
             authenticate: fn hello ->
@@ -43,6 +44,7 @@ defmodule Hermetic.CastsTest do
         opts ++
           [
             contract: Greeting,
+            transport: :tcp,
             host: "127.0.0.1",
             port: Hermetic.port(listener),
             hello: %{id: "runner"},
@@ -346,6 +348,7 @@ defmodule Hermetic.CastsTest do
         Hermetic.listen(
           contract: Both,
           router: ServerSide,
+          transport: :tcp,
           port: 0,
           authenticate: fn _ -> {:ok, "c", %{test: test, side: :server}} end
         )
@@ -354,6 +357,7 @@ defmodule Hermetic.CastsTest do
         Hermetic.connect(
           contract: Both,
           router: ClientSide,
+          transport: :tcp,
           host: "127.0.0.1",
           port: Hermetic.port(listener),
           assigns: %{test: test, side: :client}

@@ -15,6 +15,7 @@ defmodule Hermetic.NotDistributionTest do
       Hermetic.listen(
         contract: Greeting,
         router: GreetingRouter,
+        transport: :tcp,
         port: 0,
         hello: %{site: "here"},
         authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -23,6 +24,7 @@ defmodule Hermetic.NotDistributionTest do
     {:ok, peer} =
       Hermetic.connect(
         contract: Greeting,
+        transport: :tcp,
         host: "127.0.0.1",
         port: Hermetic.port(listener),
         hello: %{id: "runner"}

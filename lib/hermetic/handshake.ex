@@ -37,6 +37,12 @@ defmodule Hermetic.Handshake do
   Without a secret there are no proofs: each is `nil`, and anything is
   accepted.
 
+  `secret:` may be a list, to change a secret without stopping anything.
+  A server proves with the first. A client takes a welcome proven with
+  any of its own, and uses that one for the rest of the connection. So
+  give every client the new secret beside the old, then change the
+  server's, then take the old one away.
+
   **hello** proves nothing. It names the contract and the handshake's
   revision, and carries the client's fingerprint and a fresh nonce. A
   wrong name is refused `:wrong_contract`, a different revision
@@ -126,7 +132,6 @@ defmodule Hermetic.Handshake do
           | {:error, term()}
   def client(t, opts, contract, hello, instance) do
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
-    secret = Keyword.get(opts, :secret)
     name = contract.__hermetic__(:name)
     print = contract.__hermetic__(:fingerprint)
     nonce = :crypto.strong_rand_bytes(32)
@@ -136,7 +141,7 @@ defmodule Hermetic.Handshake do
          {:ok, frame} <- recv_or_close(t, timeout),
          {:ok, their_print, theirs, their_nonce, mac} <- welcomed(t, frame),
          transcript = transcript(t, name, print, their_print, nonce, their_nonce),
-         :ok <- proven(secret, :server, transcript, theirs, mac) |> refuse_on_error(t),
+         {:ok, secret} <- held(secrets(opts), transcript, theirs, mac) |> refuse_on_error(t),
          {:ok, their} <- open(contract, :server, theirs) |> refuse_on_error(t),
          :ok <- intended(opts, t, their) |> refuse_on_error(t),
          same = their_print == print,
@@ -155,7 +160,14 @@ defmodule Hermetic.Handshake do
                {:ok, said} <- Codec.decode(bytes),
                {:ok, shape, window} <- windowed(said),
                {:ok, shared} <- ready(contract, same, shape) do
-            {:ok, %{shared: shared, their_hello: their, transcript: transcript, window: window}}
+            {:ok,
+             %{
+               shared: shared,
+               their_hello: their,
+               transcript: transcript,
+               window: window,
+               secret: secret
+             }}
           else
             {:error, reason} -> refuse(t, reason)
           end
@@ -190,7 +202,7 @@ defmodule Hermetic.Handshake do
         :ok
 
       fun ->
-        fun = Callback.identified(fun, t)
+        fun = Callback.identified(fun, t, opts)
 
         case Callback.run(fun, their, Callback.timeout(opts), "connect's authenticate") do
           {:ok, :ok} -> :ok
@@ -290,7 +302,7 @@ defmodule Hermetic.Handshake do
           | {:refuse, tuple(), atom()}
           | {:error, term()}
   def server(t, opts, contract, hello, callbacks) do
-    secret = Keyword.get(opts, :secret)
+    secret = hd(secrets(opts))
 
     result =
       with {:ok, frame} <- Transport.recv(t, @hello_ms),
@@ -325,7 +337,8 @@ defmodule Hermetic.Handshake do
            id: id,
            assigns: assigns,
            transcript: transcript,
-           window: window
+           window: window,
+           secret: secret
          }}
       end
 
@@ -461,6 +474,23 @@ defmodule Hermetic.Handshake do
       transcript,
       hello
     ])
+  end
+
+  @doc "The secrets `secret:` gives, the current one first; `[nil]` for none."
+  @spec secrets(keyword()) :: [binary() | nil, ...]
+  def secrets(opts) do
+    case Keyword.get(opts, :secret) do
+      [_ | _] = secrets -> secrets
+      secret -> [secret]
+    end
+  end
+
+  # Which of this client's secrets the server's welcome was proven with.
+  defp held(secrets, transcript, theirs, mac) do
+    case Enum.find(secrets, &(proven(&1, :server, transcript, theirs, mac) == :ok)) do
+      nil when secrets != [nil] -> {:error, :server_not_proven}
+      secret -> {:ok, secret}
+    end
   end
 
   # Checked over the bytes as they came, before they are decoded: someone

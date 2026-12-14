@@ -26,6 +26,7 @@ defmodule Hermetic.HardeningTest do
     defaults = [
       contract: Greeting,
       router: GreetingRouter,
+      transport: :tcp,
       port: 0,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test}} end
@@ -36,7 +37,14 @@ defmodule Hermetic.HardeningTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: Greeting, host: "127.0.0.1", port: port, hello: %{id: "node-1"}]
+    defaults = [
+      contract: Greeting,
+      transport: :tcp,
+      host: "127.0.0.1",
+      port: port,
+      hello: %{id: "node-1"}
+    ]
+
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -84,7 +92,13 @@ defmodule Hermetic.HardeningTest do
       too_long = %{id: "far too long for sixteen bytes"}
 
       assert_raise ArgumentError, ~r/doesn't fit/, fn ->
-        Hermetic.Peer.init(contract: Greeting, host: "127.0.0.1", port: 1, hello: too_long)
+        Hermetic.Peer.init(
+          contract: Greeting,
+          transport: :tcp,
+          host: "127.0.0.1",
+          port: 1,
+          hello: too_long
+        )
       end
 
       {_listener, port} = listen(authenticate: fn _ -> flunk("authenticate saw a bad hello") end)

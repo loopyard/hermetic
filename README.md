@@ -61,7 +61,7 @@ end
 
 {:ok, headquarters} =
   Hermetic.listen(contract: Coffee.Protocol, router: Coffee.Headquarters, port: 4100,
-    transport: :ssl, secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
+    secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
 ```
 
 ### 3. Headquarters tells every shop
@@ -85,7 +85,7 @@ end
 
 {:ok, hq} =
   Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
-    host: "hq.example", port: 4100, transport: :ssl, secret: secret,
+    host: "hq.example", port: 4100, secret: secret,
     hello: %{shop: "Main Street"})
 
 case Hermetic.call(hq, {:charge, card, 450}) do
@@ -99,7 +99,7 @@ end
 
 The call returns an error and the shop takes cash. The connection comes back on its own, and `Hermetic.monitor(hq)` tells the shop when it does.
 
-The connection is encrypted, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides in one script.
+The connection is encrypted without being asked, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides in one script.
 
 ## This is not distributed Erlang
 
@@ -209,7 +209,7 @@ The contract, the checks and `call`, `cast` and `monitor` are the same whatever 
 
 | Between | `transport:` | What keeps it private |
 |---|---|---|
-| Two machines, LAN included | `:ssl` | TLS 1.3, always |
+| Two machines, LAN included | `:ssl`, the default | TLS 1.3, always |
 | Two programs on one machine | `:local` | A Unix socket in a folder only its owner can open |
 | One machine, over a port | `:tcp` | Nothing, so it only binds loopback |
 | A network that already encrypts | `:tcp` with `unencrypted: :network_encrypts` | The network (WireGuard, Fly's private network); you are saying so |
@@ -231,9 +231,31 @@ Plain TCP off loopback is refused unless you make that claim, so nobody sends pl
    │◄════ contract messages ══════►│
 ```
 
-`transport: :ssl` is TLS 1.3, and it needs no certificates. The listener makes its own when it starts, and nobody checks it. What proves each end is the secret: both sides show they hold it without sending it, and each proof covers a value taken from that one TLS session, so someone sitting in the middle can't pass a proof along. With neither a secret nor a certificate, Hermetic refuses to start.
+Unless you say otherwise the link is TLS 1.3, and it needs no certificates. The listener makes its own when it starts, and nobody checks it. What proves each end is the secret: both sides show they hold it without sending it, and each proof covers a value taken from that one TLS session, so someone sitting in the middle can't pass a proof along. With neither a secret nor a certificate, Hermetic refuses to start.
 
-A shared secret can't tell one client from another, since they all hold the same one. When you need that, add certificates in the usual way (`socket: [certfile: ..., keyfile: ...]` and `socket: [cacertfile: ...]`). Then the certificate is checked too, and an `authenticate:` function that takes two arguments is given the certificate the other side presented, so a peer's identity comes from its certificate and not from a name it chose to say. Hermetic doesn't issue or rotate certificates for you; smallstep's `step-ca` does.
+## Or a certificate for each machine
+
+A shared secret can't tell one machine from another, since they all hold the same one. When that matters, make one root and issue each machine its own certificate.
+
+```
+              root "coffee"
+            ┌───────┼────────┐
+          "hq"  "main-street" "airport"
+         server    client      client
+```
+
+```elixir
+authority = Hermetic.Authority.new("coffee")                 # once; keep its key safe
+hq = Hermetic.Authority.issue(authority, "hq", :server)
+shop = Hermetic.Authority.issue(authority, "main-street")    # one per machine
+
+Hermetic.listen(identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...)
+Hermetic.connect(identity: shop, ...)
+```
+
+Each end shows its certificate, and the other accepts it only if the same root signed it. `authenticate:` is given the name in the certificate, which the machine can't change. A certificate issued to a client is refused as a server's, so one shop can't pose as headquarters to another.
+
+Certificates don't expire unless you ask them to, so nothing stops working on a date nobody remembered. [docs/operations.md](docs/operations.md) covers the rest: storing them, taking one back, renewing one over its own connection, and changing the root or a secret with nothing stopping.
 
 Plain TCP is still there for a network that already encrypts, and for watching the traffic on your own machine.
 
@@ -245,7 +267,7 @@ The secret proves who answered when the connection opened. Someone on the path c
 
 ### One secret is one identity
 
-Every client holding the secret is equally trusted and names itself in its hello. Any of them can claim another's name and, since the newest connection wins, push it off. Unless you identify peers by certificate, treat everyone with the secret as one principal. RFC 9257 says the same of any key shared by a group.
+With a shared secret, every machine that holds it is equally trusted and names itself. Any of them can claim another's name and, since the newest connection wins, push it off. If that matters, give each machine its own certificate.
 
 ### A cast is never sent again for you
 
@@ -263,21 +285,13 @@ A message is a tuple: `{:transfer, from, to, cents}`. Write `{:transfer, to, fro
 
 Add a message to the contract and deploy one side first. The two still connect and everything they both have still works. Sending the new message returns `{:error, :not_shared}`, and nothing goes over the wire. You find that out when you send it, not when you connect, so keep the contract in one package both applications depend on. [docs/evolving.md](docs/evolving.md) has a test that fails the build when a message you rely on stops being shared.
 
-### A peer is one process
+### One connection has a speed limit
 
-Every call and cast to it, and every frame from it, goes through one GenServer. Handlers run elsewhere, but a busy link is bounded by that process.
+Each connection is run by one Erlang process, which reads, checks and writes every message on it. Your handlers run in their own processes, so a slow handler holds up nothing else. But one connection can only move as many messages as that one process can check. If you hit that, open a second connection.
 
 ### Idle connections can fill a listener
 
 It accepts up to `max_peers` connections, counting ones still in the handshake, and each handshake step may take 5 s.
-
-### A refused message is logged
-
-A peer that keeps sending messages the contract doesn't allow fills your logs as well as being refused.
-
-### One secret at a time
-
-Rotating it means every client and the server change together.
 
 ## How we know it works
 
@@ -402,4 +416,4 @@ They were tied to platforms that died (SNA, the transputer). They hid the networ
 
 Early, and in production between two of Loopyard's applications. Not yet published to Hex.
 
-Next: tooling for per-node certificates, casts resent across connections for messages that must not be lost, a WebSocket transport, and a lock file that fails the build when a published contract stops sharing a message.
+Next: casts resent across connections for messages that must not be lost, a WebSocket transport, and a lock file that fails the build when a published contract stops sharing a message.

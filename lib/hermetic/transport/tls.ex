@@ -27,6 +27,15 @@ defmodule Hermetic.Transport.TLS do
   usual way; ask the client for one too (`verify: :verify_peer,
   fail_if_no_peer_cert: true`) and `authenticate:` is given it.
 
+  ## With a certificate for each machine
+
+  `identity:` takes what `Hermetic.Authority.issue/4` gives: this
+  machine's certificate and key, and the root that signed them. Each end
+  then shows its certificate, and takes the other's only if the same
+  root signed it and it was issued for the other role. No secret is
+  needed, and `authenticate:` is given the name in the certificate.
+  `identity:` sets everything about certificates, so `socket:` may not.
+
   Accepting a connection does not wait for its TLS handshake: `accept/2`
   takes the connection, and `handshake/2` finishes it, in the process
   that will own it. One client that connects and says nothing holds up
@@ -35,6 +44,7 @@ defmodule Hermetic.Transport.TLS do
 
   @behaviour Hermetic.Transport
 
+  alias Hermetic.Authority
   alias Hermetic.Transport
   alias Hermetic.Transport.{Options, TCP}
 
@@ -54,12 +64,38 @@ defmodule Hermetic.Transport.TLS do
              :ssl,
              host,
              port,
-             @tls13 ++ name(host, opts) ++ unchecked(opts),
+             @tls13 ++ proving(host, opts),
              opts,
              timeout
            ),
          do: tls13(socket)
   end
+
+  defp proving(host, opts) do
+    case Keyword.get(opts, :identity) do
+      nil -> name(host, opts) ++ unchecked(opts)
+      identity -> [server_name_indication: :disable] ++ issued(identity, :server)
+    end
+  end
+
+  # This machine's certificate, and what the other end's must be: signed
+  # by the same root, and issued for `role`.
+  defp issued(%{certificate: certificate, key: key, authority: root}, role) do
+    [
+      certs_keys: [%{cert: certificate, key: {:ECPrivateKey, key}}],
+      cacerts: List.wrap(root),
+      verify: :verify_peer,
+      verify_fun: {&__MODULE__.issued_for/3, role}
+    ]
+  end
+
+  @doc false
+  def issued_for(_certificate, {:bad_cert, reason}, _role), do: {:fail, reason}
+  def issued_for(_certificate, {:extension, _}, role), do: {:unknown, role}
+  def issued_for(_certificate, :valid, role), do: {:valid, role}
+
+  def issued_for(certificate, :valid_peer, role),
+    do: if(Authority.for?(certificate, role), do: {:valid, role}, else: {:fail, :wrong_role})
 
   # TLS checks the certificate against the name dialled, not the address.
   defp name(host, opts) when is_binary(host) do
@@ -96,26 +132,23 @@ defmodule Hermetic.Transport.TLS do
 
   # No certificate given: one of the listener's own, which nobody checks.
   # TLS 1.3 has no way to go without one, and it carries no trust here,
-  # so it names nothing and never runs out. (`pkix_test_root_cert/2` is
-  # OTP's maker of self-signed certificates; "test" is its name, and all
-  # that is asked of it is a well-formed certificate over a fresh key.)
+  # so it names nothing and never runs out.
   defp own(opts) do
-    if given?(opts, @shows) do
-      []
-    else
-      %{cert: cert, key: key} =
-        :public_key.pkix_test_root_cert(~c"hermetic",
-          key: {:namedCurve, :secp256r1},
-          digest: :sha256,
-          validity: {{2000, 1, 1}, {9999, 12, 31}}
-        )
+    cond do
+      identity = Keyword.get(opts, :identity) ->
+        [fail_if_no_peer_cert: true] ++ issued(identity, :client)
 
-      [
-        certs_keys: [
-          %{cert: cert, key: {:ECPrivateKey, :public_key.der_encode(:ECPrivateKey, key)}}
-        ]
-      ]
+      given?(opts, @shows) ->
+        []
+
+      true ->
+        generated()
     end
+  end
+
+  defp generated do
+    %{certificate: certificate, key: key} = Authority.new("hermetic")
+    [certs_keys: [%{cert: certificate, key: {:ECPrivateKey, key}}]]
   end
 
   @impl true
@@ -192,12 +225,14 @@ defmodule Hermetic.Transport.TLS do
     Options.bind_with_ip!(opts, role)
 
     keys = if role == :server, do: @shows, else: @checks
+    identity = Keyword.get(opts, :identity)
+    if identity, do: identity!(identity, opts, role)
 
-    unless given?(opts, keys) or is_binary(Keyword.get(opts, :secret)),
+    unless identity != nil or given?(opts, keys) or Keyword.get(opts, :secret) != nil,
       do:
         raise(
           ArgumentError,
-          "transport: :ssl needs a way to know the other end: secret:, or " <>
+          "transport: :ssl needs a way to know the other end: secret:, identity:, or " <>
             if(role == :server,
               do: "a certificate to show (socket: [certfile: ..., keyfile: ...])",
               else: "something to check its certificate against (socket: [cacertfile: ...])"
@@ -212,4 +247,23 @@ defmodule Hermetic.Transport.TLS do
 
     :ok
   end
+
+  defp identity!(%{certificate: certificate, key: key, authority: root}, opts, role)
+       when is_binary(certificate) and is_binary(key) and (is_binary(root) or is_list(root)) do
+    unless Authority.for?(certificate, role),
+      do:
+        raise(
+          ArgumentError,
+          "identity: was not issued for a #{role}; issue one with " <>
+            "Hermetic.Authority.issue(authority, name, #{inspect(role)})"
+        )
+
+    if given?(opts, @shows ++ @checks ++ [:fail_if_no_peer_cert, :server_name_indication]),
+      do: raise(ArgumentError, "identity: sets the certificates; socket: may not as well")
+
+    :ok
+  end
+
+  defp identity!(_identity, _opts, _role),
+    do: raise(ArgumentError, "identity: takes what Hermetic.Authority.issue/4 gives")
 end

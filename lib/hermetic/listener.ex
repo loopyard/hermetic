@@ -48,7 +48,7 @@ defmodule Hermetic.Listener do
   @impl true
   def init(opts) do
     Process.flag(:trap_exit, true)
-    kind = Keyword.get(opts, :transport, :tcp)
+    kind = Transport.kind(opts)
     Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
     Peer.check!(Keyword.put(opts, :role, :server))
 
@@ -95,7 +95,7 @@ defmodule Hermetic.Listener do
             end
 
           {:error, reason} ->
-            Logger.warning("hermetic: turned a connection away: #{inspect(reason)}")
+            sparingly("turned a connection away: #{inspect(reason)}")
             Transport.close(t)
         end
 
@@ -107,7 +107,7 @@ defmodule Hermetic.Listener do
         # about one connection or a moment: wait a little and go on.
         if Transport.open?(listen) do
           if reason not in [:closed, :econnaborted],
-            do: Logger.warning("hermetic: could not accept a connection: #{inspect(reason)}")
+            do: sparingly("could not accept a connection: #{inspect(reason)}")
 
           Process.sleep(10)
           accept(listen, sup, listener, opts)
@@ -183,6 +183,27 @@ defmodule Hermetic.Listener do
   @impl true
   def terminate(_reason, state) do
     Transport.unlisten(state.listen)
+    :ok
+  end
+
+  # Whoever connects decides how often these happen, so at most one line
+  # every ten seconds, saying how many went unsaid. Kept by the acceptor,
+  # the one process that calls this.
+  @quiet_ms 10_000
+
+  defp sparingly(text) do
+    now = System.monotonic_time(:millisecond)
+
+    case Process.get(:hermetic_quiet, {nil, 0}) do
+      {last, unsaid} when last == nil or now - last >= @quiet_ms ->
+        more = if unsaid > 0, do: " (and #{unsaid} more like it since the last line)", else: ""
+        Logger.warning("hermetic: " <> text <> more)
+        Process.put(:hermetic_quiet, {now, 0})
+
+      {last, unsaid} ->
+        Process.put(:hermetic_quiet, {last, unsaid + 1})
+    end
+
     :ok
   end
 end

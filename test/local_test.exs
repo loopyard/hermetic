@@ -25,6 +25,7 @@ defmodule Hermetic.LocalTest do
     defaults = [
       contract: Greeting,
       router: GreetingRouter,
+      transport: :tcp,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
     ]
@@ -96,7 +97,9 @@ defmodule Hermetic.LocalTest do
 
   describe "plain TCP" do
     defp client(opts) do
-      Hermetic.Peer.init(Keyword.merge([contract: Greeting, hello: %{id: "x"}, port: 1], opts))
+      Hermetic.Peer.init(
+        Keyword.merge([contract: Greeting, transport: :tcp, hello: %{id: "x"}, port: 1], opts)
+      )
     end
 
     test "is refused to anywhere but loopback, LAN included" do

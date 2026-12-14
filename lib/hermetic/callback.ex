@@ -52,16 +52,27 @@ defmodule Hermetic.Callback do
   @doc """
   `fun` as a function of the hello alone: one that also takes who the
   link says the other end is (`Hermetic.Transport.identity/1`) is given
-  it.
+  it, and with it `name:`, the name in the other end's certificate. The
+  name is there only when this side has an `identity:`, since only then
+  was the certificate checked against a root; otherwise it is nil.
   """
-  @spec identified((term() -> term()) | (term(), map() -> term()), Hermetic.Transport.t()) ::
-          (term() -> term())
-  def identified(fun, transport) when is_function(fun, 2) do
+  @spec identified(
+          (term() -> term()) | (term(), map() -> term()),
+          Hermetic.Transport.t(),
+          keyword()
+        ) :: (term() -> term())
+  def identified(fun, transport, opts) when is_function(fun, 2) do
     identity = Hermetic.Transport.identity(transport)
+
+    name =
+      if Keyword.get(opts, :identity) && identity.certificate,
+        do: Hermetic.Authority.name(identity.certificate)
+
+    identity = Map.put(identity, :name, name)
     fn hello -> fun.(hello, identity) end
   end
 
-  def identified(fun, _transport), do: fun
+  def identified(fun, _transport, _opts), do: fun
 
   defp checked(fun, arg, what) do
     {:ok, fun.(arg)}

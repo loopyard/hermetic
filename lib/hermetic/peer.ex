@@ -137,14 +137,16 @@ defmodule Hermetic.Peer do
                "heartbeat and dead_after must be milliseconds, dead_after the longer"
              )
 
-    secret = Keyword.get(opts, :secret)
-
-    unless secret == nil or (is_binary(secret) and byte_size(secret) >= 32),
-      do:
-        raise(
-          ArgumentError,
-          "secret must be at least 32 random bytes, such as :crypto.strong_rand_bytes(32)"
-        )
+    unless Enum.all?(
+             Handshake.secrets(opts),
+             &(&1 == nil or (is_binary(&1) and byte_size(&1) >= 32))
+           ),
+           do:
+             raise(
+               ArgumentError,
+               "secret must be at least 32 random bytes, such as :crypto.strong_rand_bytes(32) " <>
+                 "(or a list of them, the current one first)"
+             )
 
     router = Keyword.get(opts, :router)
 
@@ -180,6 +182,10 @@ defmodule Hermetic.Peer do
       # What this connection's handshake covered, for the one frame after
       # it that is proven: :replaced.
       transcript: nil,
+      # Messages refused on this connection (see refused/3).
+      refusals: 0,
+      # Which secret this connection was proven with (of a list, one).
+      secret: nil,
       router: Keyword.get(opts, :router),
       hello: hello,
       their_hello: nil,
@@ -208,7 +214,7 @@ defmodule Hermetic.Peer do
     }
 
     if role == :client do
-      kind = Keyword.get(opts, :transport, :tcp)
+      kind = Transport.kind(opts)
 
       case kind do
         :memory -> Transport.option!(opts, :address)
@@ -290,7 +296,7 @@ defmodule Hermetic.Peer do
   # The client's side: dial, then the handshake, which closes the socket
   # whenever it fails.
   defp handshake(opts, contract, hello, instance) do
-    kind = Keyword.get(opts, :transport, :tcp)
+    kind = Transport.kind(opts)
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
     host = Keyword.get(opts, :host)
     port = Keyword.get(opts, :port)
@@ -324,6 +330,7 @@ defmodule Hermetic.Peer do
           state
           | shared: done.shared,
             transcript: done.transcript,
+            secret: done.secret,
             their_hello: done.their_hello,
             sending: Casts.sender(done.window || @window),
             id: done.id,
@@ -357,7 +364,7 @@ defmodule Hermetic.Peer do
 
       fun ->
         fun
-        |> Hermetic.Callback.identified(t)
+        |> Hermetic.Callback.identified(t, opts)
         |> Hermetic.Callback.run(hello, Hermetic.Callback.timeout(opts), "authenticate")
     end
     |> case do
@@ -403,7 +410,8 @@ defmodule Hermetic.Peer do
       | status: :up,
         last_heard: now(),
         inbox: inbox,
-        receiving: Casts.receiver(Keyword.get(state.opts, :max_casts, @window))
+        receiving: Casts.receiver(Keyword.get(state.opts, :max_casts, @window)),
+        refusals: 0
     }
 
     tell(state, :up)
@@ -477,7 +485,7 @@ defmodule Hermetic.Peer do
     info = %{
       status: state.status,
       role: state.role,
-      link: Keyword.get(state.opts, :transport, :tcp),
+      link: Transport.kind(state.opts),
       id: state.id,
       contract: state.contract,
       shared: shared_names(state.shared),
@@ -591,8 +599,11 @@ defmodule Hermetic.Peer do
   @impl true
   def format_status(status) do
     Map.update(status, :state, nil, fn
-      %{opts: opts} = state -> %{state | opts: Keyword.replace(opts, :secret, :redacted)}
-      other -> other
+      %{opts: opts} = state ->
+        %{state | secret: :redacted, opts: Keyword.replace(opts, :secret, :redacted)}
+
+      other ->
+        other
     end)
   end
 
@@ -629,6 +640,7 @@ defmodule Hermetic.Peer do
        | transport: t,
          shared: done.shared,
          transcript: done.transcript,
+         secret: done.secret,
          their_hello: done.their_hello,
          sending: Casts.sender(done.window || @window)
      })}
@@ -848,10 +860,8 @@ defmodule Hermetic.Peer do
         {:ok, state}
 
       {:error, reason} ->
-        Logger.warning("hermetic: #{state.name}: refused a call: #{inspect(reason)}")
-        Hermetic.Telemetry.refused(state, :call, reason)
         send_frame(state, {:fail, ref, :refused})
-        {:ok, state}
+        {:ok, refused(state, :call, reason)}
     end
   end
 
@@ -868,17 +878,16 @@ defmodule Hermetic.Peer do
           {:ok, _entry} when state.router != nil ->
             {name, args} = split(message)
             send(state.inbox, {:cast, seq, name, args, peer(state)})
+            {:ok, state}
 
           {:ok, _entry} ->
             send(state.inbox, {:skip, seq})
+            {:ok, state}
 
           {:error, reason} ->
-            Logger.warning("hermetic: #{state.name}: dropped a cast: #{inspect(reason)}")
-            Hermetic.Telemetry.refused(state, :cast, reason)
             send(state.inbox, {:skip, seq})
+            {:ok, refused(state, :cast, reason)}
         end
-
-        {:ok, state}
 
       {:error, :overloaded} ->
         Logger.warning("hermetic: #{state.name}: casts are arriving past the window it was given")
@@ -1079,7 +1088,22 @@ defmodule Hermetic.Peer do
   defp peer(state),
     do: %{id: state.id, hello: state.their_hello, assigns: state.assigns, pid: self()}
 
-  defp secret(state), do: Keyword.get(state.opts, :secret)
+  defp secret(state), do: state.secret
+
+  # A message the contract doesn't allow. The other side decides how many
+  # of these there are, so only the first on a connection is logged; each
+  # one is a telemetry event.
+  defp refused(state, what, reason) do
+    if state.refusals == 0,
+      do:
+        Logger.warning(
+          "hermetic: #{state.name}: refused a #{what}: #{inspect(reason)} " <>
+            "(any more on this connection are telemetry events, not logged)"
+        )
+
+    Hermetic.Telemetry.refused(state, what, reason)
+    %{state | refusals: state.refusals + 1}
+  end
 
   defp other(%{role: :client}), do: :server
   defp other(%{role: :server}), do: :client

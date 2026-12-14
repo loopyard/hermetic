@@ -20,6 +20,7 @@ defmodule Hermetic.ListenerTest do
     defaults = [
       contract: Greeting,
       router: GreetingRouter,
+      transport: :tcp,
       port: 0,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
@@ -34,7 +35,14 @@ defmodule Hermetic.ListenerTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: Greeting, host: "localhost", port: port, hello: %{id: "honest"}]
+    defaults = [
+      contract: Greeting,
+      transport: :tcp,
+      host: "localhost",
+      port: port,
+      hello: %{id: "honest"}
+    ]
+
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 

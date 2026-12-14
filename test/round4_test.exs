@@ -419,6 +419,7 @@ defmodule Hermetic.Round4Test do
       {:ok, c} =
         Hermetic.Peer.start_link(
           contract: V1,
+          transport: :tcp,
           host: "127.0.0.1",
           port: port,
           heartbeat: 100,
@@ -472,6 +473,7 @@ defmodule Hermetic.Round4Test do
             Hermetic.listen([
               {"region", "sjc"},
               contract: V1,
+              transport: :tcp,
               router: ServerRouter,
               port: 0,
               secret: @secret
@@ -517,7 +519,7 @@ defmodule Hermetic.Round4Test do
           capture_log(fn ->
             result =
               try do
-                Hermetic.listen(opts ++ [secret: @secret])
+                Hermetic.listen(opts ++ [transport: :tcp, secret: @secret])
               catch
                 kind, reason -> {kind, reason}
               end
@@ -543,7 +545,7 @@ defmodule Hermetic.Round4Test do
           capture_log(fn ->
             result =
               try do
-                Hermetic.connect([contract: V1, secret: @secret] ++ opts)
+                Hermetic.connect([contract: V1, secret: @secret] ++ opts ++ [transport: :tcp])
               catch
                 kind, reason -> {kind, reason}
               end

@@ -1,0 +1,281 @@
+defmodule Hermetic.Authority do
+  @moduledoc """
+  A certificate for each machine, signed by one root you make.
+
+  A shared `secret:` proves that the other end holds the secret, and
+  everyone who holds it looks the same. With an authority each machine
+  has a key of its own and a certificate that names it, so `authenticate:`
+  is told who is there, by a name the machine cannot choose.
+
+      # Once, where the root's key will live (the server, usually).
+      authority = Hermetic.Authority.new("coffee")
+
+      # One for the server, one for each machine that dials it.
+      hq = Hermetic.Authority.issue(authority, "hq", :server)
+      shop = Hermetic.Authority.issue(authority, "main-street")
+
+      Hermetic.listen(identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...)
+      Hermetic.connect(identity: shop, ...)
+
+  What is issued is plain data. `to_pem/1` and `from_pem/1` turn it into
+  text to store or hand to a machine, and back. An identity holds the
+  machine's private key: move it as you would a password.
+
+  ## What is checked
+
+  Each end shows its certificate, and the other accepts it only if this
+  root signed it and it was issued for that role: a certificate issued to
+  a client is refused as a server's, so one machine cannot stand in for
+  the server to another. The name dialled is not compared with anything;
+  a machine is who its certificate says.
+
+  ## Expiry and taking one back
+
+  A certificate does not expire unless you ask (`days:`), because a fleet
+  that stops at midnight on a date nobody remembers is the usual way this
+  goes wrong. To take a machine's certificate back, refuse its name in
+  `authenticate:`, and stop its connection if it has one. To take them
+  all back, make a new authority.
+
+  ## Changing certificates with nothing stopping
+
+  One machine's: issue it a new one and start it with that. The old one
+  works until you refuse it.
+
+  Without moving a private key: the machine makes a key (`key/0`) and
+  sends the public half over the connection it already has, as a call in
+  your contract. The server answers with `certify/5` for the name that
+  connection was authenticated as, and the machine puts the two together
+  with `identity/3`.
+
+  The root's: make the new root, and give every machine both
+  (`trust/2`) before anything is issued from the new one. An end that
+  trusts both takes certificates from either, so machines move over one
+  at a time and the old root is dropped when none are left on it.
+
+  The root's key signs every identity. Whoever has it can be anyone.
+  """
+
+  require Record
+
+  @hrl "public_key/include/public_key.hrl"
+
+  for {name, record} <- [
+        tbs: :OTPTBSCertificate,
+        validity: :Validity,
+        spki: :OTPSubjectPublicKeyInfo,
+        pk_algo: :PublicKeyAlgorithm,
+        sig_algo: :SignatureAlgorithm,
+        extension: :Extension,
+        basic: :BasicConstraints,
+        attr: :AttributeTypeAndValue,
+        ec: :ECPrivateKey,
+        otp_cert: :OTPCertificate
+      ] do
+    Record.defrecordp(name, record, Record.extract(record, from_lib: @hrl))
+  end
+
+  @curve {:namedCurve, :secp256r1}
+  @curve_id {:namedCurve, {1, 2, 840, 10_045, 3, 1, 7}}
+  @ecdsa_sha256 {1, 2, 840, 10_045, 4, 3, 2}
+  @ec_public_key {1, 2, 840, 10_045, 2, 1}
+  @common_name {2, 5, 4, 3}
+  @basic_constraints {2, 5, 29, 19}
+  @key_usage {2, 5, 29, 15}
+  @ext_key_usage {2, 5, 29, 37}
+  @server_auth {1, 3, 6, 1, 5, 5, 7, 3, 1}
+  @client_auth {1, 3, 6, 1, 5, 5, 7, 3, 2}
+  @forever ~c"99991231235959Z"
+
+  @typedoc "A root: its certificate, and the key that signs. Both DER."
+  @type t :: %{certificate: binary(), key: binary()}
+
+  @typedoc """
+  One machine's: its certificate and key, and the certificate of the
+  root it trusts (or of each, while a root is being changed).
+  """
+  @type identity :: %{certificate: binary(), key: binary(), authority: binary() | [binary()]}
+
+  @type role :: :server | :client
+
+  @doc "A new root, named `name`. `days:` makes it expire."
+  @spec new(String.t(), keyword()) :: t()
+  def new(name, opts \\ []) when is_binary(name) do
+    key = :public_key.generate_key(@curve)
+
+    certificate =
+      sign(name, public(key), name, key, opts, [
+        extension(extnID: @basic_constraints, critical: true, extnValue: basic(cA: true)),
+        extension(extnID: @key_usage, critical: true, extnValue: [:keyCertSign])
+      ])
+
+    %{certificate: certificate, key: der(key)}
+  end
+
+  @doc """
+  A certificate and key for the machine named `name`, signed by
+  `authority`, to be shown as a `:client` (the default) or a `:server`.
+  `days:` makes it expire.
+  """
+  @spec issue(t(), String.t(), role(), keyword()) :: identity()
+  def issue(%{certificate: root} = authority, name, role \\ :client, opts \\ [])
+      when is_binary(name) and role in [:server, :client] do
+    %{key: key, public: public} = key()
+    identity(certify(authority, name, public, role, opts), key, root)
+  end
+
+  @doc "A new key for a machine: `key`, which stays on it, and `public`, which may travel."
+  @spec key() :: %{key: binary(), public: binary()}
+  def key do
+    ec(publicKey: public) = key = :public_key.generate_key(@curve)
+    %{key: der(key), public: public}
+  end
+
+  @doc """
+  A certificate for the machine named `name`, whose key's public half
+  is `public` (from `key/0`), signed by `authority`. The name is yours
+  to decide: when the public half came over a connection, use the name
+  that connection was authenticated as, never one it asks for.
+  """
+  @spec certify(t(), String.t(), binary(), role(), keyword()) :: binary()
+  def certify(authority, name, public, role \\ :client, opts \\ [])
+
+  def certify(
+        %{certificate: root, key: root_key},
+        name,
+        <<4, _::binary-size(64)>> = public,
+        role,
+        opts
+      )
+      when is_binary(name) and role in [:server, :client] do
+    sign(name, public, name(root), :public_key.der_decode(:ECPrivateKey, root_key), opts, [
+      extension(extnID: @basic_constraints, critical: true, extnValue: basic(cA: false)),
+      extension(extnID: @key_usage, critical: true, extnValue: [:digitalSignature]),
+      extension(extnID: @ext_key_usage, critical: false, extnValue: [usage(role)])
+    ])
+  end
+
+  @doc "An identity from its parts: a certificate, the key it was made for, and the root."
+  @spec identity(binary(), binary(), binary() | [binary()]) :: identity()
+  def identity(certificate, key, authority)
+      when is_binary(certificate) and is_binary(key),
+      do: %{certificate: certificate, key: key, authority: authority}
+
+  @doc "`identity`, trusting `root` (a root's certificate) as well as the root it has."
+  @spec trust(identity(), binary()) :: identity()
+  def trust(%{authority: authority} = identity, root) when is_binary(root),
+    do: %{identity | authority: Enum.uniq(List.wrap(authority) ++ [root])}
+
+  @doc "The name a certificate was issued to, or nil if it has none."
+  @spec name(binary()) :: String.t() | nil
+  def name(certificate) when is_binary(certificate) do
+    otp_cert(tbsCertificate: tbs(subject: {:rdnSequence, sets})) =
+      :public_key.pkix_decode_cert(certificate, :otp)
+
+    Enum.find_value(List.flatten(sets), fn
+      attr(type: @common_name, value: {_, value}) ->
+        to_string(value)
+
+      attr(type: @common_name, value: value) when is_list(value) or is_binary(value) ->
+        to_string(value)
+
+      _ ->
+        nil
+    end)
+  end
+
+  @doc "Whether `certificate` was issued for `role`."
+  @spec for?(binary() | tuple(), role()) :: boolean()
+  def for?(certificate, role) when is_binary(certificate),
+    do: for?(:public_key.pkix_decode_cert(certificate, :otp), role)
+
+  def for?(otp_cert(tbsCertificate: tbs(extensions: extensions)), role)
+      when is_list(extensions) do
+    Enum.any?(extensions, fn
+      extension(extnID: @ext_key_usage, extnValue: usages) -> usages == [usage(role)]
+      _ -> false
+    end)
+  end
+
+  def for?(_certificate, _role), do: false
+
+  @doc "An authority or an identity as PEM text, private key included."
+  @spec to_pem(t() | identity()) :: binary()
+  def to_pem(%{certificate: certificate, key: key} = given) do
+    roots = for root <- List.wrap(given[:authority]), do: {:Certificate, root, :not_encrypted}
+
+    :public_key.pem_encode(
+      [{:Certificate, certificate, :not_encrypted}, {:ECPrivateKey, key, :not_encrypted}] ++ roots
+    )
+  end
+
+  @doc "What `to_pem/1` wrote."
+  @spec from_pem(binary()) :: {:ok, t() | identity()} | {:error, :not_ours}
+  def from_pem(pem) when is_binary(pem) do
+    case :public_key.pem_decode(pem) do
+      [{:Certificate, certificate, :not_encrypted}, {:ECPrivateKey, key, :not_encrypted}] ->
+        {:ok, %{certificate: certificate, key: key}}
+
+      [
+        {:Certificate, certificate, :not_encrypted},
+        {:ECPrivateKey, key, :not_encrypted},
+        {:Certificate, root, :not_encrypted}
+      ] ->
+        {:ok, %{certificate: certificate, key: key, authority: root}}
+
+      [
+        {:Certificate, certificate, :not_encrypted},
+        {:ECPrivateKey, key, :not_encrypted}
+        | [_, _ | _] = roots
+      ] ->
+        if Enum.all?(roots, &match?({:Certificate, _, :not_encrypted}, &1)),
+          do:
+            {:ok, %{certificate: certificate, key: key, authority: Enum.map(roots, &elem(&1, 1))}},
+          else: {:error, :not_ours}
+
+      _ ->
+        {:error, :not_ours}
+    end
+  end
+
+  defp usage(:server), do: @server_auth
+  defp usage(:client), do: @client_auth
+
+  defp der(key), do: :public_key.der_encode(:ECPrivateKey, key)
+
+  defp public(ec(publicKey: point)), do: point
+
+  defp sign(subject, point, issuer, issuer_key, opts, extensions) do
+    :public_key.pkix_sign(
+      tbs(
+        version: :v3,
+        serialNumber: :binary.decode_unsigned(:crypto.strong_rand_bytes(16)),
+        signature: sig_algo(algorithm: @ecdsa_sha256, parameters: :asn1_NOVALUE),
+        issuer: named(issuer),
+        validity: validity(notBefore: time(-1), notAfter: until(Keyword.get(opts, :days))),
+        subject: named(subject),
+        subjectPublicKeyInfo:
+          spki(
+            algorithm: pk_algo(algorithm: @ec_public_key, parameters: @curve_id),
+            subjectPublicKey: {:ECPoint, point}
+          ),
+        extensions: extensions
+      ),
+      issuer_key
+    )
+  end
+
+  defp named(name), do: {:rdnSequence, [[attr(type: @common_name, value: {:utf8String, name})]]}
+
+  defp until(nil), do: {:generalTime, @forever}
+  defp until(days) when is_integer(days) and days > 0, do: time(days)
+
+  # A day back for a start, so a clock a little behind still takes it.
+  defp time(days) do
+    DateTime.utc_now()
+    |> DateTime.add(days * 86_400, :second)
+    |> Calendar.strftime("%Y%m%d%H%M%SZ")
+    |> String.to_charlist()
+    |> then(&{:generalTime, &1})
+  end
+end

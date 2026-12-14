@@ -121,7 +121,8 @@ defmodule Hermetic do
       differs, the two speak what both describe alike, and a message the
       other side doesn't share is `{:error, :not_shared}`, never sent
       (see `Hermetic.Contract`)
-    * `transport:` `:ssl` between machines; `:local` between programs on
+    * `transport:` `:ssl` (the default) between machines, which needs
+      `secret:` or certificates (see `Hermetic.Transport.TLS`); `:local` between programs on
       one machine, with `path:` the socket file; `:memory` between peers
       in one BEAM, with `address:` any term; `:tcp` on loopback, or
       elsewhere with `unencrypted: :network_encrypts` (a network that
