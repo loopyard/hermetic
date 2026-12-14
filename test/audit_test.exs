@@ -635,6 +635,86 @@ defmodule Hermetic.AuditTest do
     end
   end
 
+  describe "who the link says the other end is" do
+    # The seam certificates for each node will use: an authenticate that
+    # takes two is given what the link knows of the other end. Over TLS
+    # with certificates asked for, that is the certificate it presented,
+    # which TLS has already checked against the authority.
+    test "an authenticate of two is given the certificate, on both sides" do
+      [{:Certificate, der, _}] = :public_key.pem_decode(File.read!("#{@tls}/cert.pem"))
+      test = self()
+
+      {:ok, listener} =
+        Hermetic.listen(
+          contract: V1,
+          port: 0,
+          transport: :ssl,
+          socket: [
+            certfile: ~c"#{@tls}/cert.pem",
+            keyfile: ~c"#{@tls}/key.pem",
+            verify: :verify_peer,
+            fail_if_no_peer_cert: true,
+            cacertfile: ~c"#{@tls}/ca.pem"
+          ],
+          authenticate: fn _hello, identity ->
+            send(test, {:server_saw, identity})
+            {:ok, :crypto.hash(:sha256, identity.certificate)}
+          end
+        )
+
+      {:ok, peer} =
+        Hermetic.connect(
+          contract: V1,
+          host: "localhost",
+          port: Hermetic.port(listener),
+          transport: :ssl,
+          socket: [
+            verify: :verify_peer,
+            cacertfile: ~c"#{@tls}/ca.pem",
+            certfile: ~c"#{@tls}/cert.pem",
+            keyfile: ~c"#{@tls}/key.pem"
+          ],
+          authenticate: fn _hello, identity ->
+            send(test, {:client_saw, identity})
+            :ok
+          end
+        )
+
+      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      assert_received {:server_saw, %{link: :ssl, certificate: ^der}}
+      assert_received {:client_saw, %{link: :ssl, certificate: ^der}}
+
+      # The id is the certificate's, not a name the client chose to say.
+      assert [{id, _}] = Hermetic.peers(listener)
+      assert id == :crypto.hash(:sha256, der)
+
+      GenServer.stop(peer)
+      GenServer.stop(listener)
+    end
+
+    test "over a link with no certificates it is given none" do
+      test = self()
+
+      {:ok, listener} =
+        Hermetic.listen(
+          contract: V1,
+          port: 0,
+          authenticate: fn _hello, identity ->
+            send(test, {:saw, identity})
+            {:ok, :anyone}
+          end
+        )
+
+      {:ok, peer} =
+        Hermetic.connect(contract: V1, host: "127.0.0.1", port: Hermetic.port(listener))
+
+      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      assert_received {:saw, %{link: :tcp, certificate: nil}}
+      GenServer.stop(peer)
+      GenServer.stop(listener)
+    end
+  end
+
   describe "small things" do
     test "a role that is neither is refused by name, not a crash in init" do
       Process.flag(:trap_exit, true)

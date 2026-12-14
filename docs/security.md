@@ -32,7 +32,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Call anything not in the contract,** or send a reply that isn't one of the call's replies.
 
-**Run unbounded work.** At most `max_calls` (100) of its calls are handled at once; past that it's told `:busy`. When its connection ends, its handlers are stopped, so reconnecting doesn't start another `max_calls`. Casts are handled one at a time; if more than `max_casts` (1,000) are waiting, the connection is closed as `:overloaded`. That bounds memory, but not tightly: up to `max_casts` frames of up to `max_frame` each can wait, so with large casts and a slow handler, lower one or both.
+**Run unbounded work.** At most `max_calls` (100) of its calls are handled at once; past that it's told `:busy`. When its connection ends, its handlers are stopped, so reconnecting doesn't start another `max_calls`. Casts are handled one at a time, and each side tells the other in the handshake how many it will hold unhandled (`max_casts`, 1,000): an honest sender is told `:busy` at that many, and one that sends past it is closed as `:overloaded`. Casts are numbered, and one out of turn (skipped, said twice) closes the connection as a gap; so does an acknowledgement of a cast never sent. That bounds memory, but not tightly: up to `max_casts` frames of up to `max_frame` each can wait, so with large casts and a slow handler, lower one or both.
 
 **Put words in Hermetic's mouth.** A failed call is one of the reasons Hermetic gives (`:refused`, `:busy`, `:no_route`, `:raised`, `:bad_reply`); anything else the other side sends is `:failed`. It can't make a call look as if it timed out or never left.
 

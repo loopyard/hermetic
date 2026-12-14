@@ -115,7 +115,7 @@ Most of these ideas are older than Erlang. They didn't fail because they were wr
 
 **A router.** Which function answers which message, checked when it compiles. A message the other side may send with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error, not a 3 a.m. page.
 
-**Erlang semantics.** `call/3` gives `{:ok, reply}`, `{:error, reason}`, `{:error, :timeout}`, `{:error, :interrupted}` or `{:error, :disconnected}`, nothing else. The error says what you can know: `:disconnected` never left, so asking again is safe; `:interrupted` and `:timeout` were sent and may have run. `cast/2` keeps its order. `monitor/1` tells you when the other side comes and goes.
+**Erlang semantics.** `call/3` gives `{:ok, reply}`, `{:error, reason}`, `{:error, :timeout}`, `{:error, :interrupted}` or `{:error, :disconnected}`, nothing else. The error says what you can know: `:disconnected` never left, so asking again is safe; `:interrupted` and `:timeout` were sent and may have run. `cast/2` keeps its order, with none skipped, and is acknowledged when handled. `monitor/1` tells you when the other side comes and goes.
 
 **A network that's allowed to fail.** Length-prefixed frames with a size cap, so there are never half messages or endless ones. Heartbeats both ways, so silence is noticed. Clients reconnect on their own with backoff and jitter. Calls waiting when a connection drops are told immediately. Handlers run in their own processes, with a limit, so one slow answer doesn't block the next. When two connections claim the same identity, the newest wins, so a hung old one can never speak alongside its replacement.
 
@@ -155,7 +155,7 @@ Things that are true today and that you should know before relying on it.
 
 **One secret is one identity.** Every client holding the secret is equally trusted, and names itself in its hello. Any of them can claim another's name and, since the newest connection wins, push it off. Per-node certificates will fix this; until then, treat everyone with the secret as the same principal. RFC 9257 says the same of any key shared by a group: each member can pass for any other, the server included.
 
-**A cast to a peer that is down is gone.** It answers `{:error, :disconnected}` and is not kept for later. One that answered `:ok` was written to the connection, which is not the same as handled: a connection that ends just after loses it, and nothing says so yet. Anything that must arrive needs a way to catch up: in our use, each relay asks for the state of everything it holds once a minute, so a missed revoke is caught within a minute. Acknowledged streams are planned.
+**A cast is acknowledged, not resent.** `cast/2` says `:ok` when it is written. The other side acknowledges it once handled (`sync/2` waits for that), and if the connection ends first you are given back every cast not acknowledged, in order. The other side may have handled any of them (the acknowledgement can be what was lost), and Hermetic does not say them again for you. A cast to a peer that is down answers `{:error, :disconnected}` and is not kept for later. Anything that must arrive needs a way to catch up: in our use, each relay asks for the state of everything it holds once a minute, so a missed revoke is caught within a minute.
 
 **Fields are positional.** A message is a tuple, and a handler gets the fields as arguments in contract order. Two fields of the same type in the wrong order compile and run. Matching shapes stops the two sides disagreeing; it can't stop you swapping arguments on one side.
 
@@ -169,6 +169,6 @@ Things that are true today and that you should know before relying on it.
 
 ## Status
 
-Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, contracts matched by shape, with fingerprints that hold across OTP releases, limits on calls and queued casts, telemetry. Next: per-node certificates and tooling for them, acknowledged streams for messages that must not be lost, a WebSocket transport, a lock file that fails the build when a published contract stops sharing a message, and the fault proxy from the tests as something you can use in yours.
+Early, and in production between two of Loopyard's applications. Working today: contracts with described hellos, routers with compile-time checks, call, cast, broadcast, monitor, a shared secret both sides prove, TCP and TLS, IPv6, heartbeats, reconnects, contracts matched by shape, with fingerprints that hold across OTP releases, limits on calls, casts numbered, windowed and acknowledged, telemetry. Next: per-node certificates and tooling for them, casts resent across connections for messages that must not be lost, a WebSocket transport, a lock file that fails the build when a published contract stops sharing a message, and the fault proxy from the tests as something you can use in yours.
 
 Not yet published to Hex.

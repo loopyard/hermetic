@@ -49,6 +49,20 @@ defmodule Hermetic.Callback do
     end
   end
 
+  @doc """
+  `fun` as a function of the hello alone: one that also takes who the
+  link says the other end is (`Hermetic.Transport.identity/1`) is given
+  it.
+  """
+  @spec identified((term() -> term()) | (term(), map() -> term()), Hermetic.Transport.t()) ::
+          (term() -> term())
+  def identified(fun, transport) when is_function(fun, 2) do
+    identity = Hermetic.Transport.identity(transport)
+    fn hello -> fun.(hello, identity) end
+  end
+
+  def identified(fun, _transport), do: fun
+
   defp checked(fun, arg, what) do
     {:ok, fun.(arg)}
   rescue

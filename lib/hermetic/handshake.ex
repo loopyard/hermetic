@@ -10,8 +10,8 @@ defmodule Hermetic.Handshake do
 
       client -> server   {:hello, 2, contract_name, fingerprint, nonce}
       server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
-      client -> server   {:proof, proof, bytes of {hello, shape | nil, instance}}
-      server -> client   {:ready, bytes of shape | nil, proof}
+      client -> server   {:proof, proof, bytes of {hello, shape | nil, instance, window}}
+      server -> client   {:ready, bytes of {shape | nil, window}, proof}
                          | {:refused, reason} | {:refused, :replaced, proof}
 
   and once the connection is up, one frame more is proven:
@@ -138,10 +138,13 @@ defmodule Hermetic.Handshake do
          transcript = transcript(t, name, print, their_print, nonce, their_nonce),
          :ok <- proven(secret, :server, transcript, theirs, mac) |> refuse_on_error(t),
          {:ok, their} <- open(contract, :server, theirs) |> refuse_on_error(t),
-         :ok <- intended(opts, their) |> refuse_on_error(t),
+         :ok <- intended(opts, t, their) |> refuse_on_error(t),
          same = their_print == print,
          mine =
-           Codec.encode({hello, if(same, do: nil, else: contract.__hermetic__(:shape)), instance}),
+           Codec.encode(
+             {hello, if(same, do: nil, else: contract.__hermetic__(:shape)), instance,
+              window(opts)}
+           ),
          proof = {:proof, mac(secret, :client, transcript, mine), mine},
          :ok <- Transport.send(t, Codec.encode(proof)),
          {:ok, frame} <- recv_or_close(t, timeout),
@@ -149,9 +152,10 @@ defmodule Hermetic.Handshake do
       case answer do
         {:ready, bytes, mac} when is_binary(bytes) ->
           with :ok <- proven(secret, :ready, transcript, bytes, mac),
-               {:ok, shape} <- Codec.decode(bytes),
+               {:ok, said} <- Codec.decode(bytes),
+               {:ok, shape, window} <- windowed(said),
                {:ok, shared} <- ready(contract, same, shape) do
-            {:ok, %{shared: shared, their_hello: their, transcript: transcript}}
+            {:ok, %{shared: shared, their_hello: their, transcript: transcript, window: window}}
           else
             {:error, reason} -> refuse(t, reason)
           end
@@ -180,12 +184,14 @@ defmodule Hermetic.Handshake do
 
   # Whether this is the server the client meant, by its hello, proven and
   # checked against the contract: before anything of the client's goes.
-  defp intended(opts, their) do
+  defp intended(opts, t, their) do
     case Keyword.get(opts, :authenticate) do
       nil ->
         :ok
 
       fun ->
+        fun = Callback.identified(fun, t)
+
         case Callback.run(fun, their, Callback.timeout(opts), "connect's authenticate") do
           {:ok, :ok} -> :ok
           {:ok, {:error, reason}} -> {:error, {:server_refused, reason}}
@@ -198,6 +204,20 @@ defmodule Hermetic.Handshake do
   defp ready(_contract, true, nil), do: {:ok, :all}
   defp ready(contract, false, shape) when shape != nil, do: Contract.shared(contract, shape)
   defp ready(_contract, _same, _shape), do: {:error, :not_ready}
+
+  # How many casts this side holds unhandled (`max_casts:`): the window
+  # the other side's casts keep within (`Hermetic.Casts`). Each side says
+  # its own, under its proof. A side that says none is taken at the
+  # default.
+  @max_window 1_000_000
+  defp window(opts), do: Keyword.get(opts, :max_casts, 1_000)
+
+  defp windowed({shape, window})
+       when is_integer(window) and window > 0 and window <= @max_window,
+       do: {:ok, shape, window}
+
+  defp windowed({_shape, _window}), do: {:error, :not_ready}
+  defp windowed(shape), do: {:ok, shape, nil}
 
   # Read as bytes: the server hasn't proven itself yet, so nothing of its
   # is decoded (see Hermetic.Frame).
@@ -285,18 +305,28 @@ defmodule Hermetic.Handshake do
            {:ok, frame} <- Transport.recv(t, @hello_ms),
            {:ok, {:proof, mac, theirs}} <- proof(frame),
            :ok <- proven(secret, :client, transcript, theirs, mac),
-           {:ok, {their, shape, instance}} <- opened(theirs),
+           {:ok, {their, shape, instance, window}} <- opened(theirs),
            {:ok, shared} <- shared(contract, their_print == print, shape),
            :ok <- Codec.hello(contract.__hermetic__(:hello)[:client], their),
            {:ok, id, assigns} <- callbacks.authenticate.(their),
            :ok <-
              callbacks.register.(id, instance)
              |> replaced_with_proof(secret, transcript),
-           shape = Codec.encode(if(shared == :all, do: nil, else: contract.__hermetic__(:shape))),
+           shape =
+             Codec.encode(
+               {if(shared == :all, do: nil, else: contract.__hermetic__(:shape)), window(opts)}
+             ),
            ready = {:ready, shape, mac(secret, :ready, transcript, shape)},
            :ok <- Transport.send(t, Codec.encode(ready)) do
         {:ok,
-         %{shared: shared, their_hello: their, id: id, assigns: assigns, transcript: transcript}}
+         %{
+           shared: shared,
+           their_hello: their,
+           id: id,
+           assigns: assigns,
+           transcript: transcript,
+           window: window
+         }}
       end
 
     case result do
@@ -365,10 +395,15 @@ defmodule Hermetic.Handshake do
   defp opened(bytes) do
     case Codec.decode(bytes) do
       {:ok, {hello, shape}} ->
-        {:ok, {hello, shape, nil}}
+        {:ok, {hello, shape, nil, nil}}
 
       {:ok, {hello, shape, instance}} when is_binary(instance) and byte_size(instance) <= 32 ->
-        {:ok, {hello, shape, instance}}
+        {:ok, {hello, shape, instance, nil}}
+
+      {:ok, {hello, shape, instance, window}}
+      when is_binary(instance) and byte_size(instance) <= 32 and is_integer(window) and
+             window > 0 and window <= @max_window ->
+        {:ok, {hello, shape, instance, window}}
 
       {:ok, _} ->
         {:error, :bad_hello}

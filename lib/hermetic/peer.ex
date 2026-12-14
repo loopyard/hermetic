@@ -14,8 +14,9 @@ defmodule Hermetic.Peer do
 
       either way         {:call, ref, message}
                          {:reply, ref, reply} | {:fail, ref, reason}
-                         {:cast, message}
-                         :ping | :pong
+                         {:cast, seq, message}
+                         {:ack, seq}
+                         {:ping | :pong, sent, handled}
       server -> client   {:replaced, proof} (another connection took this identity;
                          the client stops reconnecting; one that missed
                          this and dials again is refused :replaced, known
@@ -51,7 +52,10 @@ defmodule Hermetic.Peer do
   use GenServer
   require Logger
 
-  alias Hermetic.{Codec, Handshake, Router, Transport}
+  alias Hermetic.{Casts, Codec, Handshake, Router, Transport}
+
+  # The window a side is taken to give when it says none.
+  @window 1_000
 
   @connect_ms 5_000
   @hello_ms 5_000
@@ -188,6 +192,11 @@ defmodule Hermetic.Peer do
       running: %{},
       watchers: %{},
       inbox: nil,
+      # Casts on this connection, each way (Hermetic.Casts), and who waits
+      # for theirs to be acknowledged (sync/2).
+      sending: nil,
+      receiving: nil,
+      syncs: [],
       last_heard: now(),
       attempt: 0,
       connector: nil,
@@ -258,12 +267,12 @@ defmodule Hermetic.Peer do
     {pid, _ref} =
       spawn_monitor(fn ->
         case handshake(opts, contract, hello, instance) do
-          {:ok, t, shared, their, transcript} ->
+          {:ok, t, done} ->
             # The peer may have stopped while this dialed; then the socket
             # has nowhere to go.
             case Transport.give(t, me) do
               :ok ->
-                send(me, {:connected, self(), t, shared, their, transcript})
+                send(me, {:connected, self(), t, done})
 
               {:error, reason} ->
                 Transport.close(t)
@@ -288,7 +297,7 @@ defmodule Hermetic.Peer do
 
     with {:ok, t} <- Transport.connect(kind, host, port, opts, timeout),
          {:ok, done} <- Handshake.client(t, opts, contract, hello, instance),
-         do: {:ok, t, done.shared, done.their_hello, done.transcript}
+         do: {:ok, t, done}
   end
 
   defp retry(state) do
@@ -305,7 +314,7 @@ defmodule Hermetic.Peer do
     t = state.transport
 
     callbacks = %{
-      authenticate: &authenticate(state.opts, &1),
+      authenticate: &authenticate(state.opts, t, &1),
       register: &register(state.opts, &1, state.reaper, &2)
     }
 
@@ -316,6 +325,7 @@ defmodule Hermetic.Peer do
           | shared: done.shared,
             transcript: done.transcript,
             their_hello: done.their_hello,
+            sending: Casts.sender(done.window || @window),
             id: done.id,
             assigns: done.assigns
         })
@@ -340,10 +350,15 @@ defmodule Hermetic.Peer do
   # Run with a time limit, in a process of its own: a slow authenticate
   # refuses the client, and is stopped, instead of holding this slot. One
   # that raises refuses the client too; it doesn't crash this.
-  defp authenticate(opts, hello) do
+  defp authenticate(opts, t, hello) do
     case Keyword.get(opts, :authenticate) do
-      nil -> {:ok, {:ok, make_ref()}}
-      fun -> Hermetic.Callback.run(fun, hello, Hermetic.Callback.timeout(opts), "authenticate")
+      nil ->
+        {:ok, {:ok, make_ref()}}
+
+      fun ->
+        fun
+        |> Hermetic.Callback.identified(t)
+        |> Hermetic.Callback.run(hello, Hermetic.Callback.timeout(opts), "authenticate")
     end
     |> case do
       {:ok, {:ok, id}} -> {:ok, id, %{}}
@@ -378,10 +393,19 @@ defmodule Hermetic.Peer do
   end
 
   defp went_up(state) do
-    {:ok, inbox} = Task.start_link(fn -> inbox(state.router) end)
+    me = self()
+    {:ok, inbox} = Task.start_link(fn -> inbox(state.router, me) end)
     # Reaped with the handlers: a replaced connection's casts stop too.
     send(state.reaper, {:handler, inbox})
-    state = %{state | status: :up, last_heard: now(), inbox: inbox}
+
+    state = %{
+      state
+      | status: :up,
+        last_heard: now(),
+        inbox: inbox,
+        receiving: Casts.receiver(Keyword.get(state.opts, :max_casts, @window))
+    }
+
     tell(state, :up)
     Hermetic.Telemetry.connection(state, :up, nil)
     state
@@ -405,6 +429,7 @@ defmodule Hermetic.Peer do
 
     if state.status == :up do
       Logger.debug("hermetic: #{state.name}: connection ended: #{inspect(reason)}")
+      hand_back(state)
       tell(state, status)
       Hermetic.Telemetry.connection(state, status, reason)
     end
@@ -422,6 +447,9 @@ defmodule Hermetic.Peer do
         pending: %{},
         running: %{},
         inbox: nil,
+        sending: nil,
+        receiving: nil,
+        syncs: [],
         shared: nil
     }
 
@@ -456,6 +484,9 @@ defmodule Hermetic.Peer do
       hello: state.their_hello,
       pending: map_size(state.pending),
       running: map_size(state.running),
+      # Casts sent on this connection that the other side has not yet
+      # said it handled.
+      unacknowledged: if(state.sending, do: state.sending.next - state.sending.acked, else: 0),
       quiet_ms: now() - state.last_heard
     }
 
@@ -498,6 +529,15 @@ defmodule Hermetic.Peer do
     end
   end
 
+  # Wait until every cast sent so far has been acknowledged.
+  def handle_call(:sync, from, state) do
+    seq = state.sending.next
+
+    if Casts.settled?(state.sending, seq),
+      do: {:reply, :ok, state},
+      else: {:noreply, %{state | syncs: [{from, seq} | state.syncs]}}
+  end
+
   def handle_call({:cast, message, by}, _from, state) do
     late = by < now()
 
@@ -506,9 +546,16 @@ defmodule Hermetic.Peer do
         {:reply, {:error, :timeout}, state}
 
       {:ok, _} ->
-        case send_frame(state, {:cast, message}) do
-          :ok -> {:reply, :ok, state}
-          {:error, _} -> {:reply, {:error, :disconnected}, state}
+        with {:ok, seq} <- Casts.next(state.sending),
+             :ok <- send_frame(state, {:cast, seq, message}) do
+          {:reply, :ok, %{state | sending: Casts.sent(state.sending, seq, message)}}
+        else
+          # A whole window sent and not yet handled: nothing more is sent
+          # until the other side catches up.
+          {:error, :busy} -> {:reply, {:error, :busy}, state}
+          # The write failed: it may be half out, and the connection is
+          # ending. It is not held, so it is told once, here.
+          {:error, _} -> {:reply, {:error, :interrupted}, state}
         end
 
       {:error, :not_shared} ->
@@ -554,6 +601,7 @@ defmodule Hermetic.Peer do
   @impl true
   def terminate(reason, state) do
     if state.status == :up do
+      hand_back(state)
       tell(state, :down)
       Hermetic.Telemetry.connection(state, :down, reason)
     end
@@ -572,16 +620,17 @@ defmodule Hermetic.Peer do
   def handle_info(:connect, %{status: :down, role: :client, connector: nil} = state),
     do: {:noreply, connect(state)}
 
-  def handle_info({:connected, pid, t, shared, their, transcript}, %{connector: pid} = state) do
+  def handle_info({:connected, pid, t, done}, %{connector: pid} = state) do
     state = %{state | connector: nil}
 
     {:noreply,
      up(%{
        state
        | transport: t,
-         shared: shared,
-         transcript: transcript,
-         their_hello: their
+         shared: done.shared,
+         transcript: done.transcript,
+         their_hello: done.their_hello,
+         sending: Casts.sender(done.window || @window)
      })}
   end
 
@@ -601,7 +650,7 @@ defmodule Hermetic.Peer do
   end
 
   # From a connector this peer no longer waits for.
-  def handle_info({:connected, _pid, t, _shared, _their, _transcript}, state) do
+  def handle_info({:connected, _pid, t, _done}, state) do
     Transport.close(t)
     {:noreply, state}
   end
@@ -644,13 +693,29 @@ defmodule Hermetic.Peer do
         {:noreply, down(state, :silent)}
 
       true ->
-        send_frame(state, :ping)
+        state = beat(state, :ping)
         # Up for a whole heartbeat: the backoff starts again from the
         # bottom. Not before, or a server that drops each connection as
         # soon as it is made would be dialed at the shortest wait forever.
         {:noreply, %{state | attempt: 0}}
     end
   end
+
+  # The inbox has handled a cast: say so when it is due (Hermetic.Casts).
+  def handle_info({:handled, inbox, seq}, %{inbox: inbox, status: :up} = state) do
+    receiving = Casts.handled(state.receiving, seq)
+
+    case Casts.due(receiving) do
+      {:ack, n, receiving} ->
+        send_frame(state, {:ack, n})
+        {:noreply, %{state | receiving: receiving}}
+
+      nil ->
+        {:noreply, %{state | receiving: receiving}}
+    end
+  end
+
+  def handle_info({:handled, _inbox, _seq}, state), do: {:noreply, state}
 
   def handle_info({:answer, task, frame}, state) do
     if state.status == :up and is_map_key(state.running, task), do: send_frame(state, frame)
@@ -738,12 +803,25 @@ defmodule Hermetic.Peer do
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp arrived(:ping, state) do
-    send_frame(state, :pong)
-    {:ok, state}
+  # A heartbeat says how many casts its sender has sent and how far it
+  # has handled ours: a cast lost on the way shows as a gap even when it
+  # was the last one sent, and an acknowledgement lost is said again.
+  defp arrived({beat, sent, handled}, state) when beat in [:ping, :pong] do
+    with :ok <- Casts.check(state.receiving, sent),
+         {:ok, state} <- acknowledged(state, handled) do
+      {:ok, if(beat == :ping, do: beat(state, :pong), else: state)}
+    else
+      {:error, reason} -> {:close, reason, state}
+    end
   end
 
-  defp arrived(:pong, state), do: {:ok, state}
+  defp arrived({:ack, n}, state) do
+    case acknowledged(state, n) do
+      {:ok, state} -> {:ok, state}
+      {:error, reason} -> {:close, reason, state}
+    end
+  end
+
   # Believed only under the server's proof over this connection's
   # handshake: it stops this client for good. Said bare, by whoever can
   # write to a plain TCP connection, it ends the connection and no more,
@@ -777,31 +855,38 @@ defmodule Hermetic.Peer do
     end
   end
 
-  defp arrived({:cast, message}, state) do
-    case incoming(state, :cast, message) do
-      {:ok, _entry} when state.router != nil ->
-        case Process.info(state.inbox, :message_queue_len) do
-          nil ->
-            {:close, {:inbox, :gone}, state}
+  # Casts come numbered, and are taken only in order and within the
+  # window this side gave (Hermetic.Casts). One this side won't handle
+  # (refused by the contract, or with no router) still takes its number
+  # and its turn in the inbox, so what is acknowledged stays in order.
+  defp arrived({:cast, seq, message}, state) do
+    case Casts.arrived(state.receiving, seq) do
+      {:ok, receiving} ->
+        state = %{state | receiving: receiving}
 
-          {:message_queue_len, waiting} ->
-            if waiting >= Keyword.get(state.opts, :max_casts, 1_000) do
-              Logger.warning("hermetic: #{state.name}: casts are arriving faster than handled")
-              {:close, :overloaded, state}
-            else
-              {name, args} = split(message)
-              send(state.inbox, {:cast, name, args, peer(state)})
-              {:ok, state}
-            end
+        case incoming(state, :cast, message) do
+          {:ok, _entry} when state.router != nil ->
+            {name, args} = split(message)
+            send(state.inbox, {:cast, seq, name, args, peer(state)})
+
+          {:ok, _entry} ->
+            send(state.inbox, {:skip, seq})
+
+          {:error, reason} ->
+            Logger.warning("hermetic: #{state.name}: dropped a cast: #{inspect(reason)}")
+            Hermetic.Telemetry.refused(state, :cast, reason)
+            send(state.inbox, {:skip, seq})
         end
 
-      {:ok, _entry} ->
         {:ok, state}
 
-      {:error, reason} ->
-        Logger.warning("hermetic: #{state.name}: dropped a cast: #{inspect(reason)}")
-        Hermetic.Telemetry.refused(state, :cast, reason)
-        {:ok, state}
+      {:error, :overloaded} ->
+        Logger.warning("hermetic: #{state.name}: casts are arriving past the window it was given")
+        {:close, :overloaded, state}
+
+      {:error, :gap} ->
+        Logger.warning("hermetic: #{state.name}: a cast is missing before number #{inspect(seq)}")
+        {:close, :gap, state}
     end
   end
 
@@ -923,9 +1008,13 @@ defmodule Hermetic.Peer do
     end
   end
 
-  defp inbox(router) do
+  defp inbox(router, owner) do
     receive do
-      {:cast, name, args, peer} ->
+      {:skip, seq} ->
+        send(owner, {:handled, self(), seq})
+        inbox(router, owner)
+
+      {:cast, seq, name, args, peer} ->
         try do
           Router.dispatch(router, name, args, peer)
         rescue
@@ -941,7 +1030,44 @@ defmodule Hermetic.Peer do
             )
         end
 
-        inbox(router)
+        # Handled, however it ended: the handler ran to its end.
+        send(owner, {:handled, self(), seq})
+        inbox(router, owner)
+    end
+  end
+
+  # The other side has handled our casts up to `n`: they are let go, and
+  # whoever waited on them (sync/2) is told.
+  defp acknowledged(state, n) do
+    with {:ok, sending} <- Casts.acked(state.sending, n) do
+      {done, waiting} = Enum.split_with(state.syncs, fn {_from, seq} -> seq <= n end)
+      for {from, _seq} <- done, do: GenServer.reply(from, :ok)
+      {:ok, %{state | sending: sending, syncs: waiting}}
+    end
+  end
+
+  defp beat(state, kind) do
+    {handled, receiving} = Casts.heartbeat(state.receiving)
+    send_frame(state, {kind, state.sending.next, handled})
+    %{state | receiving: receiving}
+  end
+
+  # The connection is ending. Every cast sent on it and not acknowledged
+  # is given to whoever watches, oldest first: the other side may have
+  # handled any of them, and it is for the application to say them again
+  # or not. Those waiting on them are told too.
+  defp hand_back(%{sending: nil}), do: :ok
+
+  defp hand_back(state) do
+    for {from, _seq} <- state.syncs, do: GenServer.reply(from, {:error, :interrupted})
+
+    case Casts.unacknowledged(state.sending) do
+      [] ->
+        :ok
+
+      casts ->
+        tell(state, {:unacknowledged, casts})
+        Hermetic.Telemetry.unacknowledged(state, length(casts))
     end
   end
 
