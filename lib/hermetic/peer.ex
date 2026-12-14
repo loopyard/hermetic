@@ -11,14 +11,16 @@ defmodule Hermetic.Peer do
 
       client -> server   {:hello, 2, contract_name, fingerprint, nonce}
       server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
-      client -> server   {:proof, proof, bytes of {hello, shape | nil}}
+      client -> server   {:proof, proof, bytes of {hello, shape | nil, instance}}
       server -> client   {:ready, bytes of shape | nil, proof} | {:refused, reason}
       either way         {:call, ref, message}
                          {:reply, ref, reply} | {:fail, ref, reason}
                          {:cast, message}
                          :ping | :pong
       server -> client   :replaced (another connection took this identity;
-                         the client stops reconnecting)
+                         the client stops reconnecting; one that missed
+                         this and dials again is refused :replaced, known
+                         by `instance`, random for each run of a client)
 
   The `2` is the handshake's own revision. Each hello travels as the bytes
   of its term, so its proof can be checked before it is decoded. Until the
@@ -72,21 +74,22 @@ defmodule Hermetic.Peer do
   # ---- starting ----
 
   @doc false
-  def start_link(sealed) when is_function(sealed, 0), do: start_link(sealed.())
+  def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]))
 
   @doc false
   # A listener's options come sealed in a function, so the secret in them
   # doesn't sit in its supervisor's child specs for anything to print.
-  def start_server(sealed) when is_function(sealed, 0),
-    do: GenServer.start_link(__MODULE__, Keyword.put(sealed.(), :role, :server))
+  def start_server(%Hermetic.Sealed{} = sealed),
+    do:
+      GenServer.start_link(__MODULE__, Keyword.put(Hermetic.Sealed.open(sealed), :role, :server))
 
   @doc false
   def child_spec(opts),
     do: %{
       id: Keyword.get(opts, :id, __MODULE__),
       # Sealed, so the secret isn't in the supervisor's child spec.
-      start: {__MODULE__, :start_link, [fn -> opts end]},
+      start: {__MODULE__, :start_link, [Hermetic.Sealed.seal(opts)]},
       restart: :transient
     }
 
@@ -185,6 +188,9 @@ defmodule Hermetic.Peer do
       attempt: 0,
       connector: nil,
       reaper: reaper(self()),
+      # Which run of this client a connection is from, so a listener can
+      # turn away one it has replaced if it ever comes back.
+      instance: :crypto.strong_rand_bytes(16),
       opts: opts
     }
 
@@ -243,10 +249,11 @@ defmodule Hermetic.Peer do
     opts = state.opts
     contract = state.contract
     hello = state.hello
+    instance = state.instance
 
     {pid, _ref} =
       spawn_monitor(fn ->
-        case handshake(opts, contract, hello) do
+        case handshake(opts, contract, hello, instance) do
           {:ok, t, shared, their} ->
             # The peer may have stopped while this dialed; then the socket
             # has nowhere to go.
@@ -267,7 +274,7 @@ defmodule Hermetic.Peer do
   # server sends is decoded until the server has proven itself (its
   # welcome is read as bytes), and the client's hello is not sent until
   # then.
-  defp handshake(opts, contract, hello) do
+  defp handshake(opts, contract, hello, instance) do
     kind = Keyword.get(opts, :transport, :tcp)
     timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
     host = Keyword.get(opts, :host)
@@ -286,7 +293,8 @@ defmodule Hermetic.Peer do
          :ok <- proven(secret, :server, transcript, theirs, mac) |> refuse_on_error(t),
          {:ok, their} <- open(contract, :server, theirs) |> refuse_on_error(t),
          same = their_print == print,
-         mine = Codec.encode({hello, if(same, do: nil, else: contract.__hermetic__(:shape))}),
+         mine =
+           Codec.encode({hello, if(same, do: nil, else: contract.__hermetic__(:shape)), instance}),
          proof = {:proof, mac(secret, :client, transcript, mine), mine},
          :ok <- Transport.send(t, Codec.encode(proof)),
          {:ok, frame} <- recv_or_close(t, timeout),
@@ -419,11 +427,11 @@ defmodule Hermetic.Peer do
            {:ok, frame} <- Transport.recv(t, @hello_ms),
            {:ok, {:proof, mac, theirs}} <- proof(frame),
            :ok <- proven(secret, :client, transcript, theirs, mac),
-           {:ok, {their, shape}} <- opened(theirs),
+           {:ok, {their, shape, instance}} <- opened(theirs),
            {:ok, shared} <- shared(state.contract, their_print == print, shape),
            :ok <- Codec.hello(state.contract.__hermetic__(:hello)[:client], their),
            {:ok, id, assigns} <- authenticate(state.opts, their),
-           :ok <- register(state.opts, id, state.reaper),
+           :ok <- register(state.opts, id, state.reaper, instance),
            shape =
              Codec.encode(if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))),
            ready = {:ready, shape, mac(secret, :ready, transcript, shape)},
@@ -501,9 +509,17 @@ defmodule Hermetic.Peer do
   # fingerprint differs from ours, its shape.
   defp opened(bytes) do
     case Codec.decode(bytes) do
-      {:ok, {hello, shape}} -> {:ok, {hello, shape}}
-      {:ok, _} -> {:error, :bad_hello}
-      error -> error
+      {:ok, {hello, shape}} ->
+        {:ok, {hello, shape, nil}}
+
+      {:ok, {hello, shape, instance}} when is_binary(instance) and byte_size(instance) <= 32 ->
+        {:ok, {hello, shape, instance}}
+
+      {:ok, _} ->
+        {:error, :bad_hello}
+
+      error ->
+        error
     end
   end
 
@@ -542,14 +558,14 @@ defmodule Hermetic.Peer do
 
   # The listener can be stopping while this handshake finishes; then
   # there is nothing to register with, and the client is turned away.
-  defp register(opts, id, reaper) do
+  defp register(opts, id, reaper, instance) do
     case Keyword.get(opts, :listener) do
       nil ->
         :ok
 
       listener ->
         try do
-          GenServer.call(listener, {:register, id, self(), reaper})
+          GenServer.call(listener, {:register, id, self(), reaper, instance})
         catch
           :exit, _ -> {:error, :closing}
         end
@@ -567,6 +583,8 @@ defmodule Hermetic.Peer do
 
   defp went_up(state) do
     {:ok, inbox} = Task.start_link(fn -> inbox(state.router) end)
+    # Reaped with the handlers: a replaced connection's casts stop too.
+    send(state.reaper, {:handler, inbox})
     state = %{state | status: :up, last_heard: now(), inbox: inbox}
     tell(state, :up)
     Hermetic.Telemetry.connection(state, :up, nil)
@@ -751,10 +769,13 @@ defmodule Hermetic.Peer do
        state
        | transport: t,
          shared: shared,
-         their_hello: their,
-         attempt: 0
+         their_hello: their
      })}
   end
+
+  # Turned away as a connection already replaced: stop, as if told so.
+  def handle_info({:not_connected, pid, {:refused, :replaced}}, %{connector: pid} = state),
+    do: {:noreply, down(%{state | connector: nil}, :replaced)}
 
   def handle_info({:not_connected, pid, reason}, %{connector: pid} = state) do
     Logger.debug("hermetic: #{state.name}: could not connect: #{inspect(reason)}")
@@ -804,7 +825,10 @@ defmodule Hermetic.Peer do
 
       true ->
         send_frame(state, :ping)
-        {:noreply, state}
+        # Up for a whole heartbeat: the backoff starts again from the
+        # bottom. Not before, or a server that drops each connection as
+        # soon as it is made would be dialed at the shortest wait forever.
+        {:noreply, %{state | attempt: 0}}
     end
   end
 

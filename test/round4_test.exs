@@ -49,8 +49,8 @@ defmodule Hermetic.Round4Test do
   link to its owner, :local paths keyed by folder inode, and `up/1` going
   down instead of crashing.
 
-  Tests tagged `:red` fail at 3d4c3fc; each says the scenario, the
-  impact, a severity and a suggested fix. The rest are attacks that
+  Eight of these failed at 3d4c3fc; each says the scenario, the impact,
+  a severity and the fix, and now holds it. The rest are attacks that
   failed, kept so they stay failed.
   """
   use ExUnit.Case, async: false
@@ -187,7 +187,8 @@ defmodule Hermetic.Round4Test do
 
       assert eventually(fn ->
                {:monitors, monitors} = Process.info(reaper, :monitors)
-               length(monitors) == 1
+               # The peer, and since round 4 its cast inbox.
+               length(monitors) == 2
              end)
 
       # What it holds, not what it hasn't collected yet.
@@ -258,7 +259,6 @@ defmodule Hermetic.Round4Test do
     # Severity: medium.
     # Fix: register the inbox with the reaper too ({:inbox, pid}), and
     # have :reap kill it along with the handlers.
-    @tag :red
     test "its queued casts stop being handled once it's replaced" do
       test = self()
       at = address()
@@ -326,7 +326,6 @@ defmodule Hermetic.Round4Test do
     # per id, which token replaced which, and refuses a hello from a
     # replaced incarnation with {:refused, :replaced}, which the client
     # treats as :replaced.
-    @tag :red
     test "a frozen client, once replaced, doesn't come back and evict its replacement" do
       test = self()
       at = address()
@@ -385,7 +384,6 @@ defmodule Hermetic.Round4Test do
     # Severity: low.
     # Fix: reset `attempt` only once a connection has stayed up for a
     # while (a heartbeat, say), not when its handshake ends.
-    @tag :red
     test "a server that drops each connection after its handshake is dialed less and less often" do
       {:ok, l} =
         :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}])
@@ -465,7 +463,6 @@ defmodule Hermetic.Round4Test do
     # ([listener: listener, role: :server] ++ opts: Keyword.get takes the
     # first), or refuse opts that aren't a keyword list in init, with a
     # message that names no values.
-    @tag :red
     test "isn't printed when the options hold a key that isn't an atom" do
       Process.flag(:trap_exit, true)
 
@@ -627,7 +624,6 @@ defmodule Hermetic.Round4Test do
     # :persistent_term under a ref and put the ref in the spec. Calling
     # `__MODULE__.accept(...)` in the acceptor loop also keeps a purge
     # from killing it.
-    @tag :red
     test "survive a hot upgrade of Hermetic.Listener" do
       Process.flag(:trap_exit, true)
 
@@ -740,7 +736,6 @@ defmodule Hermetic.Round4Test do
     # Fix: keep the key and inode in the %Transport{} listen struct (or
     # look the entry up by the socket) and remove only that entry, with
     # Registry.unregister_match(Hermetic.Local, key, {inode, path}).
-    @tag :red
     test "two listeners in one process: stopping one leaves the other's socket" do
       dir = private_dir()
       a = Path.join(dir, "a.sock")
@@ -765,7 +760,6 @@ defmodule Hermetic.Round4Test do
     # can't be reached, and another listener may take its path.
     # Severity: low.
     # Fix: as above.
-    @tag :red
     test "unlisten twice: the second leaves a newer socket at the same path alone" do
       path = Path.join(private_dir(), "s.sock")
       {:ok, t1} = Transport.listen(:local, 0, path: path)
@@ -795,7 +789,6 @@ defmodule Hermetic.Round4Test do
     # (lstat the path: the same file however it's spelled), falling back
     # to the folder key only when there is no file; or compare against
     # every entry's inode under the folder's {device, inode}.
-    @tag :red
     test "a busy listener's socket is not taken through another case of its name" do
       dir = private_dir()
       path = Path.join(dir, "busy.sock")

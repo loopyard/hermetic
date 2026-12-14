@@ -186,16 +186,25 @@ defmodule Hermetic.Transport do
     end
   end
 
-  # A path however it is spelled (relative, through a symlinked folder):
-  # its folder's device and inode, and its name.
+  # The lock is the folder's (its device and inode), so every spelling of
+  # a path in it (relative, through a symlink, in another case on a disk
+  # that ignores case) waits on the same one. What a listener holds is
+  # its socket file, by that file's own device and inode.
   defp where(path) do
     case File.stat(Path.dirname(path)) do
-      {:ok, %{major_device: dev, inode: inode}} -> {dev, inode, Path.basename(path)}
-      {:error, _} -> {:unknown, Path.expand(path)}
+      {:ok, %{major_device: dev, inode: inode}} -> {dev, inode}
+      {:error, _} -> {:unknown, Path.expand(Path.dirname(path))}
     end
   end
 
-  defp claim(path, key, opts) do
+  defp file(path) do
+    case File.lstat(path) do
+      {:ok, %{major_device: dev, inode: inode}} -> {:ok, {dev, inode}}
+      error -> error
+    end
+  end
+
+  defp claim(path, _key, opts) do
     base =
       [:binary, packet: 4, packet_size: max_frame(opts), active: false] ++
         [backlog: Keyword.get(opts, :backlog, 1_024)] ++ writes(opts)
@@ -203,15 +212,16 @@ defmodule Hermetic.Transport do
     dir = Path.dirname(path)
 
     with :ok <- private(dir),
-         :ok <- held_here(path, key),
+         :ok <- held_here(path),
          :ok <- clear(path),
          {:ok, socket} <-
            :gen_tcp.listen(0, [ifaddr: {:local, path}] ++ base ++ socket_opts(opts)) do
       # The socket file is ours; the folder must be too.
       with :ok <- File.chmod(path, 0o600),
-           {:ok, %{uid: mine, inode: inode}} <- File.lstat(path),
-           {:ok, %{uid: ^mine}} <- File.stat(dir) do
-        {:ok, _} = Registry.register(Hermetic.Local, key, {inode, Path.expand(path)})
+           {:ok, %{uid: mine}} <- File.lstat(path),
+           {:ok, %{uid: ^mine}} <- File.stat(dir),
+           {:ok, id} <- file(path) do
+        {:ok, _} = Registry.register(Hermetic.Local, id, {Path.expand(path), socket})
         {:ok, %__MODULE__{kind: :local, socket: socket}}
       else
         _ ->
@@ -222,9 +232,9 @@ defmodule Hermetic.Transport do
     end
   end
 
-  defp held_here(path, key) do
-    with {:ok, %{inode: inode}} <- File.lstat(path),
-         true <- Enum.any?(Registry.lookup(Hermetic.Local, key), &match?({_, {^inode, _}}, &1)) do
+  defp held_here(path) do
+    with {:ok, id} <- file(path),
+         [_ | _] <- Registry.lookup(Hermetic.Local, id) do
       {:error, {:in_use, path}}
     else
       _ -> :ok
@@ -234,16 +244,16 @@ defmodule Hermetic.Transport do
   @doc """
   Stop listening. For `:local`, the socket file goes too, if it is still
   this listener's: one that another listener has since put at the path
-  stays.
+  stays, and so do other listeners' in the same process.
   """
-  def unlisten(%__MODULE__{kind: :local} = t) do
+  def unlisten(%__MODULE__{kind: :local, socket: socket} = t) do
     close(t)
     me = self()
 
-    for key <- Registry.keys(Hermetic.Local, me),
-        {^me, {inode, path}} <- Registry.lookup(Hermetic.Local, key) do
-      with {:ok, %{inode: ^inode}} <- File.lstat(path), do: File.rm(path)
-      Registry.unregister(Hermetic.Local, key)
+    for id <- Registry.keys(Hermetic.Local, me),
+        {^me, {path, ^socket}} <- Registry.lookup(Hermetic.Local, id) do
+      with {:ok, ^id} <- file(path), do: File.rm(path)
+      Registry.unregister_match(Hermetic.Local, id, {path, socket})
     end
 
     :ok
