@@ -27,7 +27,10 @@ defmodule Hermetic.CanonicalLawsTest do
   def encodable?(_, _), do: false
 
   def encodable_list?([], n, _room), do: n < @sizes
-  def encodable_list?([x | rest], n, room), do: encodable?(x, room) and encodable_list?(rest, n + 1, room)
+
+  def encodable_list?([x | rest], n, room),
+    do: encodable?(x, room) and encodable_list?(rest, n + 1, room)
+
   def encodable_list?(_, _, _), do: false
 
   def encodable_pairs?([], n, _room), do: n < @sizes
