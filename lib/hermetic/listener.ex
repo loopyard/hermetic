@@ -5,11 +5,15 @@ defmodule Hermetic.Listener do
   is already connected says hello, the older connection is closed. The
   newest wins, so a hung old connection can never speak alongside its
   replacement.
+
+  The rules are `Hermetic.Listener.Registry`'s, as data; this process
+  carries out what they say to do.
   """
   use GenServer
   require Logger
 
   alias Hermetic.{Peer, Transport}
+  alias Hermetic.Listener.Registry
 
   @spec start_link(Hermetic.Sealed.t() | keyword()) :: GenServer.on_start()
   def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
@@ -23,9 +27,6 @@ defmodule Hermetic.Listener do
       start: {__MODULE__, :start_link, [Hermetic.Sealed.seal(opts)]},
       type: :supervisor
     }
-
-  # The most runs of one id remembered as replaced.
-  @retired 16
 
   # How long an id's replaced runs are remembered once it has gone: as
   # long as its client might take to notice a drop and dial again.
@@ -67,18 +68,8 @@ defmodule Hermetic.Listener do
         me = self()
         acceptor = spawn_link(fn -> accept(listen, sup, me, opts) end)
 
-        {:ok,
-         %{
-           listen: listen,
-           where: where,
-           sup: sup,
-           acceptor: acceptor,
-           ids: %{},
-           pids: %{},
-           retired: %{},
-           away: %{},
-           grace: grace(opts)
-         }}
+        state = %{listen: listen, where: where, sup: sup, acceptor: acceptor, grace: grace(opts)}
+        {:ok, put_registry(state, Registry.new())}
 
       {:error, reason} ->
         {:stop, reason}
@@ -128,100 +119,29 @@ defmodule Hermetic.Listener do
   def handle_call(:port, _from, state),
     do: {:reply, state.where, state}
 
-  def handle_call(:peers, _from, state), do: {:reply, Map.to_list(state.ids), state}
-  def handle_call({:whereis, id}, _from, state), do: {:reply, Map.get(state.ids, id), state}
+  def handle_call(:peers, _from, state), do: {:reply, Registry.peers(registry(state)), state}
+
+  def handle_call({:whereis, id}, _from, state),
+    do: {:reply, Registry.whereis(registry(state), id), state}
 
   # A connection from a run of a client this listener has already
   # replaced is turned away: that client missed being told (it was stuck,
   # or the frame was lost) and would otherwise evict its replacement.
-  def handle_call({:register, id, pid, reaper, instance}, from, state) do
-    if instance != nil and instance in Map.get(state.retired, id, []),
-      do: {:reply, {:error, :replaced}, state},
-      else: register(id, pid, reaper, instance, from, state)
-  end
-
-  defp register(id, pid, reaper, instance, _from, state) do
-    state =
-      case Map.get(state.ids, id) do
-        old when is_pid(old) and old != pid ->
-          # A run replacing its own stale connection (its network dropped
-          # before the server noticed) isn't retired: it is the one here.
-          case Map.get(state.pids, old, {nil, nil, nil}) do
-            {_id, _reaper, ^instance} ->
-              state
-
-            {_id, _reaper, nil} ->
-              state
-
-            {_id, _reaper, old_instance} ->
-              retired = Enum.take([old_instance | Map.get(state.retired, id, [])], @retired)
-              %{state | retired: Map.put(state.retired, id, retired)}
-          end
-
-        _ ->
-          state
-      end
-
-    case Map.get(state.ids, id) do
-      nil ->
-        :ok
-
-      ^pid ->
-        :ok
-
-      old ->
-        # Its handlers go at once, through its reaper: the old peer may be
-        # stuck in a send and not hear :replaced for a while.
-        send(old, :replaced)
-        with {_id, old_reaper, _} <- Map.get(state.pids, old), do: send(old_reaper, :reap)
+  def handle_call({:register, id, pid, reaper, instance}, _from, state) do
+    case Registry.register(registry(state), id, pid, reaper, instance) do
+      {:ok, reg, effects} -> {:reply, :ok, apply_effects(put_registry(state, reg), effects)}
+      {:error, :replaced, _reg} -> {:reply, {:error, :replaced}, state}
     end
-
-    Process.monitor(pid)
-
-    {:reply, :ok,
-     %{
-       state
-       | ids: Map.put(state.ids, id, pid),
-         pids: Map.put(state.pids, pid, {id, reaper, instance})
-     }}
   end
 
   @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
-    {{id, _reaper, _instance}, pids} = Map.pop(state.pids, pid, {nil, nil, nil})
-
-    # When an id's connection goes, which runs of it were replaced is kept
-    # a while longer: long enough for its client to come back from an
-    # ordinary drop, which a run replaced earlier must not then evict. It
-    # is forgotten only once the id has stayed away that long.
-    ids =
-      case Map.get(state.ids, id) do
-        ^pid -> Map.delete(state.ids, id)
-        _ -> state.ids
-      end
-
-    # Each going is marked, so only the timer of the last one forgets: an
-    # id that came back and went again is away from then, not from before.
-    away =
-      if not is_map_key(ids, id) and is_map_key(state.ids, id) and
-           is_map_key(state.retired, id) do
-        mark = make_ref()
-        Process.send_after(self(), {:forget, id, mark}, state.grace)
-        Map.put(state.away, id, mark)
-      else
-        state.away
-      end
-
-    {:noreply, %{state | ids: ids, pids: pids, away: away}}
+    {reg, effects} = Registry.down(registry(state), pid)
+    {:noreply, apply_effects(put_registry(state, reg), effects)}
   end
 
-  def handle_info({:forget, id, mark}, state) do
-    if not is_map_key(state.ids, id) and Map.get(state.away, id) == mark,
-      do:
-        {:noreply,
-         %{state | retired: Map.delete(state.retired, id), away: Map.delete(state.away, id)}},
-      else: {:noreply, state}
-  end
+  def handle_info({:forget, id, mark}, state),
+    do: {:noreply, put_registry(state, Registry.forget(registry(state), id, mark))}
 
   # The acceptor ends only when the listening socket has gone, whatever
   # the reason; a listener that can no longer accept stops, so whatever
@@ -237,6 +157,28 @@ defmodule Hermetic.Listener do
     do: {:stop, reason, state}
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp apply_effects(state, effects) do
+    Enum.each(effects, fn
+      {:replace, old, old_reaper} ->
+        send(old, :replaced)
+        if old_reaper, do: send(old_reaper, :reap)
+
+      {:monitor, pid} ->
+        Process.monitor(pid)
+
+      {:forget_after, id, mark} ->
+        Process.send_after(self(), {:forget, id, mark}, state.grace)
+    end)
+
+    state
+  end
+
+  # The registry's fields sit in this process's state itself, where
+  # `:sys.get_state/1` shows them as before.
+  @registry Map.keys(Map.from_struct(%Registry{}))
+  defp registry(state), do: struct!(Registry, Map.take(state, @registry))
+  defp put_registry(state, reg), do: Map.merge(state, Map.from_struct(reg))
 
   @impl true
   def terminate(_reason, state) do
