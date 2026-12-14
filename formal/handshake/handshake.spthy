@@ -24,6 +24,25 @@ begin
 
 functions: hmac/2, shape/1
 
+// What transcript/6 puts in T for the connection: Transport.binding/1.
+// -D=NOBIND is a control only: T without the binding, to show that the
+// TLS relay lemmas fail without it (the model is not vacuous).
+#ifdef NOBIND
+macros: tb(b) = 'nobind'
+#else
+macros: tb(b) = b
+#endif
+
+// The label in each MAC: "hermetic " <> side <> 0 (peer.ex mac/4), with
+// side one of server, client, ready, refused, replaced. -D=CONFLATE is a
+// control only: one label for all five, to show the labels are what keep
+// the proofs apart.
+#ifdef CONFLATE
+macros: lab(x) = 'one'
+#else
+macros: lab(x) = x
+#endif
+
 restriction Equality:   "All x y #i. Eq(x, y) @i ==> x = y"
 restriction Inequality: "All x #i. Neq(x, x) @i ==> F"
 restriction OneSecret:  "All #i #j. Setup() @i & Setup() @j ==> #i = #j"
@@ -72,8 +91,17 @@ rule Net_s2c_in:  [ In(m) ] --> [ S2C('nobind', m) ]
 
 #endif
 
+// Used with -D=TLS only (Tamarin does not nest #ifdef).
+#ifdef NOVERIFY
+// The client does not check the certificate against the name it dialed
+// (Hermetic leaves verify: to the caller's ssl options), or instances
+// share one certificate: a redirected dial reaches another honest server.
+rule TLS_misdirected:
+  [ Fr(~b) ] --[ TLSHonest(~b, $C, $S2) ]-> [ CEnd(~b, $C, $S), SEnd(~b, $S2) ]
+#endif
+
 // ---------------------------------------------------------------- client
-// peer.ex:281-323. S is the server the client meant to dial.
+// peer.ex:288-330. S is the server the client meant to dial.
 
 rule C_hello:
   [ CEnd(b, C, S), !Secret(k), Fr(~nc), Fr(~hc), Fr(~inst) ]
@@ -81,77 +109,89 @@ rule C_hello:
   [ C2S(b, <'hello', '2', $name, $pc, ~nc>),
     CHello(b, C, S, k, $name, $pc, ~nc, ~hc, ~inst) ]
 
-// welcomed/2 + proven(:server) + same = their_print == print (peer.ex:295-301)
+// welcomed/2 + proven(:server) + same = their_print == print (peer.ex:302-308)
 rule C_welcome_same:
-  let T  = <name, pc, ps, nc, ns, b>
+  let T  = <name, pc, ps, nc, ns, tb(b)>
       mc = <hc, 'nil', inst>
   in
   [ CHello(b, C, S, k, name, pc, nc, hc, inst),
-    S2C(b, <'welcome', ps, hs, ns, hmac(k, <'server', T, hs>)>) ]
+    S2C(b, <'welcome', ps, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
 --[ Eq(pc, ps),
     ClientAcceptWelcome(C, S, b, T, hs),
     ClientSentProof(C, T, mc),
     SecretHello(hc), SecretInstance(inst) ]->
-  [ C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>),
+  [ C2S(b, <'proof', hmac(k, <lab('client'), T, mc>), mc>),
     CProof(b, C, S, k, T, 'same') ]
 
 rule C_welcome_diff:
-  let T  = <name, pc, ps, nc, ns, b>
+  let T  = <name, pc, ps, nc, ns, tb(b)>
       mc = <hc, shape(pc), inst>
   in
   [ CHello(b, C, S, k, name, pc, nc, hc, inst),
-    S2C(b, <'welcome', ps, hs, ns, hmac(k, <'server', T, hs>)>) ]
+    S2C(b, <'welcome', ps, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
 --[ Neq(pc, ps),
     ClientAcceptWelcome(C, S, b, T, hs),
     ClientSentProof(C, T, mc),
     SecretHello(hc), SecretInstance(inst) ]->
-  [ C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>),
+  [ C2S(b, <'proof', hmac(k, <lab('client'), T, mc>), mc>),
     CProof(b, C, S, k, T, 'diff') ]
 
-// {:ready, ...} with proven(:ready) and ready/3 (peer.ex:307-311, 325-330)
+// {:ready, ...} with proven(:ready) and ready/3 (peer.ex:314-318, 332-337)
 rule C_ready_same:
   [ CProof(b, C, S, k, T, 'same'),
-    S2C(b, <'ready', 'nil', hmac(k, <'ready', T, 'nil'>)>) ]
+    S2C(b, <'ready', 'nil', hmac(k, <lab('ready'), T, 'nil'>)>) ]
 --[ ClientReady(C, b, T, 'nil') ]->
-  [ CUp(b, C, T) ]
+  [ CUp(b, C, k, T) ]
 
 rule C_ready_diff:
   [ CProof(b, C, S, k, T, 'diff'),
-    S2C(b, <'ready', shs, hmac(k, <'ready', T, shs>)>) ]
+    S2C(b, <'ready', shs, hmac(k, <lab('ready'), T, shs>)>) ]
 --[ Neq(shs, 'nil'), ClientReady(C, b, T, shs) ]->
-  [ CUp(b, C, T) ]
+  [ CUp(b, C, k, T) ]
 
-// {:refused, :replaced} after the proof: carries no MAC, and the client
-// stops for good (peer.ex:316-317, 800-807).
+#ifdef OLDREFUSAL
+// Control: the code before the fix. A bare {:refused, :replaced} after the
+// proof stopped the client for good.
 rule C_refused_replaced:
   [ CProof(b, C, S, k, T, x), S2C(b, <'refused', 'replaced'>) ]
---[ ClientStopsForGood(C, T) ]->
+--[ ClientStopsAtHandshake(C, T), ClientStops(C, T) ]->
   [ ]
+#else
+// {:refused, :replaced, mac} after the proof is final only if
+// proven(:refused, T, "replaced") holds (peer.ex:329-333, 837-844). A bare
+// one, or a bad MAC, is a failed dial: the client dials again, which is no
+// event here (a fresh C_hello).
+rule C_refused_replaced:
+  [ CProof(b, C, S, k, T, x),
+    S2C(b, <'refused', 'replaced', hmac(k, <lab('refused'), T, 'replaced'>)>) ]
+--[ ClientStopsAtHandshake(C, T), ClientStops(C, T) ]->
+  [ ]
+#endif
 
 // After the handshake: a call on the same connection.
 rule C_app:
-  [ CUp(b, C, T), Fr(~m) ]
+  [ CUp(b, C, k, T), Fr(~m) ]
 --[ ClientSendApp(T, ~m) ]->
   [ C2S(b, <'call', ~m>) ]
 
 // ---------------------------------------------------------------- server
-// peer.ex:421-448. S is this server instance's identity.
+// peer.ex:428-455. S is this server instance's identity.
 
 rule S_welcome:
-  let T = <name, pc, $ps, nc, ~ns, b>
+  let T = <name, pc, $ps, nc, ~ns, tb(b)>
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
     C2S(b, <'hello', '2', name, pc, nc>) ]
 --[ ServerSentWelcome(S, T, $hs) ]->
-  [ S2C(b, <'welcome', $ps, $hs, ~ns, hmac(k, <'server', T, $hs>)>),
+  [ S2C(b, <'welcome', $ps, $hs, ~ns, hmac(k, <lab('server'), T, $hs>)>),
     SWelcomed(b, S, k, T, pc, $ps) ]
 
-// proven(:client), opened/1, shared/3 (peer.ex:437-439, 534-537)
+// proven(:client), opened/1, shared/3 (peer.ex:444-446, 541-544)
 rule S_proof_same:
   let mc = <hc, 'nil', inst>
   in
   [ SWelcomed(b, S, k, T, pc, ps),
-    C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>) ]
+    C2S(b, <'proof', hmac(k, <lab('client'), T, mc>), mc>) ]
 --[ Eq(pc, ps), ServerAcceptProof(S, b, T, mc) ]->
   [ SProven(b, S, k, T, 'nil') ]
 
@@ -159,25 +199,63 @@ rule S_proof_diff:
   let mc = <hc, shc, inst>
   in
   [ SWelcomed(b, S, k, T, pc, ps),
-    C2S(b, <'proof', hmac(k, <'client', T, mc>), mc>) ]
+    C2S(b, <'proof', hmac(k, <lab('client'), T, mc>), mc>) ]
 --[ Neq(pc, ps), Neq(shc, 'nil'), ServerAcceptProof(S, b, T, mc) ]->
   [ SProven(b, S, k, T, shape(ps)) ]
 
 rule S_ready:
   [ SProven(b, S, k, T, shs) ]
 --[ ServerReady(S, T, shs) ]->
-  [ S2C(b, <'ready', shs, hmac(k, <'ready', T, shs>)>), SUp(b, S, T) ]
+  [ S2C(b, <'ready', shs, hmac(k, <lab('ready'), T, shs>)>), SUp(b, S, k, T) ]
 
-// register/4 answered :replaced (listener.ex:126-129): the server refuses.
+// register/4 answered :replaced (listener.ex:137-140): the server refuses,
+// under replaced_with_proof/3 (peer.ex:464-466, 484-488, 506-507).
+#ifdef OLDREFUSAL
 rule S_refuse_replaced:
   [ SProven(b, S, k, T, shs) ]
 --[ ServerRefusedReplaced(S, T) ]->
   [ S2C(b, <'refused', 'replaced'>) ]
+#else
+rule S_refuse_replaced:
+  [ SProven(b, S, k, T, shs) ]
+--[ ServerRefusedReplaced(S, T) ]->
+  [ S2C(b, <'refused', 'replaced', hmac(k, <lab('refused'), T, 'replaced'>)>) ]
+#endif
 
+// A live connection replaced by a newer one (peer.ex:866-875). The server
+// sends {:replaced, mac(:replaced, T, "")} with T from that connection's
+// handshake; the client stops for good only if it checks
+// (peer.ex:1004-1009, 657, 682). A bare or bad frame closes the connection
+// and the client dials again: no event here. "" is 'empty'.
+#ifdef OLDLIVE
+// Control: the code before the fix, a bare :replaced.
+rule S_live_replaced:
+  [ SUp(b, S, k, T) ]
+--[ ServerReplacedLive(S, T) ]->
+  [ S2C(b, 'replaced') ]
+
+rule C_live_replaced:
+  [ CUp(b, C, k, T), S2C(b, 'replaced') ]
+--[ ClientStopsLive(C, T), ClientStops(C, T) ]->
+  [ ]
+#else
+rule S_live_replaced:
+  [ SUp(b, S, k, T) ]
+--[ ServerReplacedLive(S, T) ]->
+  [ S2C(b, <'replaced', hmac(k, <lab('replaced'), T, 'empty'>)>) ]
+
+rule C_live_replaced:
+  [ CUp(b, C, k, T), S2C(b, <'replaced', hmac(k, <lab('replaced'), T, 'empty'>)>) ]
+--[ ClientStopsLive(C, T), ClientStops(C, T) ]->
+  [ ]
+#endif
+
+// One call per connection is enough for the property, and keeps the
+// search from looping (the code takes any number, peer.ex:957-990).
 rule S_app:
-  [ SUp(b, S, T), C2S(b, <'call', m>) ]
+  [ SUp(b, S, k, T), C2S(b, <'call', m>) ]
 --[ ServerRecvApp(S, T, m) ]->
-  [ SUp(b, S, T) ]
+  [ ]
 
 // ---------------------------------------------------------------- sanity
 
@@ -238,11 +316,26 @@ lemma intended_server:
   "All C S b T hs #i. ClientAcceptWelcome(C, S, b, T, hs) @i ==>
      (Ex #j. ServerSentWelcome(S, T, hs) @j) | (Ex #r. Reveal() @r)"
 
-// Not in the brief: an unauthenticated {:refused, :replaced} after the
-// proof stops the client for good. Did the server really send it?
+// A client stops for good at the handshake only if a server holding the
+// secret refused that handshake (same T). Found broken before the fix;
+// -D=OLDREFUSAL keeps the old bare frame as a control that must fail.
 lemma refusal_authentic:
-  "All C T #i. ClientStopsForGood(C, T) @i ==>
-     (Ex S #j. ServerRefusedReplaced(S, T) @j) | (Ex #r. Reveal() @r)"
+  "All C T #i. ClientStopsAtHandshake(C, T) @i ==>
+     (Ex S #j. ServerRefusedReplaced(S, T) @j & #j < #i) | (Ex #r. Reveal() @r)"
+
+// The other way a client stops for good: :replaced on a live connection.
+// Was the frame sent by the server on that handshake's connection?
+lemma live_replaced_authentic:
+  "All C T #i. ClientStopsLive(C, T) @i ==>
+     (Ex S #j. ServerReplacedLive(S, T) @j & #j < #i) | (Ex #r. Reveal() @r)"
+
+// Replay of a stop: a {:refused, :replaced, mac} or {:replaced, mac}
+// recorded on one handshake stops at most one client, once. With the
+// authenticity lemmas above (same T as the server's stop), a recording
+// can't stop the same client on a later connection or a different client.
+lemma stop_no_replay:
+  "All C C2 T #i #i2. ClientStops(C, T) @i & ClientStops(C2, T) @i2 ==>
+     (#i = #i2) | (Ex #r. Reveal() @r)"
 
 #ifdef TLS
 
