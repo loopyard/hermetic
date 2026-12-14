@@ -17,7 +17,7 @@ defmodule Hermetic.Peer do
                          {:reply, ref, reply} | {:fail, ref, reason}
                          {:cast, message}
                          :ping | :pong
-      server -> client   :replaced (another connection took this identity;
+      server -> client   {:replaced, proof} (another connection took this identity;
                          the client stops reconnecting; one that missed
                          this and dials again is refused :replaced, known
                          by `instance`, random for each run of a client:
@@ -181,6 +181,9 @@ defmodule Hermetic.Peer do
       name: contract.__hermetic__(:name),
       contract: contract,
       shared: nil,
+      # What this connection's handshake covered, for the one frame after
+      # it that is proven: :replaced.
+      transcript: nil,
       router: Keyword.get(opts, :router),
       hello: hello,
       their_hello: nil,
@@ -263,12 +266,12 @@ defmodule Hermetic.Peer do
     {pid, _ref} =
       spawn_monitor(fn ->
         case handshake(opts, contract, hello, instance) do
-          {:ok, t, shared, their} ->
+          {:ok, t, shared, their, transcript} ->
             # The peer may have stopped while this dialed; then the socket
             # has nowhere to go.
             case Transport.give(t, me) do
               :ok ->
-                send(me, {:connected, self(), t, shared, their})
+                send(me, {:connected, self(), t, shared, their, transcript})
 
               {:error, reason} ->
                 Transport.close(t)
@@ -317,7 +320,7 @@ defmodule Hermetic.Peer do
           with :ok <- proven(secret, :ready, transcript, bytes, mac),
                {:ok, shape} <- Codec.decode(bytes),
                {:ok, shared} <- ready(contract, same, shape) do
-            {:ok, t, shared, their}
+            {:ok, t, shared, their, transcript}
           else
             {:error, reason} -> refuse(t, reason)
           end
@@ -468,14 +471,15 @@ defmodule Hermetic.Peer do
              Codec.encode(if(shared == :all, do: nil, else: state.contract.__hermetic__(:shape))),
            ready = {:ready, shape, mac(secret, :ready, transcript, shape)},
            :ok <- Transport.send(t, Codec.encode(ready)) do
-        {:ok, shared, their, id, assigns}
+        {:ok, shared, their, id, assigns, transcript}
       end
 
     case result do
-      {:ok, shared, their, id, assigns} ->
+      {:ok, shared, their, id, assigns, transcript} ->
         up(%{
           state
           | shared: shared,
+            transcript: transcript,
             their_hello: their,
             id: id,
             assigns: assigns
@@ -821,7 +825,7 @@ defmodule Hermetic.Peer do
   def handle_info(:connect, %{status: :down, role: :client, connector: nil} = state),
     do: {:noreply, connect(state)}
 
-  def handle_info({:connected, pid, t, shared, their}, %{connector: pid} = state) do
+  def handle_info({:connected, pid, t, shared, their, transcript}, %{connector: pid} = state) do
     state = %{state | connector: nil}
 
     {:noreply,
@@ -829,6 +833,7 @@ defmodule Hermetic.Peer do
        state
        | transport: t,
          shared: shared,
+         transcript: transcript,
          their_hello: their
      })}
   end
@@ -849,7 +854,7 @@ defmodule Hermetic.Peer do
   end
 
   # From a connector this peer no longer waits for.
-  def handle_info({:connected, _pid, t, _shared, _their}, state) do
+  def handle_info({:connected, _pid, t, _shared, _their, _transcript}, state) do
     Transport.close(t)
     {:noreply, state}
   end
@@ -863,7 +868,9 @@ defmodule Hermetic.Peer do
       "hermetic: #{state.name}: replaced by a newer connection from #{inspect(state.id)}"
     )
 
-    if state.status == :up, do: send_frame(state, :replaced)
+    if state.status == :up,
+      do: send_frame(state, {:replaced, mac(secret(state), :replaced, state.transcript, "")})
+
     {:noreply, down(state, :replaced)}
   end
 
@@ -990,7 +997,16 @@ defmodule Hermetic.Peer do
   end
 
   defp arrived(:pong, state), do: {:ok, state}
-  defp arrived(:replaced, %{role: :client} = state), do: {:close, :replaced, state}
+  # Believed only under the server's proof over this connection's
+  # handshake: it stops this client for good. Said bare, by whoever can
+  # write to a plain TCP connection, it ends the connection and no more,
+  # and the client dials again.
+  defp arrived({:replaced, mac}, %{role: :client} = state) do
+    case proven(secret(state), :replaced, state.transcript, "", mac) do
+      :ok -> {:close, :replaced, state}
+      {:error, _} -> {:close, :not_an_envelope, state}
+    end
+  end
 
   defp arrived({:call, ref, message}, state) when is_integer(ref) do
     max_calls = Keyword.get(state.opts, :max_calls, 100)
@@ -1190,6 +1206,8 @@ defmodule Hermetic.Peer do
 
   defp peer(state),
     do: %{id: state.id, hello: state.their_hello, assigns: state.assigns, pid: self()}
+
+  defp secret(state), do: Keyword.get(state.opts, :secret)
 
   defp other(%{role: :client}), do: :server
   defp other(%{role: :server}), do: :client

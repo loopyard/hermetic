@@ -104,6 +104,31 @@ defmodule Hermetic.AuditTest do
     end
   end
 
+  # Between a client and the real server, passing the whole handshake
+  # through, and then writing :replaced to the client.
+  defp inject(listen, real, test, n) do
+    {:ok, c} = :gen_tcp.accept(listen)
+    {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", real, [:binary, packet: 4, active: false])
+
+    with {:ok, hello} <- :gen_tcp.recv(c, 0, 2_000),
+         :ok <- :gen_tcp.send(s, hello),
+         {:ok, welcome} <- :gen_tcp.recv(s, 0, 2_000),
+         :ok <- :gen_tcp.send(c, welcome),
+         {:ok, proof} <- :gen_tcp.recv(c, 0, 2_000),
+         :ok <- :gen_tcp.send(s, proof),
+         {:ok, ready} <- :gen_tcp.recv(s, 0, 2_000),
+         :ok <- :gen_tcp.send(c, ready) do
+      frame = if rem(n, 2) == 1, do: :replaced, else: {:replaced, :crypto.strong_rand_bytes(32)}
+      :gen_tcp.send(c, :erlang.term_to_binary(frame))
+      send(test, {:injected, n})
+    end
+
+    Process.sleep(50)
+    :gen_tcp.close(c)
+    :gen_tcp.close(s)
+    inject(listen, real, test, n + 1)
+  end
+
   # Between a client and the real server: the hello and the welcome go
   # through untouched, and then the client is told it was replaced.
   defp meddle(listen, real, test, n) do
@@ -353,6 +378,77 @@ defmodule Hermetic.AuditTest do
       assert Hermetic.info(peer).status == :down
 
       GenServer.stop(peer)
+      GenServer.stop(listener)
+    end
+  end
+
+  describe "S3: no one without the secret stops a client, once it is up either" do
+    # Found by the same model (live_replaced_authentic): the :replaced
+    # frame on a live connection carried no proof either.
+    test "a bare :replaced written to a live connection ends it, and the client dials again" do
+      secret = :crypto.strong_rand_bytes(32)
+      {:ok, listener} = Hermetic.listen(contract: V1, port: 0, secret: secret)
+      real = Hermetic.port(listener)
+
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(listen)
+      test = self()
+      spawn_link(fn -> inject(listen, real, test, 1) end)
+
+      {:ok, peer} =
+        Hermetic.connect(
+          contract: V1,
+          host: "127.0.0.1",
+          port: port,
+          secret: secret,
+          backoff: {10, 20}
+        )
+
+      Hermetic.monitor(peer)
+
+      assert_receive {:injected, 1}, 5_000
+      assert_receive {:injected, 2}, 5_000
+      assert_receive {:injected, 3}, 5_000
+      refute_received {:hermetic, ^peer, :replaced}
+
+      GenServer.stop(peer)
+      GenServer.stop(listener)
+    end
+
+    test "the server's own :replaced, under its proof, still stops the one replaced" do
+      secret = :crypto.strong_rand_bytes(32)
+
+      {:ok, listener} =
+        Hermetic.listen(
+          contract: V1,
+          port: 0,
+          secret: secret,
+          authenticate: fn hello -> {:ok, hello.id} end
+        )
+
+      dial = fn ->
+        {:ok, peer} =
+          Hermetic.connect(
+            contract: V1,
+            host: "127.0.0.1",
+            port: Hermetic.port(listener),
+            secret: secret,
+            hello: %{id: "same"}
+          )
+
+        peer
+      end
+
+      first = dial.()
+      assert eventually(fn -> Hermetic.info(first).status == :up end)
+      Hermetic.monitor(first)
+      assert_receive {:hermetic, ^first, :up}
+
+      second = dial.()
+      assert_receive {:hermetic, ^first, :replaced}, 5_000
+      assert eventually(fn -> Hermetic.info(second).status == :up end)
+
+      Enum.each([first, second], &GenServer.stop/1)
       GenServer.stop(listener)
     end
   end
