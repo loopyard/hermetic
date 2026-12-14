@@ -31,8 +31,8 @@ defmodule Hermetic.Round5Test do
   :local held by the socket file's own identity, and the memory Listen
   registry holding its owner.
 
-  Tests tagged :red failed at 3b95736; each says the scenario, the
-  impact, a severity and a fix. The rest are attacks that failed, kept so
+  Four of these failed at 3b95736; each says the scenario, the impact,
+  a severity and the fix, and now holds it. The rest are attacks that failed, kept so
   they stay failed.
   """
   use ExUnit.Case, async: false
@@ -104,7 +104,6 @@ defmodule Hermetic.Round5Test do
     # the newcomer's own (a run replacing its stale self is a reconnect,
     # not a replacement); and refuse only if the instance is retired *and*
     # isn't the one now registered under the id.
-    @tag :red
     test "a client that reconnected over its own stale connection still reconnects next time" do
       at = address()
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
@@ -154,7 +153,6 @@ defmodule Hermetic.Round5Test do
     # :DOWN handler, when ids[id] is removed): with nobody under the id,
     # there's no one for a returning stale run to evict; or keep it for a
     # bounded time (dead_after plus send_timeout) and expire it.
-    @tag :red
     test "retired doesn't keep an entry for ids nobody is connected under" do
       at = address()
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
@@ -242,23 +240,27 @@ defmodule Hermetic.Round5Test do
     # Fix: in that clause, tell watchers :replaced and emit the
     # connection event (reason :replaced) even though the connection was
     # down: a change of status is what watchers hear, not only up -> x.
-    @tag :red
     test "a client refused :replaced on a redial tells its watchers so" do
       at = address()
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
-      {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
+
+      {:ok, c} =
+        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff: {300, 300}))
+
       assert eventually(fn -> up?(c) end)
       :ok = Hermetic.monitor(c)
       assert_receive {:hermetic, ^c, :up}
 
-      # As if this run had been replaced and missed the frame (a stuck
-      # send, a lost frame): its instance is retired for its id.
-      instance = :sys.get_state(c).instance
-      :sys.replace_state(listener, &%{&1 | retired: Map.put(&1.retired, "c", instance)})
       [{"c", s}] = Hermetic.peers(listener)
       Process.exit(s, :kill)
-
       assert_receive {:hermetic, ^c, :down}, 2_000
+
+      # As if this run had been replaced and missed the frame (a stuck
+      # send, a lost frame): its instance is retired for its id, which a
+      # newer connection holds. Planted after the kill, since an id's
+      # connection going clears what was retired for it.
+      instance = :sys.get_state(c).instance
+      :sys.replace_state(listener, &%{&1 | retired: Map.put(&1.retired, "c", instance)})
       assert eventually(fn -> Hermetic.info(c).status == :replaced end)
 
       assert_receive {:hermetic, ^c, :replaced},
@@ -385,7 +387,6 @@ defmodule Hermetic.Round5Test do
     # inside an external fun (`&Hermetic.Sealed.secret/1` style closures
     # capture data; a `{M, F, [ref]}` lookup doesn't), so that ~p of the
     # child spec prints only a ref.
-    @tag :red
     test "an Erlang-printed sys:get_status of the supervisor shows no secret" do
       at = address()
 
