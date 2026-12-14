@@ -1,0 +1,85 @@
+# Working on Hermetic
+
+Hermetic lets two Elixir applications that don't trust each other call, cast
+and monitor over a bad network, through a contract both sides share. It is
+two nodes talking. It is not clustering, not distributed Erlang, and not RPC:
+a call ends as *never sent*, *answered*, or *unknown*, and the caller is told
+which.
+
+Read this file first, then the skill for the work in front of you.
+
+| Doing this | Read |
+|---|---|
+| Running the checks, or a check failed | `.claude/skills/checks/SKILL.md` |
+| Touching `Casts`, `Calls`, a model or a law | `.claude/skills/proofs/SKILL.md` |
+| Changing a frame, the handshake or a default | `.claude/skills/wire-change/SKILL.md` |
+| Writing the README or anything in `docs/` | `.claude/skills/writing/SKILL.md` |
+
+## The layers
+
+One package, four layers, each in its own modules. `test/layers_test.exs`
+reads the compiled code and fails when one reaches where it must not.
+
+| Layer | Modules | May call |
+|---|---|---|
+| Contract: what may be said | `Contract`, `Codec`, `Canonical`, `Router` | nothing of the others |
+| Rules: what must happen | `Casts`, `Calls`, `Listener.Registry`, `Frame`, `Backoff` | nothing of ours at all |
+| Link: what carries frames | `Transport.*`, `Authority` | nothing of the others |
+| Connection: what joins them | `Peer`, `Listener`, `Handshake`, `Callback`, `Options` | all three |
+
+The rules are pure functions: data in, data out, no process, no clock, no
+socket. That is what lets Lean prove them and TLA+ traces replay through
+them. A new rule goes there as a pure function first; the process that uses
+it stays a thin shell. Don't put a decision in `Peer` that could be a
+function in the rules.
+
+## Design rules
+
+These came out of the audit. Each one fixed a real bug or a real surprise.
+
+- **Refuse, don't guess.** An unknown option raises with a suggestion. An
+  option given to the wrong side (a client option on a listener) raises. A
+  timeout of `:infinity` raises. A `nil` in a list of secrets raises: it once
+  turned authentication off.
+- **Everything that can grow has a named limit.** Peers, handshakes in
+  progress, waiting calls, unacknowledged casts, cast bytes, frame size, the
+  send queue. A new table or queue ships with its limit, its default in
+  `docs/operations.md`, and a test that hits it.
+- **Logs are limited too.** A peer that misbehaves a million times writes a
+  handful of lines and a count. Never log once per frame, per refusal or per
+  failed handshake.
+- **Nothing outlives its owner.** Every helper process is linked or
+  monitored and is killed on teardown. A caller that dies has its waiting
+  call removed. A test that starts something asserts it is gone afterwards.
+- **Long-lived loops hibernate.** A loop that sits in a receive keeps old
+  code alive across reloads and holds its heap. The reaper and inbox loops
+  hibernate, and the peer sets `hibernate_after`.
+- **Secrets stay out of sight.** `format_status` scrubs secrets and keys.
+  Never put one in a log line, an error reason or an exception message.
+- **Nothing from the peer becomes an atom.** Decoding uses existing atoms
+  only.
+- **Encrypted unless told otherwise.** TLS 1.3 is the default link. Plain
+  TCP is `transport: :tcp`, typed out. Either end refuses to start unless it
+  has a way to know the other (a secret, an identity, or checked
+  certificates); `anyone: true` is the explicit way out.
+- **Rotation is never an outage.** Secrets are a list, so new and old
+  overlap. Certificates renew over the connection they already have. A
+  change that would strand a running machine is the wrong change.
+- **No compatibility shims yet.** There are no outside users. An old wire
+  form is removed, not kept alongside the new one.
+
+## Reviews
+
+Reviewers find what they are pointed at. When a change touches the
+handshake, certificates or a limit, give a fresh reader the code and the
+threat, not your conclusion, and ask what breaks. Three independent reads of
+this library each found things the other two missed.
+
+No human who reviews protocols for a living has read the handshake or
+`Hermetic.Authority` yet. Don't write a sentence in the README or the docs
+that implies one has.
+
+## Finishing
+
+Green work goes to `main`. Say in the commit or pull request when the wire
+changed, because the other end has to change with it.

@@ -291,15 +291,18 @@ Each connection is run by one Erlang process, which reads, checks and writes eve
 
 ## How we know it works
 
-| Check | What it covers |
-|---|---|
-| Tests and property tests | Every guarantee in [docs/spec.md](docs/spec.md), against real sockets and a proxy that drops, delays and cuts |
-| Lean proofs | The encoding, the contract check and the cast rules, for every input |
-| TLA+ models | Calls and casts under loss, reconnects and crashes: every ordering of a small model |
-| Tamarin model | The handshake, against an attacker who controls the network |
-| Dialyzer | The types |
+| Check | What it covers | Tied to the code by |
+|---|---|---|
+| Tests and property tests | Every guarantee in [docs/spec.md](docs/spec.md), against real sockets and a proxy that drops, delays and cuts | They run the code |
+| Lean proofs | The encoding, the type check, the cast rules and the table of waiting calls, for every input | Lean reads the Elixir functions themselves |
+| TLA+ models | Calls and casts under loss, reconnects and crashes: every ordering of a small model | The model's traces are replayed, step by step, through the real cast and call rules |
+| Broken copies | Deliberately wrong versions of those rules | The replay has to catch each one |
+| Tamarin model | The handshake, against an attacker who controls the network | Not yet: it is a model of the handshake, checked by hand against the code |
+| Dialyzer | The types | It reads the code |
 
-CI runs all of them. [docs/testing.md](docs/testing.md) says what each covers and what none of them does, and [docs/security.md](docs/security.md) says what Hermetic protects against.
+CI runs all of them. A proof about a model that has drifted from the code proves nothing, so each model is either checked against the code or says here that it is not. [docs/testing.md](docs/testing.md) says what each covers and what none of them does, and [docs/security.md](docs/security.md) says what Hermetic protects against.
+
+No outside security reviewer has read the handshake or the certificate code yet.
 
 ## What else could do this
 
@@ -410,6 +413,8 @@ They were tied to platforms that died (SNA, the transputer). They hid the networ
 
 ## Status
 
-Early, and in production between two of Loopyard's applications. Not yet published to Hex.
+Early. An earlier version runs between two of Loopyard's applications; the wire has changed since, and this version has not been in production yet. Not yet published to Hex.
+
+Working on it? Start with [AGENTS.md](AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.
 
 Next: casts resent across connections for messages that must not be lost, a WebSocket transport, and a lock file that fails the build when a published contract stops sharing a message.

@@ -1,0 +1,60 @@
+---
+name: wire-change
+description: Change what Hermetic puts on the wire or what it does by default - a frame, the handshake, a negotiated value, a limit, an option. Use before editing handshake.ex, frame shapes in peer.ex, options.ex or a default.
+---
+
+# Changing the wire, or a default
+
+Both ends run this code, on machines that are upgraded at different times.
+A wire change that is not carried through everywhere shows up as two
+machines that silently cannot talk.
+
+## The wire
+
+Everything in this list moves together, in one change:
+
+1. The code: `lib/hermetic/handshake.ex` for the handshake, the frame
+   clauses in `lib/hermetic/peer.ex` for the rest.
+2. `docs/spec.md`, which is the wire written down. The spec and the code
+   are checked against each other by tests; a frame in one and not the
+   other is a bug.
+3. The revision number, when an old peer could misread the new form.
+4. `test/support/wire.ex`, the hand-written peer the hostile tests use.
+5. The handshake model in `formal/handshake/`, when the handshake changed.
+6. The TLA+ model and its traces, when a rule changed (see the `proofs`
+   skill).
+7. `docs/operations.md` and `docs/security.md`, when a limit or a
+   protection changed.
+
+Three rules for the handshake itself:
+
+- **Anything the two sides agree on goes into the transcript.** A value
+  negotiated outside the proof (a window, a revision) can be changed by
+  someone in the middle without either side noticing.
+- **Remove the old form.** There are no outside users yet, so a legacy
+  tuple shape accepted "for now" is only a second path to get wrong.
+- **A check on a list checks every element.** `nil` inside a list of
+  secrets once counted as "no secret" and switched authentication off.
+
+## A limit agreed between two sides
+
+When one side has a limit and the other has to stay under it, the sender
+must be told the limit and must hold itself to it. A receiver that enforces
+a limit the sender never learned cuts the sender off with no warning. Tell
+it in the handshake, cap it by the receiver's own setting, and put it in
+the transcript.
+
+## An option or a default
+
+- New options are validated in `lib/hermetic/options.ex`: type, range, and
+  which side may give it. Unknown keys raise with the nearest known name.
+- A new limit has a default in the limits table in `docs/operations.md`.
+- A default should be the safe choice, and the unsafe choice should have to
+  be typed out (`transport: :tcp`, `anyone: true`).
+- An option that would let a caller wait forever is refused.
+
+## Before merging
+
+Run everything in the `checks` skill, then say in the commit message that
+the wire changed and what an older peer will see. Whoever upgrades the
+other end reads that line.
