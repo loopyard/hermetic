@@ -2,6 +2,18 @@
 
 **Erlang's messaging, for applications that don't trust each other.**
 
+## Install
+
+It is not on Hex yet. Until it is, take it from GitHub, in both applications:
+
+```elixir
+def deps do
+  [{:hermetic, github: "loopyard/hermetic", ref: "<commit>"}]
+end
+```
+
+Pin the same commit at both ends: two peers on different handshake revisions refuse each other. It needs OTP 27 or later.
+
 Two Elixir applications need to talk, and one of them runs somewhere you don't control: a customer's machine, an edge box, a partner's server. Distributed Erlang is out, because connecting two nodes gives each full control of the other. What's left is usually HTTP and JSON, with the retries, the heartbeats and the validation written by hand.
 
 Hermetic is a library for that gap. The two applications share one TCP or TLS socket and a contract that lists every message either side may send. Anything else is refused before your code sees it. On your side of the socket it feels like OTP: a call with a timeout, a cast, a monitor. When the network fails, it tells you what it knows: this call never left, this one may have run, these casts were never acknowledged.
@@ -413,7 +425,7 @@ They were tied to platforms that died (SNA, the transputer). They hid the networ
 
 ## Status
 
-Early. An earlier version runs between two of Loopyard's applications; the wire has changed since, and this version has not been in production yet. Not yet published to Hex.
+Early. This version, at handshake revision 4, runs in production between Loopyard's server and the agents that dial it. It is not on Hex yet. No one outside the project has reviewed its security, and `Hermetic.Authority`, the certificate authority of its own, is experimental. What changed, release by release, is in the [changelog](CHANGELOG.md).
 
 Working on it? Start with [AGENTS.md](https://github.com/loopyard/hermetic/blob/main/AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.
 

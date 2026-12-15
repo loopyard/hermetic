@@ -1,12 +1,23 @@
 defmodule Hermetic.MixProject do
   use Mix.Project
 
+  @version "0.1.0"
+  @source_url "https://github.com/loopyard/hermetic"
+
   def project do
     [
       app: :hermetic,
-      version: "0.1.0",
-      elixir: "~> 1.20",
-      start_permanent: Mix.env() == :prod,
+      version: @version,
+      # What the code needs: OTP 27 (`:ssl.export_key_materials/4`, which
+      # binds the handshake to its TLS session), and so Elixir 1.17, the
+      # first that runs on OTP 27. CI runs only Elixir 1.20 on OTP 29.
+      elixir: "~> 1.17",
+      description:
+        "Two Elixir applications that don't trust each other call, cast and " <>
+          "monitor over a bad network, through a contract both sides share.",
+      package: package(),
+      source_url: @source_url,
+      homepage_url: @source_url,
       elixirc_paths: if(Mix.env() == :test, do: ["lib", "test/support"], else: ["lib"]),
       # The laws Lean checks (laws/) are an environment of their own:
       # Lynx needs Lean to compile, and `mix test` must not.
@@ -22,7 +33,8 @@ defmodule Hermetic.MixProject do
       ],
       docs: [
         main: "readme",
-        extras: ["README.md" | Path.wildcard("docs/*.md")],
+        source_ref: "v#{@version}",
+        extras: ["README.md", "CHANGELOG.md" | Path.wildcard("docs/*.md")],
         # Internal modules the docs name on purpose, without a page to link to.
         skip_code_autolink_to: [
           "Hermetic.Callback",
@@ -34,6 +46,16 @@ defmodule Hermetic.MixProject do
           "Hermetic.Codec.valid?/2"
         ]
       ]
+    ]
+  end
+
+  # What Hex is given: the library and what it needs to be read, not the
+  # tests, the models (formal/), the laws (laws/) or their caches.
+  defp package do
+    [
+      licenses: ["MIT"],
+      links: %{"GitHub" => @source_url, "Changelog" => "#{@source_url}/blob/main/CHANGELOG.md"},
+      files: ~w(lib mix.exs README.md CHANGELOG.md LICENSE .formatter.exs)
     ]
   end
 

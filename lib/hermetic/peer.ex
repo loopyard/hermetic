@@ -549,7 +549,8 @@ defmodule Hermetic.Peer do
 
   defp effect({:inbox, {:cast, seq, message}}, state) do
     {name, args} = split(message)
-    send(state.inbox, {:cast, seq, name, args, peer(state)})
+    meta = Hermetic.Telemetry.handler_meta(state.core)
+    send(state.inbox, {:cast, seq, name, args, peer(state), meta})
     state
   end
 
@@ -1248,6 +1249,7 @@ defmodule Hermetic.Peer do
     me = self()
     router = state.core.router
     peer = peer(state)
+    meta = Hermetic.Telemetry.handler_meta(state.core)
     {name, args} = split(message)
 
     # What went wrong, if anything, goes back with the answer, and the
@@ -1257,7 +1259,10 @@ defmodule Hermetic.Peer do
       helper(state, :handler, fn :go ->
         {frame, complaint} =
           try do
-            reply = Router.dispatch(router, name, args, peer)
+            reply =
+              Hermetic.Telemetry.handler(meta, :call, name, fn ->
+                Router.dispatch(router, name, args, peer)
+              end)
 
             case Codec.reply(entry, reply) do
               :ok -> {{:reply, ref, reply}, nil}
@@ -1365,13 +1370,16 @@ defmodule Hermetic.Peer do
       {:skip, seq} ->
         send(owner, {:handled, self(), seq, nil})
 
-      {:cast, seq, name, args, peer} ->
+      {:cast, seq, name, args, peer, meta} ->
         # Which cast it is in, for the peer to say if it runs too long.
         Process.put(:hermetic_cast, name)
 
         complaint =
           try do
-            Router.dispatch(router, name, args, peer)
+            Hermetic.Telemetry.handler(meta, :cast, name, fn ->
+              Router.dispatch(router, name, args, peer)
+            end)
+
             nil
           catch
             kind, reason -> {:cast, name, :raised, {kind, reason, __STACKTRACE__}}

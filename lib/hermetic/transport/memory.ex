@@ -2,6 +2,10 @@ defmodule Hermetic.Transport.Memory do
   @moduledoc """
   A socket made of processes, for two peers in one BEAM.
 
+  It is for tests, and for two parts of one application that talk through
+  a contract inside one BEAM. It is no link between machines: use
+  `:ssl`, or `:local` between programs on one machine.
+
   It behaves like a `:gen_tcp` socket with `packet: 4`: whole frames,
   `active: :once`, a frame cap (`packet_size`), an owner that can hand it
   on, and a close the other end hears about. It is not one: nothing leaves
