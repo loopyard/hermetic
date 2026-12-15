@@ -553,7 +553,8 @@ defmodule Hermetic.Peer.Core do
           who = {:call, ref}
           core = emit(core, {:monitor, who, caller})
           kept = {from, entry, timed?, now}
-          %{core | calls: Calls.asked(core.calls, ref, who, kept)}
+          core = %{core | calls: Calls.asked(core.calls, ref, who, kept)}
+          telemetry(core, :call_start, [entry.name, ref, now])
         else
           # `max_waiting:` calls wait for answers already, or the writer
           # holds `max_send_queue:` bytes not yet written: not sent.
@@ -643,7 +644,7 @@ defmodule Hermetic.Peer.Core do
         %{core | calls: calls}
         |> emit({:demonitor, who})
         |> reply(from, {:error, :timeout})
-        |> telemetry(:call, [entry.name, started, {:error, :timeout}])
+        |> telemetry(:call, [entry.name, ref, started, {:error, :timeout}])
         # No one waits for it now: its handler on the other side stops.
         |> cancel_call(ref)
 
@@ -801,9 +802,12 @@ defmodule Hermetic.Peer.Core do
     {theirs, calls} = Calls.gone(core.calls, who)
 
     :lists.foldl(
-      fn {ref, {_from, _entry, timed?, _started}}, core ->
+      fn {ref, {_from, entry, timed?, started}}, core ->
         core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
-        cancel_call(core, ref)
+
+        core
+        |> telemetry(:call, [entry.name, ref, started, {:error, :caller_gone}])
+        |> cancel_call(ref)
       end,
       %{core | calls: calls},
       theirs
@@ -994,7 +998,7 @@ defmodule Hermetic.Peer.Core do
          core
          |> emit({:demonitor, who})
          |> reply(from, answer)
-         |> telemetry(:call, [entry.name, started, answer])}
+         |> telemetry(:call, [entry.name, ref, started, answer])}
 
       {nil, _} ->
         # Answered after it timed out here.
@@ -1219,7 +1223,7 @@ defmodule Hermetic.Peer.Core do
         core
         |> emit({:demonitor, who})
         |> reply(from, {:error, :interrupted})
-        |> telemetry(:call, [entry.name, started, {:error, :interrupted}])
+        |> telemetry(:call, [entry.name, ref, started, {:error, :interrupted}])
       end,
       %{core | calls: calls},
       waiting

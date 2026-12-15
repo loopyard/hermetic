@@ -6,16 +6,32 @@ defmodule Hermetic.Telemetry do
       connected or disconnected. Measurements: `%{}`. Metadata: `:name`
       (the contract's), `:role`, `:id`, `:shared` (`:all`, or the names of the
       messages both sides share), `:reason` (for down).
-    * `[:hermetic, :call, :stop]`: a call this side made was answered,
-      failed, timed out or was cut off. Measurements: `:duration` (native
-      time units). Metadata: `:name`, `:role`, `:message`, `:result`
-      (`:ok` or the error reason).
+    * `[:hermetic, :call, :start | :stop]`: a call this side made was
+      sent, and then answered, failed, timed out, was cut off, or its
+      caller went away. The pair is the one `:telemetry.span/3` gives,
+      emitted by the connection's process (the call leaves and its answer
+      comes back there, not in the caller's), and joined by
+      `:telemetry_span_context`. Start measurements: `:monotonic_time`,
+      `:system_time`. Stop measurements: `:monotonic_time`, `:duration`
+      (both native time units). Metadata: `:name`, `:role`, `:id`,
+      `:shared`, `:message`, `:telemetry_span_context`, and on stop
+      `:result` (`:ok`, or the error the caller was given; `:caller_gone`
+      when the caller went before it). A call refused before it is sent
+      (`:not_shared`, `:busy`, `:disconnected`, invalid) has no events.
+      There is no `:exception`: a call does not raise.
     * `[:hermetic, :cast, :unacknowledged]`: a connection ended with casts
       sent on it and not acknowledged. Measurements: `%{count: n}`.
       Metadata: `:name`, `:role`, `:id`.
     * `[:hermetic, :refused]`: something the other side sent was refused.
       Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:what`
       (`:hello`, `:call` or `:cast`), `:reason`.
+    * `[:hermetic, :handler, :start | :stop | :exception]`: a handler of
+      this side's ran, in the process it runs in, through
+      `:telemetry.span/3`. Metadata: `:name`, `:role`, `:id`, `:what`
+      (`:call` or `:cast`), `:message`, `:telemetry_span_context`, and on
+      exception `:kind`, `:reason`, `:stacktrace`. Measurements are
+      `:telemetry.span/3`'s. A handler stopped at its time has neither
+      `:stop` nor `:exception`; it has `[:hermetic, :handler, :timeout]`.
     * `[:hermetic, :handler, :failed]`: a handler of this side's raised,
       or a call's gave a reply the contract does not allow. Only the
       first on a connection is logged; every one is an event.
@@ -36,28 +52,58 @@ defmodule Hermetic.Telemetry do
     :telemetry.execute([:hermetic, :connection, status], %{}, meta(state, %{reason: reason}))
   end
 
+  # Both events of a call are emitted in the connection's process, and
+  # are joined by the call's number on it: no state is kept here. `at` is
+  # when the call was sent, as the core read its clock (monotonic
+  # milliseconds).
   @doc false
-  @spec call(map(), atom(), integer(), {:ok, term()} | {:error, term()}) :: :ok
-  def call(state, message, started, answer) do
+  @spec call_start(map(), atom(), non_neg_integer(), integer()) :: :ok
+  def call_start(state, message, ref, at) do
+    :telemetry.execute(
+      [:hermetic, :call, :start],
+      %{
+        monotonic_time: System.convert_time_unit(at, :millisecond, :native),
+        system_time: System.system_time()
+      },
+      meta(state, %{message: message, telemetry_span_context: {self(), ref}})
+    )
+  end
+
+  @doc false
+  @spec call(map(), atom(), non_neg_integer(), integer(), {:ok, term()} | {:error, term()}) ::
+          :ok
+  def call(state, message, ref, at, answer) do
+    stopped = System.monotonic_time()
+    started = System.convert_time_unit(at, :millisecond, :native)
+
     result =
       case answer do
         {:ok, _} -> :ok
         {:error, reason} -> reason
       end
 
-    duration =
-      System.convert_time_unit(
-        System.monotonic_time(:millisecond) - started,
-        :millisecond,
-        :native
-      )
-
     :telemetry.execute(
       [:hermetic, :call, :stop],
-      %{duration: duration},
-      meta(state, %{message: message, result: result})
+      %{monotonic_time: stopped, duration: stopped - started},
+      meta(state, %{message: message, result: result, telemetry_span_context: {self(), ref}})
     )
   end
+
+  # Runs one handler of this side's, in its own process. `meta` is
+  # `handler_meta/1`'s. Raises, throws and exits go on, after the
+  # `:exception` event, to whoever catches them now.
+  @doc false
+  @spec handler(map(), :call | :cast, atom(), (-> result)) :: result when result: term()
+  def handler(meta, what, message, fun) do
+    meta = Map.merge(meta, %{what: what, message: message})
+    :telemetry.span([:hermetic, :handler], meta, fn -> {fun.(), meta} end)
+  end
+
+  # What a handler's events say of its connection, taken in the
+  # connection's process and handed to the handler's.
+  @doc false
+  @spec handler_meta(map()) :: map()
+  def handler_meta(state), do: Map.take(state, [:name, :role, :id])
 
   @doc false
   @spec unacknowledged(map(), pos_integer()) :: :ok

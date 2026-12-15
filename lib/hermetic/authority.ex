@@ -2,6 +2,12 @@ defmodule Hermetic.Authority do
   @moduledoc """
   A certificate for each machine, signed by one root you make.
 
+  **Experimental.** This is a small certificate authority of Hermetic's
+  own, and no cryptographer outside the project has reviewed it. It
+  issues from one root only: no intermediates, no revocation lists, no
+  OCSP, and none are planned. Where you already run a PKI, give the TLS
+  link its certificates (`transport: :ssl`) instead.
+
   A shared `secret:` proves that the other end holds the secret, and
   everyone who holds it looks the same. With an authority each machine
   has a key of its own and a certificate that names it, so `authenticate:`
