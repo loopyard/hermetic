@@ -136,4 +136,65 @@ defmodule Hermetic.Conformance.Mutants do
       {taken, %{calls | next: 0}}
     end
   end
+
+  defmodule CoreForgetsCall do
+    @moduledoc "When a connection ends, one of the calls waiting on it is told nothing."
+    defdelegate new(config), to: Hermetic.Peer.Core
+    defdelegate phase(core), to: Hermetic.Peer.Core
+
+    def handle(core, event) do
+      {next, effects} = Hermetic.Peer.Core.handle(core, event)
+
+      case Enum.find_index(effects, &match?({:reply, _, {:error, :interrupted}}, &1)) do
+        nil -> {next, effects}
+        i -> {next, List.delete_at(effects, i)}
+      end
+    end
+  end
+
+  defmodule CoreCallsWhileDown do
+    @moduledoc "Takes a call while there is no connection, to send on the next: a call that left, told as nothing."
+    defdelegate new(config), to: Hermetic.Peer.Core
+    defdelegate phase(core), to: Hermetic.Peer.Core
+
+    def handle(%{status: :down} = core, {:request, {caller, _} = from, {:call, _, _}, now}) do
+      ref = core.calls.next
+      who = {:call, ref}
+      kept = {from, %{name: :ask}, false, now}
+
+      {%{core | calls: Hermetic.Calls.asked(core.calls, ref, who, kept)},
+       [{:monitor, who, caller}]}
+    end
+
+    def handle(core, event), do: Hermetic.Peer.Core.handle(core, event)
+  end
+
+  defmodule CoreKeepsHandlers do
+    @moduledoc "Keeps the handlers of a connection that ended, as the peer once did."
+    defdelegate new(config), to: Hermetic.Peer.Core
+    defdelegate phase(core), to: Hermetic.Peer.Core
+
+    def handle(core, event) do
+      {next, effects} = Hermetic.Peer.Core.handle(core, event)
+
+      if core.status == :up and next.status != :up and not next.stopped,
+        do:
+          {%{next | running: core.running}, Enum.reject(effects, &match?({:kill_handler, _}, &1))},
+        else: {next, effects}
+    end
+  end
+
+  defmodule CoreAnswersLate do
+    @moduledoc "Sends a handler's answer even when its call was cancelled or its connection is gone."
+    defdelegate new(config), to: Hermetic.Peer.Core
+    defdelegate phase(core), to: Hermetic.Peer.Core
+
+    def handle(%{status: :up, running: running} = core, {:answer, handler, frame, _} = event)
+        when not is_map_key(running.handlers, handler) do
+      {next, effects} = Hermetic.Peer.Core.handle(core, event)
+      {next, effects ++ [{:send, frame, Hermetic.Codec.encode(frame)}]}
+    end
+
+    def handle(core, event), do: Hermetic.Peer.Core.handle(core, event)
+  end
 end

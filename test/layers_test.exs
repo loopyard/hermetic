@@ -1,55 +1,200 @@
 defmodule Hermetic.LayersTest do
   @moduledoc """
-  The library is three parts that could be three packages. This holds the
-  code to it, by what each compiled module calls:
+  The library is layers that could be packages. This holds the code to
+  it, by what each compiled module calls:
 
-    * the contract (what may be said) calls nothing of the connection;
-    * the link (what carries frames) calls nothing of the contract or
-      the connection;
-    * the rules (casts, the listener's registry) call nothing at all.
+    * the contract (what may be said) calls nothing of the others;
+    * the rules (casts, calls, the listener's registry, ...) call nothing
+      of ours at all;
+    * the core (what a connection decides) calls the rules, and asks the
+      contract what may be said, and nothing else of ours;
+    * the link (what carries frames) calls nothing of the others.
 
-  Only the connection (Peer, Listener, Handshake) knows the other two.
+  Only the connection (Peer, Listener, Handshake, ...) knows them all.
+
+  The rules and the core are also pure: data in, data out. They call no
+  process, clock, socket, log or dice, which is what lets Lean prove
+  them and TLA+ traces replay through them.
+
+  Every module of the application is in exactly one layer: a new one
+  fails here until it is given its place.
   """
   use ExUnit.Case, async: true
 
   @contract [Hermetic.Contract, Hermetic.Codec, Hermetic.Canonical, Hermetic.Router]
-  @rules [Hermetic.Calls, Hermetic.Casts, Hermetic.Listener.Registry, Hermetic.Frame]
-  @connection [Hermetic, Hermetic.Peer, Hermetic.Listener, Hermetic.Handshake, Hermetic.Callback]
 
+  @rules [
+    Hermetic.Backoff,
+    Hermetic.Calls,
+    Hermetic.Casts,
+    Hermetic.Frame,
+    Hermetic.Listener.Admission,
+    Hermetic.Listener.Registry,
+    Hermetic.Outbox,
+    Hermetic.Running
+  ]
+
+  @core [Hermetic.Peer.Core]
+  # What the core may call of ours: the rules, and the contract's checks.
+  @core_calls [
+    Hermetic.Backoff,
+    Hermetic.Calls,
+    Hermetic.Casts,
+    Hermetic.Outbox,
+    Hermetic.Running,
+    Hermetic.Codec
+  ]
+
+  @link [
+    Hermetic.Authority,
+    Hermetic.Transport,
+    Hermetic.Transport.InMemory,
+    Hermetic.Transport.Local,
+    Hermetic.Transport.Memory,
+    Hermetic.Transport.Memory.Listen,
+    Hermetic.Transport.Options,
+    Hermetic.Transport.TCP,
+    Hermetic.Transport.TLS
+  ]
+
+  @connection [
+    Hermetic,
+    Hermetic.Application,
+    Hermetic.Callback,
+    Hermetic.Handshake,
+    Hermetic.Listener,
+    Hermetic.Listener.Acceptor,
+    Hermetic.Listener.Registrar,
+    Hermetic.Options,
+    Hermetic.Peer,
+    Hermetic.Sealed,
+    Hermetic.Telemetry,
+    Inspect.Hermetic.Sealed
+  ]
+
+  @layers [
+    contract: @contract,
+    rules: @rules,
+    core: @core,
+    link: @link,
+    connection: @connection
+  ]
+
+  # What pure code may call outside the application: modules that only
+  # compute. Where a module has more in it than that, only the functions
+  # named.
+  @pure %{
+    :lists => :any,
+    :maps => :any,
+    :queue => :any,
+    :unicode => :any,
+    # What the compiler leaves behind for `value.field`.
+    :elixir_erl_pass => :any,
+    Enum => :any,
+    Integer => :any,
+    Map => :any,
+    MapSet => :any,
+    String.Chars => :any,
+    Exception => [:format],
+    Kernel => [:inspect],
+    # The dice as data: a seed in, a number and the next seed out.
+    :rand => [:uniform_s]
+  }
+
+  # And of :erlang: operators, guards and conversions. Nothing that
+  # sends, spawns, monitors, links, waits, reads a clock, or keeps
+  # anything (the process dictionary, a table, a timer).
+  @pure_erlang ~w(+ - * / div rem < > >= =< == /= =:= =/= ++ -- not and or xor andalso orelse
+                  abs min max trunc round byte_size bit_size length map_size tuple_size hd tl
+                  element setelement map_get is_map_key error get_module_info
+                  atom_to_binary binary_to_existing_atom list_to_tuple tuple_to_list
+                  iolist_to_binary integer_to_binary binary_part)a
+
+  # The library's modules: those of lib/, not what the tests add
+  # (test/support/ is compiled into the application under test).
   defp ours do
     {:ok, modules} = :application.get_key(:hermetic, :modules)
-    modules
+    lib = Path.expand("../lib", __DIR__) <> "/"
+
+    for module <- modules,
+        String.starts_with?(List.to_string(module.module_info(:compile)[:source]), lib),
+        do: module
   end
 
-  defp link, do: Enum.filter(ours(), &String.starts_with?(inspect(&1), "Hermetic.Transport"))
-
-  # The modules of ours a module calls, read from its compiled code: the
-  # .beam on the code path, not what is loaded, which under `mix test
-  # --cover` is cover's instrumented copy (`:code.which/1` says
-  # `:cover_compiled`, and there is no file).
-  defp calls(module) do
+  # What a module calls, read from its compiled code: the .beam on the
+  # code path, not what is loaded, which under `mix test --cover` is
+  # cover's instrumented copy (`:code.which/1` says `:cover_compiled`,
+  # and there is no file).
+  defp imports(module) do
     {^module, beam, _file} = :code.get_object_code(module)
     {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(beam, [:imports])
-    for({m, _f, _a} <- imports, m != module, m in ours(), uniq: true, do: m)
+    imports
   end
+
+  # The modules of ours a module calls.
+  defp calls(module),
+    do: for({m, _f, _a} <- imports(module), m != module, m in ours(), uniq: true, do: m)
 
   defp calls(modules, into), do: for(m <- modules, c <- calls(m), c in into, do: {m, c})
 
-  test "the contract calls nothing of the connection, the link, or the rules" do
-    assert calls(@contract, @connection ++ link() ++ @rules) == []
+  # Every call of a module's that is not ours and not known to be pure.
+  defp impure(module) do
+    for {m, f, a} <- imports(module), m not in ours(), not pure?(m, f), do: {m, f, a}
   end
 
-  test "the link calls nothing of the contract, the connection, or the rules" do
-    assert link() != []
-    assert calls(link(), @contract ++ @connection ++ @rules) == []
+  defp pure?(:erlang, f), do: f in @pure_erlang or String.starts_with?(Atom.to_string(f), "is_")
+
+  defp pure?(m, f) do
+    case @pure do
+      %{^m => :any} -> true
+      %{^m => functions} -> f in functions
+      _ -> false
+    end
+  end
+
+  test "every module is in exactly one layer" do
+    placed = Enum.flat_map(@layers, fn {_layer, modules} -> modules end)
+
+    assert ours() -- placed == [], "modules with no layer: give each one in test/layers_test.exs"
+    assert placed -- ours() == [], "layers name modules that are not there"
+    assert placed -- Enum.uniq(placed) == [], "modules in more than one layer"
+  end
+
+  test "the contract calls nothing of the connection, the link, the rules or the core" do
+    assert calls(@contract, @connection ++ @link ++ @rules ++ @core) == []
+  end
+
+  test "the link calls nothing of the contract, the connection, the rules or the core" do
+    assert calls(@link, @contract ++ @connection ++ @rules ++ @core) == []
   end
 
   test "the rules call nothing of ours" do
     assert for(m <- @rules, c <- calls(m), do: {m, c}) == []
   end
 
+  test "the core calls the rules and the contract's checks, and nothing else of ours" do
+    assert for(m <- @core, c <- calls(m), c not in @core_calls, do: {m, c}) == []
+    # It is made of them: each of the rules a connection lives by is used.
+    assert @core_calls -- calls(Hermetic.Peer.Core) == []
+  end
+
+  test "the rules and the core are pure: no process, clock, socket, log or dice" do
+    assert for(m <- @rules ++ @core, call <- impure(m), do: {m, call}) == []
+  end
+
+  test "the purity check has teeth: the peer's process is not pure" do
+    found = for {m, _f, _a} <- impure(Hermetic.Peer), uniq: true, do: m
+
+    for module <- [Process, GenServer, Logger, System, :crypto],
+        do: assert(module in found, "#{inspect(module)} was not seen in Hermetic.Peer")
+
+    erlang = for {:erlang, f, _a} <- impure(Hermetic.Peer), uniq: true, do: f
+    for f <- [:send, :spawn_opt, :monitor, :exit], do: assert(f in erlang, "#{f} was not seen")
+  end
+
   test "the connection is what joins them" do
     assert calls([Hermetic.Peer, Hermetic.Handshake], @contract) != []
-    assert calls([Hermetic.Peer, Hermetic.Handshake], link()) != []
+    assert calls([Hermetic.Peer, Hermetic.Handshake], @link) != []
+    assert calls([Hermetic.Peer], @core) != []
   end
 end

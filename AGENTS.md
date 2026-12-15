@@ -17,21 +17,32 @@ Read this file first, then the skill for the work in front of you.
 
 ## The layers
 
-One package, four layers, each in its own modules. `test/layers_test.exs`
-reads the compiled code and fails when one reaches where it must not.
+One package, five layers, each in its own modules. `test/layers_test.exs`
+reads the compiled code and fails when one reaches where it must not, and
+when a module has no layer: a new module is given one there.
 
 | Layer | Modules | May call |
 |---|---|---|
 | Contract: what may be said | `Contract`, `Codec`, `Canonical`, `Router` | nothing of the others |
-| Rules: what must happen | `Casts`, `Calls`, `Listener.Registry`, `Frame`, `Backoff` | nothing of ours at all |
+| Rules: what must happen | `Casts`, `Calls`, `Running`, `Outbox`, `Backoff`, `Listener.Registry`, `Listener.Admission`, `Frame` | nothing of ours at all |
+| Core: what a connection decides | `Peer.Core` | the rules, and `Codec` to ask what may be said |
 | Link: what carries frames | `Transport.*`, `Authority` | nothing of the others |
-| Connection: what joins them | `Peer`, `Listener`, `Handshake`, `Callback`, `Options` | all three |
+| Connection: what joins them | `Hermetic`, `Peer`, `Listener` (and its `Acceptor` and `Registrar`), `Handshake`, `Callback`, `Options`, `Sealed`, `Telemetry`, `Application` | all four |
 
-The rules are pure functions: data in, data out, no process, no clock, no
-socket. That is what lets Lean prove them and TLA+ traces replay through
-them. A new rule goes there as a pure function first; the process that uses
-it stays a thin shell. Don't put a decision in `Peer` that could be a
-function in the rules.
+The rules and the core are pure functions: data in, data out, no process,
+no clock, no socket, no log, no dice. The same test holds them to it, by
+the calls in their compiled code. That is what lets Lean prove them and
+TLA+ traces replay through them. A new rule goes there as a pure function
+first; the process that uses it stays a thin shell.
+
+The state machine is the core. `Hermetic.Peer.Core.handle(core, event)`
+gives back the connection and a list of effects; `Hermetic.Peer` turns each
+message into an event and does what the effects say (send, reply, start a
+timer, stop a handler, close, dial, log). Don't put a decision in `Peer`
+that could be a clause in the core: a decision there is one no unit test,
+property or trace can reach without a socket. What stays in `Peer` is what
+needs the socket, the secret or a process: dialing, the handshake and its
+proofs, the reaper, the inbox and the writer.
 
 ## Design rules
 

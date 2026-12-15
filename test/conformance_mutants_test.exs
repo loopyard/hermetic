@@ -1,7 +1,7 @@
 defmodule Hermetic.ConformanceMutantsTest do
   @moduledoc """
-  The replays in conformance_casts_test.exs and conformance_calls_test.exs
-  have teeth: each copy of the code with one deliberate mistake
+  The replays in conformance_casts_test.exs, conformance_calls_test.exs
+  and conformance_core_test.exs have teeth: each copy of the code with one deliberate mistake
   (`Hermetic.Conformance.Mutants`) must disagree with the model somewhere.
   """
   use ExUnit.Case, async: true
@@ -16,7 +16,11 @@ defmodule Hermetic.ConformanceMutantsTest do
         {Mutants.CastsAckBytes, Conformance.Casts, "CastsTrace"},
         {Mutants.CastsArrivedBytes, Conformance.Casts, "CastsTrace"},
         {Mutants.CallsLimit, Conformance.Calls, "PeerTrace"},
-        {Mutants.CallsEnded, Conformance.Calls, "PeerTrace"}
+        {Mutants.CallsEnded, Conformance.Calls, "PeerTrace"},
+        {Mutants.CoreForgetsCall, Conformance.Core, "PeerTrace"},
+        {Mutants.CoreCallsWhileDown, Conformance.Core, "PeerTrace"},
+        {Mutants.CoreKeepsHandlers, Conformance.Core, "PeerTrace"},
+        {Mutants.CoreAnswersLate, Conformance.Core, "PeerTrace"}
       ] do
     test "#{inspect(mutant)} is caught" do
       result =

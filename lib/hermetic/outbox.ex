@@ -50,13 +50,14 @@ defmodule Hermetic.Outbox do
 
   @doc """
   Whether a call or cast of `bytes` may be queued: it fits under the
-  limit, or nothing is pending (so a frame bigger than the limit still
-  goes, alone).
+  limit, or nothing is pending and it is no more than twice the limit (so
+  a frame bigger than the limit still goes, alone, and never one that
+  would close the connection as over).
   """
   @spec room?(t(), non_neg_integer()) :: boolean()
   def room?(%{limit: limit} = outbox, bytes) do
     pending = pending(outbox)
-    pending == 0 or pending + bytes <= limit
+    (pending == 0 and bytes <= 2 * limit) or pending + bytes <= limit
   end
 
   @doc "Whether what is pending has passed twice the limit: the connection is closed."

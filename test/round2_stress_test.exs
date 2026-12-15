@@ -870,8 +870,12 @@ defmodule Hermetic.Round2StressTest do
     # the connection ends. Told once, still: there, not here.
     test "is not answered :ok when the socket refused it, without being handed back" do
       at = address()
-      listener = listen(address: at)
-      client = dial(address: at)
+      # No heartbeat in the time this takes: one landing while the client
+      # is suspended is held by its end of the link, which then waits to
+      # be read before it says the other end has gone.
+      quiet = [heartbeat: 60_000, dead_after: 180_000]
+      listener = listen([address: at] ++ quiet)
+      client = dial([address: at] ++ quiet)
       assert eventually(fn -> up?(client) end)
       [{_, server}] = Hermetic.peers(listener)
       end_pid = :sys.get_state(client).transport.socket

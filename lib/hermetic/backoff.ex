@@ -21,7 +21,8 @@ defmodule Hermetic.Backoff do
       when is_integer(attempt) and attempt >= 0 and is_integer(min) and min > 0 and
              is_integer(max) and max >= min and is_number(rand) and rand >= 0 and rand <= 1 do
     cap = min(max, min * Integer.pow(2, min(attempt, 20)))
-    min + trunc(rand * (cap - min))
+    # Never past the cap: past 2^53 the float rounds, sometimes up.
+    min + min(cap - min, trunc(rand * (cap - min)))
   end
 
   @doc """

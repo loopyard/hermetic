@@ -5,8 +5,8 @@ defmodule Hermetic.ConformanceCallsTest do
   the model, formal/tla/traces.sh) is replayed through `Hermetic.Calls`,
   and the code must do at each step what the model's Calls* operators
   did. See `Hermetic.Conformance.Calls` for the mapping and the
-  abstraction. Only the call tables: the rest of Peer.tla is not yet
-  checked against the code.
+  abstraction. Only the call tables: conformance_core_test.exs replays the
+  same traces through the whole of `Hermetic.Peer.Core`.
   """
   use ExUnit.Case, async: true
 

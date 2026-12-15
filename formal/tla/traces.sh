@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Simulates Casts.tla and Peer.tla with TLC and writes the traces as JSON,
-# for the conformance tests to replay through lib/hermetic/casts.ex and
-# lib/hermetic/calls.ex (test/conformance_casts_test.exs,
-# test/conformance_calls_test.exs).
+# for the conformance tests to replay through lib/hermetic/casts.ex,
+# lib/hermetic/calls.ex and lib/hermetic/peer/core.ex
+# (test/conformance_casts_test.exs, test/conformance_calls_test.exs,
+# test/conformance_core_test.exs).
 #
 #   ./traces.sh            the committed set, into formal/tla/traces/
 #   ./traces.sh DIR SEED   a fresh set with another seed, into DIR
@@ -57,10 +58,11 @@ set_of() {  # set_of MODEL TRACEMODULE CONFIG TRACES DEPTH DROP
 }
 
 # Left out, to keep the files small: history kept only for the models' own
-# invariants, and (for Peer) what the replay through Hermetic.Calls does
-# not read: the handlers, the ghosts, and what the callers got.
+# invariants, and (for Peer) the ghosts the replays do not read. The
+# handlers, which connections still carry bytes, and what each caller
+# was answered stay in: the replay through Hermetic.Peer.Core reads them.
 casts_drop="sent handled acked alive lostOne answer"
-peer_drop="peerAns hphase hOwner hRef hRes started sentEp outcome alive"
+peer_drop="hphase started sentEp outcome"
 set_of Casts CastsTrace CastsTraceDesign 30 30 "$casts_drop"
 set_of Casts CastsTrace CastsTraceUp 30 30 "$casts_drop"
 set_of Casts CastsTrace CastsTraceGreedy 30 30 "$casts_drop"

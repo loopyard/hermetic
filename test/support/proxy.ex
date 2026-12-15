@@ -137,9 +137,17 @@ defmodule Hermetic.Test.Proxy do
   def handle_info(_message, state), do: {:noreply, state}
 
   # With a delay, frames go out in order after it; without, at once.
+  # Frames still waiting from when there was a delay go first.
   defp forward(%{delay: 0} = state, to, frame) do
-    :gen_tcp.send(to, frame)
-    state
+    case Map.get(state.late, to, []) do
+      [] ->
+        :gen_tcp.send(to, frame)
+        state
+
+      late ->
+        send(self(), {:due, to})
+        %{state | late: Map.put(state.late, to, late ++ [frame])}
+    end
   end
 
   defp forward(%{delay: ms} = state, to, frame) do

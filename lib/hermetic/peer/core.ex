@@ -1,0 +1,1298 @@
+defmodule Hermetic.Peer.Core do
+  @moduledoc """
+  What one end of one connection decides, as data: `handle/2` takes what
+  happened (an event) and gives back what the connection is now and what
+  is to be done about it (effects, in order). No process, no clock, no
+  socket, no log: `Hermetic.Peer` turns each message into an event, and
+  does what the effects say.
+
+  Time comes in with the events that need it (`now`, in milliseconds).
+  Processes, monitors and timers are never held here: each is named by a
+  tag this module makes up (`{:call_timeout, 7}`, `{:watcher, pid}`, a
+  handler's number), and the peer keeps which real one each tag stands
+  for. The dice for the wait before a redial are a seed handed in at the
+  start (`:rand.uniform_s/1`).
+
+  It decides by the rules that were already data: `Hermetic.Calls` (the
+  calls this side waits on), `Hermetic.Running` (the calls it answers),
+  `Hermetic.Casts` (casts, each way), `Hermetic.Outbox` (what the writer
+  holds) and `Hermetic.Backoff`; and it asks the contract
+  (`Hermetic.Codec`) what may be said.
+
+  ## Events
+
+  How a connection comes and goes:
+
+    * `:start`: the peer has started.
+    * `:connect`: the wait before a redial is over.
+    * `{:connected, done}`: the client's dial and handshake are done.
+    * `{:not_connected, reason}`: they failed (also a connector that ended
+      without saying).
+    * `{:accepted, link}`: a server peer was given its socket.
+    * `{:handshaken, result}`: the server's handshake ended, with
+      `{:ok, done}`, `{:refused, reason}` or `{:error, reason}`.
+    * `:handshaker_down`, `:handshake_timeout`.
+    * `{:armed, now}`: the link is ready to read: the connection is up.
+    * `{:link_down, reason}`: the link closed or failed.
+    * `{:send_failed, reason}`, `:outbox_over`, `{:written, bytes}`,
+      `{:writer_exit, reason}`: from and about the writer.
+    * `:replaced`, `{:replaced_proof, frame}`, `{:replaced_verified,
+      boolean}`: another connection took this one's identity (the proof
+      is made and checked by the peer: it needs the secret).
+    * `:stop`, `{:reaper_down, reason}`, `{:terminate, reason}`,
+      `:drained`: the peer ending.
+
+  What is asked of it, and what arrives:
+
+    * `{:watch, from, pid}`: `Hermetic.monitor/1`.
+    * `{:request, from, request, now}`: a call, a cast or a sync
+      (`{:call, message, by}`, `{:cast, message, by}`, `{:sync, by}`).
+    * `{:data, bytes, now}`: a frame, as it came.
+    * `{:heartbeat, now}`, `{:call_timeout, ref}`, `{:sync_timeout, id}`,
+      `{:handler_timeout, handler}`, `{:cast_timeout, clock, name}`:
+      timers.
+    * `{:answer, handler, frame, complaint}`, `{:handler_down, handler}`:
+      a handler of the other side's call ended.
+    * `{:handled, seq, complaint}`, `{:inbox_exit, reason}`: the inbox.
+    * `{:gone, tag}`: a process monitored under `tag` is gone.
+
+  ## Effects
+
+  `{:send, envelope, bytes}`, `:outbox_over`, `{:reply, from, answer}`,
+  `{:start_timer, tag, ms}`, `{:cancel_timer, tag}`,
+  `{:monitor, tag, pid}`, `{:demonitor, tag}`,
+  `{:start_handler, handler, ref, entry, message}`,
+  `{:kill_handler, handler}`, `{:inbox, {:cast, seq, message} | {:skip,
+  seq}}`, `{:tell, pids, what}`, `:dial`, `{:handshake, link}`, `:arm`,
+  `:open` (start the inbox and the writer), `:close`, `:kill_inbox`,
+  `:kill_writer`, `{:read_next, big?}`, `{:verify_replaced, mac}`,
+  `:prove_replaced`, `{:log, level, text}`,
+  `{:telemetry, event, meta, args}`, `:stop_soon`, `{:stop, reason}`,
+  `{:drain, ms}`, `{:flush, ms}`.
+
+  ## Where it is
+
+  `phase/1` names it: `:connecting`, `:backing_off` (a client waiting to
+  dial again), `:waiting` (a server, for its socket), `:handshaking`,
+  `:up`, `:lingering` (a server replaced, until its client has read so),
+  `:replaced` (a client told so: it dials no more), `:stopping`,
+  `:draining` (stopping in order, its handlers given their grace), and
+  `:stopped`. `status` is what watchers and `info` are told of that:
+  `:up`, `:down` or `:replaced`.
+  """
+
+  alias Hermetic.{Backoff, Calls, Casts, Codec, Outbox, Running}
+
+  @type tag :: term()
+  @type handler :: non_neg_integer()
+  @type event :: term()
+  @type effect :: term()
+
+  @typedoc "What `new/1` takes: who this end is, its limits and its times."
+  @type config :: %{
+          role: :client | :server,
+          name: term(),
+          contract: module(),
+          router: module() | nil,
+          assigns: term(),
+          now: integer(),
+          rand: :rand.state(),
+          max_waiting: pos_integer(),
+          max_calls: pos_integer(),
+          max_casts: pos_integer(),
+          max_cast_bytes: pos_integer(),
+          max_send_queue: pos_integer(),
+          call_timeout: pos_integer(),
+          cast_timeout: pos_integer(),
+          heartbeat: pos_integer(),
+          dead_after: pos_integer(),
+          backoff: {pos_integer(), pos_integer()},
+          shutdown_grace: non_neg_integer(),
+          handshake_timeout: pos_integer(),
+          linger: pos_integer(),
+          flush: pos_integer(),
+          big_frame: pos_integer()
+        }
+
+  @type t :: map()
+
+  @doc "A connection that has not started. See `t:config/0`."
+  @spec new(config()) :: t()
+  def new(config) do
+    %{
+      role: config.role,
+      name: config.name,
+      contract: config.contract,
+      router: config.router,
+      limits:
+        Map.take(config, [
+          :max_waiting,
+          :max_casts,
+          :max_cast_bytes,
+          :max_send_queue,
+          :call_timeout,
+          :cast_timeout,
+          :heartbeat,
+          :dead_after,
+          :backoff,
+          :shutdown_grace,
+          :handshake_timeout,
+          :linger,
+          :flush,
+          :big_frame
+        ]),
+      status: :down,
+      # A client's dial is under way; a server waits for its handshake
+      # (until `deadline`), and it is running.
+      dialing: false,
+      deadline: false,
+      handshaking: false,
+      # There is a link (a socket this peer owns), and a writer on it.
+      link: false,
+      writer: false,
+      # Replaced, and waiting for the client to close.
+      lingering: false,
+      # Asked of the peer, and not yet answered: :prove or :verify.
+      awaiting: nil,
+      draining: nil,
+      stopped: false,
+      # Which connection this is, counted from 1.
+      conn: 0,
+      shared: nil,
+      their_hello: nil,
+      id: nil,
+      assigns: config.assigns,
+      # Messages refused on this connection, and handlers of this side's
+      # that failed on it: only the first of each is logged.
+      refusals: 0,
+      failures: 0,
+      # The calls this side waits on: who asked each is the tag its caller
+      # is monitored under, and what is kept is {from, entry, timed?,
+      # started}.
+      calls: Calls.new(config.max_waiting),
+      # The other side's calls this side is answering, by handler number:
+      # what is kept is {message name, whether its caller is told when the
+      # deadline passes}.
+      running: Running.new(config.max_calls),
+      next_handler: 0,
+      # The cast being handled, while one is: {seq, clock}, the clock
+      # being the number its time limit runs under.
+      cast_clock: nil,
+      next_clock: 0,
+      watchers: %{},
+      outbox: nil,
+      sending: nil,
+      receiving: nil,
+      # Callers waiting in sync/2, by number: {from, seq, timed?}.
+      syncs: %{},
+      next_sync: 0,
+      last_heard: config.now,
+      up_at: nil,
+      attempt: 0,
+      rand: config.rand,
+      out: []
+    }
+  end
+
+  @doc """
+  Where the connection is in its life. See "Where it is" in the
+  moduledoc.
+  """
+  @spec phase(t()) ::
+          :connecting
+          | :backing_off
+          | :waiting
+          | :handshaking
+          | :up
+          | :lingering
+          | :replaced
+          | :stopping
+          | :draining
+          | :stopped
+  def phase(core) do
+    cond do
+      core.stopped -> :stopped
+      core.draining != nil -> :draining
+      core.lingering -> :lingering
+      core.status == :up -> :up
+      core.status == :replaced -> :replaced
+      core.dialing -> :connecting
+      core.role == :client -> :backing_off
+      core.handshaking -> :handshaking
+      core.deadline -> :waiting
+      true -> :stopping
+    end
+  end
+
+  @doc "What `Hermetic.info/1` says, but for the kind of link."
+  @spec info(t(), integer()) :: map()
+  def info(core, now) do
+    %{
+      status: core.status,
+      role: core.role,
+      id: core.id,
+      contract: core.contract,
+      shared: shared_names(core.shared),
+      hello: core.their_hello,
+      pending: Calls.size(core.calls),
+      running: Running.size(core.running),
+      # Casts sent on this connection that the other side has not yet
+      # said it handled.
+      unacknowledged: if(core.sending, do: core.sending.next - core.sending.acked, else: 0),
+      # Bytes handed to the writer and not yet written.
+      send_queue: if(core.outbox, do: Outbox.pending(core.outbox), else: 0),
+      quiet_ms: now - core.last_heard
+    }
+  end
+
+  @doc """
+  What `event` makes of the connection, and what is to be done, in
+  order. A connection that has stopped takes nothing more.
+  """
+  @spec handle(t(), event()) :: {t(), [effect()]}
+  def handle(%{stopped: true} = core, _event), do: {core, []}
+
+  def handle(core, event) do
+    core = on(event, core)
+    {%{core | out: []}, :lists.reverse(core.out)}
+  end
+
+  # ---- coming up ----
+
+  defp on(:start, core) do
+    core = emit(core, {:start_timer, :heartbeat, core.limits.heartbeat})
+
+    case core.role do
+      :client ->
+        dial(core)
+
+      # A server peer waits for its socket, and has until the deadline to
+      # be up.
+      :server ->
+        emit(
+          %{core | deadline: true},
+          {:start_timer, :handshake_timeout, core.limits.handshake_timeout}
+        )
+    end
+  end
+
+  defp on(:connect, %{status: :down, role: :client, dialing: false} = core), do: dial(core)
+  defp on(:connect, core), do: core
+
+  defp on({:connected, done}, core), do: linked(%{core | dialing: false}, done)
+
+  # Turned away as a connection already replaced: stop, as if told so.
+  defp on({:not_connected, {:refused, :replaced}}, core) do
+    # down/2 tells only of a connection that was up; this one never came
+    # up, but the client stops for good, and its watchers must hear it.
+    %{core | dialing: false}
+    |> down(:replaced)
+    |> tell(:replaced)
+    |> telemetry(:connection, [:replaced, :replaced])
+  end
+
+  defp on({:not_connected, reason}, core) do
+    %{core | dialing: false}
+    |> log(:debug, "hermetic: #{core.name}: could not connect: #{inspect(reason)}")
+    |> retry()
+  end
+
+  # The socket, from the acceptor: the handshake starts.
+  defp on(
+         {:accepted, link},
+         %{role: :server, handshaking: false, link: false, deadline: true} = core
+       ),
+       do: emit(%{core | handshaking: true}, {:handshake, link})
+
+  defp on({:accepted, _link}, core), do: core
+
+  defp on({:handshaken, result}, core) do
+    core = %{core | handshaking: false, deadline: false}
+
+    case result do
+      {:ok, done} ->
+        linked(%{core | id: done.id, assigns: done.assigns}, done)
+
+      {:refused, reason} ->
+        core |> telemetry(:refused, [:hello, reason]) |> stop(:normal)
+
+      {:error, _} ->
+        stop(core, :normal)
+    end
+  end
+
+  # A handshake that ended without saying how it went: the connection is
+  # over before it began.
+  defp on(:handshaker_down, core), do: stop(%{core | handshaking: false}, :normal)
+
+  # Not up by the deadline: the connection is closed, with whatever was
+  # running its handshake.
+  defp on(:handshake_timeout, %{deadline: true} = core) do
+    core
+    |> log(:debug, "hermetic: #{core.name}: a handshake took longer than handshake_timeout")
+    |> stop(:normal)
+  end
+
+  defp on(:handshake_timeout, core), do: core
+
+  defp on({:armed, now}, %{link: true, lingering: false, status: status} = core)
+       when status != :up,
+       do: went_up(core, now)
+
+  defp on({:armed, _now}, core), do: core
+
+  # ---- going down ----
+
+  defp on({:link_down, _reason}, %{lingering: true, link: true} = core), do: stop(core, :normal)
+  defp on({:link_down, reason}, %{link: true} = core), do: down(core, reason)
+  defp on({:link_down, _reason}, core), do: core
+
+  # A write that failed (timed out, or the socket closed under it) ends the
+  # connection it was on, and only that one.
+  defp on({:send_failed, reason}, %{link: true} = core), do: down(core, {:send, reason})
+  defp on({:send_failed, _reason}, core), do: core
+
+  # The writer has got `bytes` more out.
+  defp on({:written, bytes}, %{writer: true, outbox: outbox} = core) when outbox != nil,
+    do: %{core | outbox: Outbox.written(outbox, bytes)}
+
+  defp on({:written, _bytes}, core), do: core
+
+  # What this side must send (answers, acknowledgements, heartbeats) has
+  # piled up past twice `max_send_queue:`: the other side asks and does
+  # not read the answers.
+  defp on(:outbox_over, %{link: true, status: :up} = core) do
+    core
+    |> log(
+      :warning,
+      "hermetic: #{core.name}: more than twice max_send_queue " <>
+        "(#{core.outbox.limit}) waiting to be written; the other side is not reading"
+    )
+    |> down(:overloaded)
+  end
+
+  defp on(:outbox_over, core), do: core
+
+  # The writer ends only after saying its write failed, which ended the
+  # connection already; one that ends otherwise takes the connection too.
+  defp on({:writer_exit, reason}, %{writer: true, status: :up} = core),
+    do: down(core, {:writer, reason})
+
+  defp on({:writer_exit, _reason}, core), do: core
+
+  # The inbox, stopped by the reaper because another connection took this
+  # one's identity: the listener has told this peer so too, but that may
+  # come after. Either way it is said first, under proof.
+  defp on({:inbox_exit, {:shutdown, :replaced}}, %{status: :up} = core), do: replaced(core)
+
+  # The inbox handles this connection's casts; without it, the connection
+  # can't go on.
+  defp on({:inbox_exit, reason}, %{status: :up} = core), do: down(core, {:inbox, reason})
+  defp on({:inbox_exit, _reason}, core), do: core
+
+  defp on(:replaced, core), do: replaced(core)
+
+  # The proof is made (the peer holds the secret): it is said, and this
+  # side lingers, reading and dropping whatever comes, until the client
+  # closes (as it does on reading the frame) or `linger` passes.
+  defp on({:replaced_proof, frame}, %{awaiting: :prove, status: :up} = core) do
+    core = send_frame(%{core | awaiting: nil}, frame)
+    core = down(core, :replaced, :linger)
+    emit(%{core | lingering: true}, {:start_timer, :stop, core.limits.linger})
+  end
+
+  defp on({:replaced_proof, _frame}, core), do: core
+
+  # Believed only under the server's proof over this connection's
+  # handshake: it stops this client for good. Said bare, by whoever can
+  # write to a plain TCP connection, it ends the connection and no more,
+  # and the client dials again.
+  defp on({:replaced_verified, true}, %{awaiting: :verify} = core),
+    do: down(%{core | awaiting: nil}, :replaced)
+
+  defp on({:replaced_verified, _}, %{awaiting: :verify} = core),
+    do: down(%{core | awaiting: nil}, :not_an_envelope)
+
+  defp on({:replaced_verified, _}, core), do: core
+
+  defp on(:stop, core), do: stop(core, :normal)
+
+  # The reaper is what stops this peer's processes if it is killed: one
+  # that went (killed by hand, say) leaves them unguarded, so this stops.
+  defp on({:reaper_down, reason}, core), do: stop(core, {:reaper_down, reason})
+
+  # However this peer ends, whoever watches it hears so, and every process
+  # of its goes with it. Stopped in order, calls being answered get
+  # `shutdown_grace` to finish, and their answers go.
+  defp on({:terminate, reason}, core) do
+    if orderly?(reason) and Running.size(core.running) > 0,
+      do: emit(%{core | draining: {reason}}, {:drain, core.limits.shutdown_grace}),
+      else: finish(core, reason)
+  end
+
+  # The grace is over, or every handler has ended.
+  defp on(:drained, %{draining: {reason}} = core), do: finish(%{core | draining: nil}, reason)
+  defp on(:drained, core), do: core
+
+  # ---- the API, from this side ----
+
+  defp on({:watch, from, pid}, core) do
+    core =
+      if is_map_key(core.watchers, pid),
+        do: core,
+        else:
+          emit(
+            %{core | watchers: Map.put(core.watchers, pid, true)},
+            {:monitor, {:watcher, pid}, pid}
+          )
+
+    core |> emit({:tell, [pid], core.status}) |> reply(from, :ok)
+  end
+
+  defp on({:request, from, _request, _now}, %{status: status} = core) when status != :up,
+    do: reply(core, from, {:error, :disconnected})
+
+  # `by` is when the caller stops waiting. A request that waited in the
+  # peer's mailbox past it (behind a write to a peer that had stopped
+  # reading) is not sent: its caller has been told :timeout and gone, and
+  # the other side would run a call no one is waiting on.
+  defp on({:request, {caller, _tag} = from, {:call, message, by}, now}, core) do
+    left = if by == :infinity, do: :infinity, else: by - now
+
+    case outgoing(core, :call, message) do
+      {:ok, _entry} when left != :infinity and left < 0 ->
+        reply(core, from, {:error, :timeout})
+
+      {:ok, entry} ->
+        # It carries what is left of its caller's time (nil: forever), so
+        # the other side stops its handler when no one waits any more.
+        with {:ok, ref} <- Calls.next(core.calls),
+             envelope = {:call, ref, message, if(left != :infinity, do: left)},
+             frame = Codec.encode(envelope),
+             true <- Outbox.room?(core.outbox, byte_size(frame)) do
+          core = push(core, envelope, frame)
+          timed? = left != :infinity
+
+          core =
+            if timed?, do: emit(core, {:start_timer, {:call_timeout, ref}, left}), else: core
+
+          # A caller that goes before its answer comes (one waiting
+          # forever, say) is forgotten then, not when the connection ends.
+          who = {:call, ref}
+          core = emit(core, {:monitor, who, caller})
+          kept = {from, entry, timed?, now}
+          %{core | calls: Calls.asked(core.calls, ref, who, kept)}
+        else
+          # `max_waiting:` calls wait for answers already, or the writer
+          # holds `max_send_queue:` bytes not yet written: not sent.
+          _busy -> reply(core, from, {:error, :busy})
+        end
+
+      {:error, :not_shared} ->
+        reply(core, from, {:error, :not_shared})
+
+      {:error, reason} ->
+        reply(core, from, {:error, {:invalid, reason}})
+    end
+  end
+
+  # Wait until every cast sent so far has been acknowledged, until `by`.
+  # A caller is kept no longer than it waits: answered :timeout at `by`
+  # (as a call is), and forgotten if it goes first.
+  defp on({:request, {caller, _tag} = from, {:sync, by}, now}, core) do
+    seq = core.sending.next
+    left = if by == :infinity, do: :infinity, else: by - now
+
+    cond do
+      Casts.settled?(core.sending, seq) ->
+        reply(core, from, :ok)
+
+      left != :infinity and left <= 0 ->
+        reply(core, from, {:error, :timeout})
+
+      map_size(core.syncs) >= core.limits.max_waiting ->
+        reply(core, from, {:error, :busy})
+
+      true ->
+        id = core.next_sync
+        timed? = left != :infinity
+        core = emit(core, {:monitor, {:sync, id}, caller})
+        core = if timed?, do: emit(core, {:start_timer, {:sync_timeout, id}, left}), else: core
+        %{core | next_sync: id + 1, syncs: Map.put(core.syncs, id, {from, seq, timed?})}
+    end
+  end
+
+  defp on({:request, from, {:cast, message, by}, now}, core) do
+    late = by < now
+
+    case outgoing(core, :cast, message) do
+      {:ok, _} when late ->
+        reply(core, from, {:error, :timeout})
+
+      # Encoded first: what counts against the window is its size on the
+      # wire, the bytes the other side will count as they come. Numbered
+      # as Casts.next/2 would number it.
+      {:ok, _} ->
+        envelope = {:cast, core.sending.next + 1, message}
+        frame = Codec.encode(envelope)
+        size = byte_size(frame)
+
+        with {:ok, seq} <- Casts.next(core.sending, size),
+             true <- Outbox.room?(core.outbox, size) do
+          core = push(core, envelope, frame)
+          reply(%{core | sending: Casts.sent(core.sending, seq, message, size)}, from, :ok)
+        else
+          # A whole window sent and not yet handled, in casts or in bytes,
+          # or the writer holds `max_send_queue:` bytes not yet written:
+          # nothing more is sent until the other side catches up.
+          {:error, :busy} -> reply(core, from, {:error, :busy})
+          false -> reply(core, from, {:error, :busy})
+          # Bigger than the whole byte window: it could never be sent.
+          {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
+        end
+
+      {:error, :not_shared} ->
+        reply(core, from, {:error, :not_shared})
+
+      {:error, reason} ->
+        reply(core, from, {:error, {:invalid, reason}})
+    end
+  end
+
+  # ---- timers ----
+
+  defp on({:call_timeout, ref}, core) do
+    case Calls.answered(core.calls, ref) do
+      {{who, {from, entry, _timed?, started}}, calls} ->
+        %{core | calls: calls}
+        |> emit({:demonitor, who})
+        |> reply(from, {:error, :timeout})
+        |> telemetry(:call, [entry.name, started, {:error, :timeout}])
+        # No one waits for it now: its handler on the other side stops.
+        |> cancel_call(ref)
+
+      {nil, _} ->
+        core
+    end
+  end
+
+  defp on({:heartbeat, now}, core) do
+    heartbeat = core.limits.heartbeat
+    core = emit(core, {:start_timer, :heartbeat, heartbeat})
+
+    cond do
+      core.status != :up ->
+        core
+
+      now - core.last_heard > core.limits.dead_after ->
+        down(core, :silent)
+
+      true ->
+        core = beat(core, :ping)
+        # Up for a whole heartbeat: the backoff starts again from the
+        # bottom (Hermetic.Backoff.reset?/3). Counted from when it came
+        # up, not from this timer, which runs from when the peer started.
+        if Backoff.reset?(core.up_at, now, heartbeat), do: %{core | attempt: 0}, else: core
+    end
+  end
+
+  # A caller of sync/2 whose time is up: told so, and forgotten.
+  defp on({:sync_timeout, id}, core) do
+    case Map.pop(core.syncs, id) do
+      {nil, _} ->
+        core
+
+      {{from, _seq, _timed?}, syncs} ->
+        %{core | syncs: syncs}
+        |> emit({:demonitor, {:sync, id}})
+        |> reply(from, {:error, :timeout})
+    end
+  end
+
+  # A handler's time is up: the caller's, or `call_timeout:`. It is
+  # stopped and its slot freed. Its caller is told `:timeout` only if it
+  # may still be waiting (the deadline was this side's, not the caller's):
+  # to it, as to any caller, :timeout says the call may have run.
+  defp on({:handler_timeout, handler}, core) do
+    case Running.expire(core.running, handler) do
+      {nil, _} ->
+        core
+
+      {{ref, {name, tell?}}, running} ->
+        core =
+          %{core | running: running}
+          |> emit({:kill_handler, handler})
+          |> telemetry(:timeout, [:call, name])
+          |> log(
+            :debug,
+            "hermetic: #{core.name}: a handler of #{name} ran past its deadline, and was stopped"
+          )
+
+        if tell? and core.status == :up,
+          do: send_frame(core, {:fail, ref, :timeout}),
+          else: core
+    end
+  end
+
+  # The cast being handled has run past `cast_timeout:`: the connection
+  # ends, so a handler that is stuck is seen, not silently holding every
+  # cast after it. Its sender is given back what it didn't hear handled.
+  defp on({:cast_timeout, clock, name}, %{cast_clock: {_seq, clock}, status: :up} = core) do
+    %{core | cast_clock: nil}
+    |> telemetry(:timeout, [:cast, name])
+    |> log(
+      :warning,
+      "hermetic: #{core.name}: a cast handler (#{inspect(name)}) ran longer than cast_timeout " <>
+        "(#{core.limits.cast_timeout} ms); the connection is closed as :stuck"
+    )
+    |> down(:stuck)
+  end
+
+  defp on({:cast_timeout, _clock, _name}, core), do: core
+
+  # ---- this side's handlers ----
+
+  # The inbox has handled a cast: say so when it is due (Hermetic.Casts).
+  defp on({:handled, seq, complaint}, %{status: :up} = core) do
+    receiving = Casts.handled(core.receiving, seq)
+    core = complain(core, complaint)
+    # The next cast, if it came already, starts now.
+    core = stop_clock(core)
+
+    core =
+      if receiving.received > seq,
+        do: start_clock(core, seq + 1),
+        else: %{core | cast_clock: nil}
+
+    case Casts.due(receiving) do
+      {:ack, n, receiving} -> send_frame(%{core | receiving: receiving}, {:ack, n})
+      nil -> %{core | receiving: receiving}
+    end
+  end
+
+  defp on({:handled, _seq, _complaint}, core), do: core
+
+  defp on({:answer, handler, frame, complaint}, core) do
+    case Running.finish(core.running, handler) do
+      # Cancelled, or past its deadline: no one is told.
+      {nil, _} ->
+        core
+
+      {{_ref, _kept}, running} ->
+        core = stop_deadline(%{core | running: running}, handler)
+        core = if core.status == :up, do: send_frame(core, frame), else: core
+        complain(core, complaint)
+    end
+  end
+
+  # A handler that ended without answering (killed by a linked exit, say)
+  # still owes its caller an answer: say it failed, now, rather than let
+  # the caller wait out its timeout.
+  defp on({:handler_down, handler}, core) do
+    case Running.finish(core.running, handler) do
+      {nil, _} ->
+        core
+
+      {{ref, _kept}, running} ->
+        # Its answer, if it gave one, came before this, and took it out
+        # of running; so it gave none, however it ended. (One stopped for
+        # its deadline, or cancelled, was taken out then.)
+        core = stop_deadline(%{core | running: running}, handler)
+        if core.status == :up, do: send_frame(core, {:fail, ref, :raised}), else: core
+    end
+  end
+
+  # ---- who went ----
+
+  defp on({:gone, {:watcher, pid}}, core),
+    do: %{core | watchers: Map.delete(core.watchers, pid)}
+
+  defp on({:gone, {:sync, id}}, core) do
+    case Map.pop(core.syncs, id) do
+      {nil, _} ->
+        core
+
+      {{_from, _seq, timed?}, syncs} ->
+        core = %{core | syncs: syncs}
+        if timed?, do: emit(core, {:cancel_timer, {:sync_timeout, id}}), else: core
+    end
+  end
+
+  # The caller of a call has gone: it waits for nothing, so the call is
+  # forgotten. An answer that comes later is dropped, as one after a
+  # timeout is.
+  defp on({:gone, {:call, _ref} = who}, core) do
+    {theirs, calls} = Calls.gone(core.calls, who)
+
+    :lists.foldl(
+      fn {ref, {_from, _entry, timed?, _started}}, core ->
+        core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
+        cancel_call(core, ref)
+      end,
+      %{core | calls: calls},
+      theirs
+    )
+  end
+
+  defp on({:gone, _tag}, core), do: core
+
+  # ---- what arrives ----
+
+  # Replaced, and waiting for the client to read so and close: what it
+  # sends meanwhile is dropped unread.
+  defp on({:data, _data, _now}, %{lingering: true, link: true} = core),
+    do: emit(core, {:read_next, false})
+
+  defp on({:data, data, now}, %{link: true, status: :up} = core) do
+    size = byte_size(data)
+    core = %{core | last_heard: now}
+
+    case Codec.decode(data) do
+      {:ok, envelope} ->
+        case arrived(envelope, core, size) do
+          # A big frame handled: the peer collects what it held, now.
+          {:ok, core} -> emit(core, {:read_next, size > core.limits.big_frame})
+          {:wait, core} -> core
+          {:close, reason, core} -> down(core, reason)
+        end
+
+      {:error, reason} ->
+        down(core, reason)
+    end
+  end
+
+  defp on({:data, _data, _now}, core), do: core
+
+  # A heartbeat says how many casts its sender has sent and how far it
+  # has handled ours: a cast lost on the way shows as a gap even when it
+  # was the last one sent, and an acknowledgement lost is said again.
+  defp arrived({beat, sent, handled}, core, _size) when beat in [:ping, :pong] do
+    with :ok <- Casts.check(core.receiving, sent),
+         {:ok, core} <- acknowledged(core, handled) do
+      {:ok, if(beat == :ping, do: beat(core, :pong), else: core)}
+    else
+      {:error, reason} -> {:close, reason, core}
+    end
+  end
+
+  defp arrived({:ack, n}, core, _size) do
+    case acknowledged(core, n) do
+      {:ok, core} -> {:ok, core}
+      {:error, reason} -> {:close, reason, core}
+    end
+  end
+
+  # Whether it is the server's proof is for the peer to say: it holds the
+  # secret. Nothing more is read until it has.
+  defp arrived({:replaced, mac}, %{role: :client} = core, _size),
+    do: {:wait, emit(%{core | awaiting: :verify}, {:verify_replaced, mac})}
+
+  # A call carries what is left of its caller's time, `left` (nil: its
+  # caller waits forever); its handler runs no longer than that, nor than
+  # `call_timeout:`. A number said before is never run again
+  # (Hermetic.Running): a real peer's only grow.
+  defp arrived({:call, ref, message, left}, core, _size)
+       when is_integer(ref) and (left == nil or (is_integer(left) and left >= 0)) do
+    case Running.seen(core.running, ref) do
+      {:ok, running} ->
+        core = %{core | running: running}
+
+        case incoming(core, :call, message) do
+          {:ok, entry} when core.router != nil ->
+            if Running.full?(core.running),
+              do: {:ok, send_frame(core, {:fail, ref, :busy})},
+              else: {:ok, run(core, ref, entry, message, left)}
+
+          {:ok, _entry} ->
+            {:ok, send_frame(core, {:fail, ref, :no_route})}
+
+          {:error, reason} ->
+            {:ok, refused(send_frame(core, {:fail, ref, :refused}), :call, reason)}
+        end
+
+      {:error, :again} ->
+        {:ok, refused(send_frame(core, {:fail, ref, :refused}), :call, :said_again)}
+    end
+  end
+
+  # Its caller has stopped waiting (timed out, or gone): its handler is
+  # stopped and its slot freed. One not running (never, or not now) is
+  # nothing to do.
+  defp arrived({:cancel, ref}, core, _size) when is_integer(ref) do
+    case Running.cancel(core.running, ref) do
+      {nil, _} ->
+        {:ok, core}
+
+      {{handler, _kept}, running} ->
+        {:ok,
+         %{core | running: running} |> stop_deadline(handler) |> emit({:kill_handler, handler})}
+    end
+  end
+
+  # Casts come numbered, and are taken only in order and within the
+  # window this side gave, in casts and in bytes as the frames came
+  # (Hermetic.Casts): the count alone, at `max_frame:` each, would let a
+  # peer park a gigabyte here. One this side won't handle (refused by the
+  # contract, or with no router) still takes its number, its bytes and
+  # its turn in the inbox, so what is acknowledged stays in order.
+  defp arrived({:cast, seq, message}, core, size) do
+    case Casts.arrived(core.receiving, seq, size) do
+      {:ok, receiving} ->
+        core = %{core | receiving: receiving}
+        # The inbox has nothing before it: it is handled from now.
+        core = if receiving.handled + 1 == seq, do: start_clock(core, seq), else: core
+
+        case incoming(core, :cast, message) do
+          {:ok, _entry} when core.router != nil ->
+            {:ok, emit(core, {:inbox, {:cast, seq, message}})}
+
+          {:ok, _entry} ->
+            {:ok, emit(core, {:inbox, {:skip, seq}})}
+
+          {:error, reason} ->
+            {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, reason)}
+        end
+
+      {:error, :overloaded} ->
+        {:close, :overloaded,
+         log(
+           core,
+           :warning,
+           "hermetic: #{core.name}: casts are arriving past the window it was given " <>
+             "(max_casts #{core.limits.max_casts}, max_cast_bytes #{core.limits.max_cast_bytes})"
+         )}
+
+      {:error, :gap} ->
+        {:close, :gap,
+         log(
+           core,
+           :warning,
+           "hermetic: #{core.name}: a cast is missing before number #{inspect(seq)}"
+         )}
+    end
+  end
+
+  defp arrived({kind, ref, reply}, core, _size)
+       when kind in [:reply, :fail] and is_integer(ref) do
+    case Calls.answered(core.calls, ref) do
+      {{who, {from, entry, timed?, started}}, calls} ->
+        answer =
+          case kind do
+            :reply ->
+              case Codec.reply(entry, reply) do
+                :ok -> {:ok, reply}
+                {:error, _} -> {:error, :bad_reply}
+              end
+
+            # Only the reasons Hermetic gives: the other side can't make a
+            # call look like it timed out or never left.
+            # :timeout: its handler ran past the other side's call_timeout
+            # and was stopped. As for a call that timed out here, it may
+            # have run.
+            :fail when reply in [:refused, :busy, :no_route, :raised, :bad_reply, :timeout] ->
+              {:error, reply}
+
+            :fail ->
+              {:error, :failed}
+          end
+
+        core = %{core | calls: calls}
+        core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
+
+        {:ok,
+         core
+         |> emit({:demonitor, who})
+         |> reply(from, answer)
+         |> telemetry(:call, [entry.name, started, answer])}
+
+      {nil, _} ->
+        # Answered after it timed out here.
+        {:ok, core}
+    end
+  end
+
+  defp arrived(_envelope, core, _size), do: {:close, :not_an_envelope, core}
+
+  # ---- the life of a connection ----
+
+  defp dial(core), do: emit(%{core | dialing: true}, :dial)
+
+  # The handshake is done, and the link is this peer's: it comes up once
+  # the link is ready to read (`:arm`, answered `{:armed, now}`).
+  defp linked(core, done) do
+    emit(
+      %{
+        core
+        | link: true,
+          conn: core.conn + 1,
+          shared: done.shared,
+          their_hello: done.their_hello,
+          sending: sender(core, done.window)
+      },
+      :arm
+    )
+  end
+
+  defp went_up(core, now) do
+    core = emit(core, :open)
+
+    %{
+      core
+      | status: :up,
+        up_at: now,
+        last_heard: now,
+        writer: true,
+        outbox: Outbox.new(core.limits.max_send_queue),
+        receiving: Casts.receiver(core.limits.max_casts, core.limits.max_cast_bytes),
+        refusals: 0,
+        failures: 0
+    }
+    |> tell(:up)
+    |> telemetry(:connection, [:up, nil])
+  end
+
+  defp retry(core) do
+    {min, max} = core.limits.backoff
+    {rand, seed} = :rand.uniform_s(core.rand)
+    wait = Backoff.wait(core.attempt, min, max, rand)
+    emit(%{core | attempt: core.attempt + 1, rand: seed}, {:start_timer, :connect, wait})
+  end
+
+  defp down(core, reason, after_down \\ :exit) do
+    linger? = after_down == :linger
+    # A connection replaced lingers with its link and its writer, which
+    # gets :replaced out; any other end closes the one and stops the
+    # other with whatever it still held.
+    core = if core.link and not linger?, do: emit(core, :close), else: core
+    core = if core.status == :up, do: emit(core, :kill_inbox), else: core
+    writer = linger? and core.writer
+    core = if core.writer and not writer, do: emit(core, :kill_writer), else: core
+    core = stop_handlers(core)
+
+    # Sent, and never answered: the other side may have run them.
+    {waiting, calls} = Calls.ended(core.calls)
+
+    core =
+      :lists.foldl(
+        fn {ref, who, {from, entry, timed?, started}}, core ->
+          core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
+
+          core
+          |> emit({:demonitor, who})
+          |> reply(from, {:error, :interrupted})
+          |> telemetry(:call, [entry.name, started, {:error, :interrupted}])
+        end,
+        core,
+        waiting
+      )
+
+    # A client told it was replaced stops: another process holds its
+    # identity now, and fighting it back would only swap them forever.
+    status = if core.role == :client and reason == :replaced, do: :replaced, else: :down
+
+    core =
+      if core.status == :up do
+        core
+        |> log(:debug, "hermetic: #{core.name}: connection ended: #{inspect(reason)}")
+        |> hand_back()
+        |> tell(status)
+        |> telemetry(:connection, [status, reason])
+      else
+        core
+      end
+
+    # Calls still being answered were asked on that connection; their
+    # answers have nowhere to go, so their handlers are stopped. Left
+    # running, a client could reconnect and start max_calls more, again
+    # and again. Forgetting them also means an answer that slips out is
+    # dropped, not sent on the next connection, where its ref could match
+    # a different call.
+    core = stop_clock(core)
+
+    core = %{
+      core
+      | status: status,
+        up_at: nil,
+        link: linger? and core.link,
+        calls: calls,
+        running: Running.new(core.running.limit),
+        cast_clock: nil,
+        writer: writer,
+        outbox: if(writer, do: core.outbox),
+        sending: nil,
+        receiving: nil,
+        syncs: %{},
+        shared: nil
+    }
+
+    case {core.role, status} do
+      {:client, :replaced} -> core
+      {:client, :down} -> retry(core)
+      {:server, _} when linger? -> core
+      {:server, _} -> emit(core, :stop_soon)
+    end
+  end
+
+  # This peer was replaced by a newer connection under its id: the client
+  # is told so, under proof, and the connection ends.
+  defp replaced(%{status: :up, role: :server} = core) do
+    core
+    |> log(
+      :debug,
+      "hermetic: #{core.name}: replaced by a newer connection from #{inspect(core.id)}"
+    )
+    |> Map.put(:awaiting, :prove)
+    |> emit(:prove_replaced)
+  end
+
+  # Told again (by the listener and by its reaper's work, in either
+  # order) while it lingers: it is already saying so.
+  defp replaced(%{lingering: true} = core), do: core
+  defp replaced(core), do: down(core, :replaced)
+
+  defp stop(core, reason), do: emit(core, {:stop, reason})
+
+  defp orderly?(reason), do: reason in [:normal, :shutdown] or match?({:shutdown, _}, reason)
+
+  # The end. Stopped in order, the writer gets what it holds out
+  # (:replaced, for one that lingers), within a bound. Calls this side
+  # still waits on are told nothing here: their callers see the peer go.
+  defp finish(core, reason) do
+    core =
+      if orderly?(reason) and core.writer,
+        do: emit(core, {:flush, core.limits.flush}),
+        else: core
+
+    core =
+      if core.status == :up do
+        core
+        |> hand_back()
+        |> tell(:down)
+        |> telemetry(:connection, [:down, reason])
+        |> emit(:kill_inbox)
+      else
+        core
+      end
+
+    core = stop_handlers(core)
+    core = if core.link, do: emit(core, :close), else: core
+    core = if core.writer, do: emit(core, :kill_writer), else: core
+
+    %{
+      core
+      | stopped: true,
+        status: :down,
+        link: false,
+        writer: false,
+        outbox: nil,
+        sending: nil,
+        receiving: nil,
+        cast_clock: nil,
+        running: Running.new(core.running.limit),
+        syncs: %{}
+    }
+  end
+
+  defp stop_handlers(core) do
+    :lists.foldl(
+      fn {handler, _}, core ->
+        core |> stop_deadline(handler) |> emit({:kill_handler, handler})
+      end,
+      core,
+      Running.handlers(core.running)
+    )
+  end
+
+  # A handler of the other side's call, started with its deadline.
+  defp run(core, ref, entry, message, left) do
+    handler = core.next_handler
+    core = emit(core, {:start_handler, handler, ref, entry, message})
+    limit = core.limits.call_timeout
+    deadline = if left == nil, do: limit, else: min(left, limit)
+    core = emit(core, {:start_timer, {:handler_timeout, handler}, deadline})
+    # Its caller is told at the deadline only if it is this side's: at
+    # its own, it has stopped waiting.
+    tell? = left == nil or limit < left
+
+    %{
+      core
+      | next_handler: handler + 1,
+        running: Running.start(core.running, ref, handler, {entry.name, tell?})
+    }
+  end
+
+  defp stop_deadline(core, handler), do: emit(core, {:cancel_timer, {:handler_timeout, handler}})
+
+  # A call this side made that no one waits for now: the other side is
+  # told, and stops its handler.
+  defp cancel_call(%{status: :up} = core, ref), do: send_frame(core, {:cancel, ref})
+  defp cancel_call(core, _ref), do: core
+
+  defp start_clock(core, seq) do
+    clock = core.next_clock
+
+    emit(
+      %{core | next_clock: clock + 1, cast_clock: {seq, clock}},
+      {:start_timer, {:cast_timeout, clock}, core.limits.cast_timeout}
+    )
+  end
+
+  defp stop_clock(%{cast_clock: {_seq, clock}} = core),
+    do: emit(core, {:cancel_timer, {:cast_timeout, clock}})
+
+  defp stop_clock(core), do: core
+
+  # A handler of this side's failed: the first time on a connection it is
+  # logged in full, and every time it is a telemetry event. The other side
+  # decides how often that is, as with refused/3.
+  defp complain(core, nil), do: core
+
+  defp complain(core, {what, name, why, detail}) do
+    core =
+      if core.failures == 0 do
+        text =
+          case why do
+            :bad_reply ->
+              "#{name} gave a reply the contract does not allow: #{inspect(detail)}"
+
+            :raised ->
+              {kind, reason, stack} = detail
+              "#{name} raised: " <> Exception.format(kind, reason, stack)
+          end
+
+        log(
+          core,
+          :error,
+          "hermetic: #{inspect(core.router)}: #{text}" <>
+            "\n(any more failures on this connection are telemetry events, not logged)"
+        )
+      else
+        core
+      end
+
+    core = telemetry(core, :failed, [what, name, why])
+    %{core | failures: core.failures + 1}
+  end
+
+  # A message the contract doesn't allow. The other side decides how many
+  # of these there are, so only the first on a connection is logged; each
+  # one is a telemetry event.
+  defp refused(core, what, reason) do
+    core =
+      if core.refusals == 0,
+        do:
+          log(
+            core,
+            :warning,
+            "hermetic: #{core.name}: refused a #{what}: #{inspect(reason)} " <>
+              "(any more on this connection are telemetry events, not logged)"
+          ),
+        else: core
+
+    core = telemetry(core, :refused, [what, reason])
+    %{core | refusals: core.refusals + 1}
+  end
+
+  # The other side has handled our casts up to `n`: they are let go, and
+  # whoever waited on them (sync/2) is told.
+  defp acknowledged(core, n) do
+    with {:ok, sending} <- Casts.acked(core.sending, n) do
+      {done, waiting} = Map.split_with(core.syncs, fn {_id, {_from, seq, _}} -> seq <= n end)
+      {:ok, answer_syncs(%{core | sending: sending, syncs: waiting}, done, :ok)}
+    end
+  end
+
+  defp answer_syncs(core, syncs, answer) do
+    :lists.foldl(
+      fn {id, {from, _seq, timed?}}, core ->
+        core = if timed?, do: emit(core, {:cancel_timer, {:sync_timeout, id}}), else: core
+        core |> emit({:demonitor, {:sync, id}}) |> reply(from, answer)
+      end,
+      core,
+      :lists.sort(:maps.to_list(syncs))
+    )
+  end
+
+  defp beat(core, kind) do
+    {handled, receiving} = Casts.heartbeat(core.receiving)
+    send_frame(%{core | receiving: receiving}, {kind, core.sending.next, handled})
+  end
+
+  # The connection is ending. Every cast sent on it and not acknowledged
+  # is given to whoever watches, oldest first: the other side may have
+  # handled any of them, and it is for the application to say them again
+  # or not. Those waiting on them are told too.
+  defp hand_back(%{sending: nil} = core), do: core
+
+  defp hand_back(core) do
+    core = answer_syncs(core, core.syncs, {:error, :interrupted})
+
+    case Casts.unacknowledged(core.sending) do
+      [] ->
+        core
+
+      casts ->
+        core |> tell({:unacknowledged, casts}) |> telemetry(:unacknowledged, [length(casts)])
+    end
+  end
+
+  # ---- helpers ----
+
+  # What this side may send: the contract allows it, and the other side
+  # shares it. A message it doesn't is `:not_shared`, and is never sent.
+  defp outgoing(core, kind, message) do
+    with {:ok, entry} <- Codec.message(core.contract, kind, core.role, message) do
+      if shared?(core, entry.name), do: {:ok, entry}, else: {:error, :not_shared}
+    end
+  end
+
+  defp incoming(core, kind, message) do
+    with {:ok, entry} <- Codec.message(core.contract, kind, other(core), message) do
+      if shared?(core, entry.name), do: {:ok, entry}, else: {:error, :not_shared}
+    end
+  end
+
+  defp shared?(%{shared: :all}, _name), do: true
+  defp shared?(%{shared: shared}, name), do: MapSet.member?(shared, name)
+
+  defp shared_names(nil), do: nil
+  defp shared_names(:all), do: :all
+  defp shared_names(shared), do: :lists.sort(MapSet.to_list(shared))
+
+  # This side's casts keep within what the other side said it holds, and
+  # within this side's own limits, whatever the other side said.
+  defp sender(core, {count, bytes}),
+    do: Casts.sender(min(count, core.limits.max_casts), min(bytes, core.limits.max_cast_bytes))
+
+  defp other(%{role: :client}), do: :server
+  defp other(%{role: :server}), do: :client
+
+  defp send_frame(core, envelope), do: push(core, envelope, Codec.encode(envelope))
+
+  # Handed to the writer, in the order made: what is on the wire is in the
+  # order the peer made it (casts are numbered, and a heartbeat counts
+  # them). Queued whatever the limit: a call or cast asks room?/2 first;
+  # what must go anyway, past twice the limit, ends the connection.
+  defp push(%{writer: true, outbox: outbox} = core, envelope, bytes) do
+    outbox = Outbox.queued(outbox, byte_size(bytes))
+    core = emit(%{core | outbox: outbox}, {:send, envelope, bytes})
+    if Outbox.over?(outbox), do: emit(core, :outbox_over), else: core
+  end
+
+  defp push(core, _envelope, _bytes), do: core
+
+  defp tell(core, what), do: emit(core, {:tell, Map.keys(core.watchers), what})
+
+  defp reply(core, from, answer), do: emit(core, {:reply, from, answer})
+
+  defp log(core, level, text), do: emit(core, {:log, level, text})
+
+  # What an event says of the connection it is about, as it was when the
+  # event happened: a connection that has ended has let go of its `shared`.
+  defp telemetry(core, event, args) do
+    meta = %{name: core.name, role: core.role, id: core.id, shared: core.shared}
+    emit(core, {:telemetry, event, meta, args})
+  end
+
+  defp emit(core, effect), do: %{core | out: [effect | core.out]}
+end
