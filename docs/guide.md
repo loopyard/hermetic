@@ -74,9 +74,14 @@ end
  router: Mothership.Router,
  port: 4900,
  ip: "fly-local-6pn",
- secret: System.fetch_env!("RELAY_SECRET"),
+ secret: {System, :fetch_env!, ["RELAY_SECRET"]},
  authenticate: fn hello -> {:ok, hello.node} end}
 ```
+
+`secret:` is given as `{module, function, arguments}`, as `:ssl` takes a
+password: the supervisor's child spec holds that, and the listener calls it
+when it starts. Given as the secret itself, it would sit in the child spec,
+where `:sys.get_status/1` and a supervisor's report can print it.
 
 `ip:` binds to one address; on Fly, `fly-local-6pn` is the private network
 only. That network encrypts between machines already, and Hermetic encrypts
@@ -97,7 +102,7 @@ receive as `peer.assigns`.
  router: Relay.Router,
  host: "mothership.internal",
  port: 4900,
- secret: System.fetch_env!("RELAY_SECRET"),
+ secret: {System, :fetch_env!, ["RELAY_SECRET"]},
  hello: %{node: System.fetch_env!("FLY_MACHINE_ID"), region: System.get_env("FLY_REGION")}}
 ```
 

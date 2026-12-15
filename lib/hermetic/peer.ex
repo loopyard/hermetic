@@ -167,19 +167,21 @@ defmodule Hermetic.Peer do
   # ---- starting ----
 
   @doc false
-  @spec start_link(Hermetic.Sealed.t() | keyword()) :: GenServer.on_start()
-  def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) when is_list(opts) do
+    opts = Hermetic.Options.given(opts)
+    GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]) ++ hibernate(opts))
+  end
 
-  def start_link(opts),
-    do: GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]) ++ hibernate(opts))
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
   @doc false
-  # A listener's options come sealed (encrypted under a key this BEAM
-  # keeps, Hermetic.Sealed), so the secret in them doesn't sit in its
-  # supervisor's child specs for anything to print.
-  @spec start_server(Hermetic.Sealed.t()) :: GenServer.on_start()
-  def start_server(%Hermetic.Sealed{} = sealed) do
-    opts = Keyword.put(Hermetic.Sealed.open(sealed), :role, :server)
+  # A listener's peer, with the listener's options as the listener was
+  # given them: a `secret:` given as a function or `{m, f, a}` is still
+  # that in the supervisor's child spec, and is called in init/1.
+  @spec start_server(keyword()) :: GenServer.on_start()
+  def start_server(opts) do
+    opts = Keyword.put(opts, :role, :server)
     GenServer.start_link(__MODULE__, opts, hibernate(opts))
   end
 
@@ -194,15 +196,17 @@ defmodule Hermetic.Peer do
 
   @doc false
   @spec child_spec(keyword()) :: Supervisor.child_spec()
-  def child_spec(opts),
-    do: %{
+  def child_spec(opts) do
+    opts = Hermetic.Options.given(opts)
+
+    %{
       id: Keyword.get(opts, :id, __MODULE__),
-      # Sealed, so the secret isn't in the supervisor's child spec.
-      start: {__MODULE__, :start_link, [Hermetic.Sealed.seal(opts)]},
+      start: {__MODULE__, :start_link, [opts]},
       restart: :transient,
       # Its handlers' grace, and a little for itself.
       shutdown: shutdown(opts)
     }
+  end
 
   defp shutdown(opts) do
     case Keyword.get(opts, :shutdown_grace, @grace) do
@@ -342,6 +346,13 @@ defmodule Hermetic.Peer do
 
   @impl true
   def init(opts) do
+    Hermetic.Options.check!(opts)
+
+    # What `secret:` and `identity:` were given as is called here, in the
+    # process that proves with them. A listener's peer shows no
+    # certificate itself: its listener does.
+    needs = if Keyword.get(opts, :role) == :server, do: [:secret], else: [:secret, :identity]
+    opts = Hermetic.Options.resolve(opts, needs)
     {contract, hello, role} = check!(opts)
     limits = limits!(opts)
 
@@ -983,7 +994,7 @@ defmodule Hermetic.Peer do
 
   defp scrub([head | tail], hidden), do: [scrub(head, hidden) | scrub(tail, hidden)]
 
-  defp scrub(map, hidden) when is_map(map) and not is_struct(map, Hermetic.Sealed),
+  defp scrub(map, hidden) when is_map(map),
     do:
       :maps.map(
         fn

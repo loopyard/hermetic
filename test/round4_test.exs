@@ -45,7 +45,7 @@ defmodule Hermetic.Round4Test do
   @moduledoc """
   Round four: the round-three changes (3d4c3fc) attacked. The per-peer
   reaper, the listener's register with a reaper, options and the secret
-  kept out of what is printed, sealed child specs, the memory listener's
+  kept out of what is printed, child specs (of data, not code), the memory listener's
   link to its owner, :local paths keyed by folder inode, and `up/1` going
   down instead of crashing.
 
@@ -581,7 +581,7 @@ defmodule Hermetic.Round4Test do
   end
 
   # =====================================================================
-  # Child specs, sealed
+  # Child specs
   # =====================================================================
 
   describe "child specs" do
@@ -640,6 +640,9 @@ defmodule Hermetic.Round4Test do
     # :persistent_term under a ref and put the ref in the spec. Calling
     # `__MODULE__.accept(...)` in the acceptor loop also keeps a purge
     # from killing it.
+    # Now (#34): the child spec is the options as given, plain data (a
+    # secret in it given as a function or `{m, f, a}` is the user's own
+    # code, not Hermetic's), and nothing Hermetic keeps is a fun.
     test "survive a hot upgrade of Hermetic.Listener" do
       Process.flag(:trap_exit, true)
 
@@ -683,12 +686,12 @@ defmodule Hermetic.Round4Test do
           Process.alive?(plain) and
             match?([{:plain, p, _, _}] when is_pid(p), Supervisor.which_children(plain))
 
-        sealed_ok =
+        listener_ok =
           Process.alive?(sup) and
             match?([{_, p, _, _}] when is_pid(p), Supervisor.which_children(sup))
 
         assert plain_ok, "even a child spec of data didn't survive; the test is wrong"
-        assert sealed_ok, "the supervisor holding the sealed child spec gave up"
+        assert listener_ok, "the supervisor holding the listener's child spec gave up"
       after
         Code.compile_string(source, Path.expand("../lib/hermetic/listener.ex", __DIR__))
         Code.put_compiler_option(:ignore_module_conflict, conflicts)

@@ -103,6 +103,44 @@ defmodule Hermetic.Options do
   defp at_least_a_frame(default, opts),
     do: max(default, Hermetic.Transport.Options.max_frame(opts))
 
+  @doc """
+  `opts` as they are read: each key once, the first given (as
+  `Keyword.get/2` reads it). What a child spec holds is then what is in
+  force, and a `secret:` given as a function ahead of a default value
+  leaves no value behind it. Anything but a keyword list is left as it
+  is, for `check!/1` to refuse.
+  """
+  @spec given(term()) :: term()
+  def given(opts) when is_list(opts) do
+    if Enum.all?(opts, &match?({key, _} when is_atom(key), &1)),
+      do: Enum.uniq_by(opts, &elem(&1, 0)),
+      else: opts
+  end
+
+  def given(opts), do: opts
+
+  @doc """
+  `opts` with what `secret:` and `identity:` were given as (a function
+  of no arguments, or `{module, function, arguments}`) called, in the
+  process that needs what they give. A value is left as it is. `keys`
+  says which of the two this process needs.
+  """
+  @spec resolve(keyword(), [:secret | :identity]) :: keyword()
+  def resolve(opts, keys \\ [:secret, :identity]) do
+    Enum.reduce(keys, opts, fn key, opts ->
+      case Keyword.fetch(opts, key) do
+        {:ok, fun} when is_function(fun, 0) ->
+          Keyword.put(opts, key, fun.())
+
+        {:ok, {m, f, a}} when is_atom(m) and is_atom(f) and is_list(a) ->
+          Keyword.put(opts, key, apply(m, f, a))
+
+        _ ->
+          opts
+      end
+    end)
+  end
+
   @doc "The largest `max_cast_bytes:` a side may say: 2^60."
   @spec max_window_bytes() :: pos_integer()
   def max_window_bytes, do: @max_window_bytes

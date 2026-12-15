@@ -8,13 +8,13 @@ defmodule Hermetic.Application do
   # Hermetic.Listening: which listeners in this BEAM hold what they were
   # asked to listen at, each with its supervisor, so one started again
   # can tell an address its own predecessor has yet to let go from one
-  # that is taken.
+  # that is taken. Hermetic.Transport.Lock: one `:local` listener at a
+  # time works out whether a path is free.
   @impl true
   def start(_type, _args) do
-    Hermetic.Sealed.start()
-
     Supervisor.start_link(
       [
+        Hermetic.Transport.Lock,
         {Registry, keys: :unique, name: Hermetic.Memory},
         {Registry, keys: :duplicate, name: Hermetic.Local},
         {Registry, keys: :duplicate, name: Hermetic.Listening}

@@ -144,8 +144,19 @@ defmodule Hermetic do
     * `hello:` what the server sees, as the contract describes it
       (`%{}`, the default, if it describes none)
     * `secret:` a shared secret (32 random bytes or more) both sides prove they
-      hold; with it, a server that cannot prove it is never sent this
-      side's hello or shape
+      hold, or a list of them, the current one first; with it, a server
+      that cannot prove it is never sent this side's hello or shape. As
+      `:ssl` takes a password, it may be given as a function of no
+      arguments or `{module, function, arguments}` that gives it (or the
+      list), such as `{System, :fetch_env!, ["RELAY_SECRET"]}`: called in
+      the process that proves with it, as that process starts, so a child
+      spec and a supervisor's state hold only the function. Given as the
+      value itself, it is in the child spec, where `:sys.get_status/1`
+      and a supervisor's report can print it. Prefer the function
+    * `identity:` this side's certificate and key, as
+      `Hermetic.Authority.issue/4` gives them (see
+      `Hermetic.Transport.TLS`); a function or `{m, f, a}` as for
+      `secret:`, and for the same reason
     * `authenticate:` `fn server_hello -> :ok | {:error, reason} end`,
       to make sure this is the server meant: it sees the server's hello
       once the server has proven the secret, and before this side sends

@@ -94,6 +94,8 @@ Do them in that order. A client that only knows the old secret can't reach a ser
 
 Don't leave step 3 for later. While any client still lists the old secret, whoever holds that secret can pose as the server to that client, read what it says when it connects, and tell it to stop for good. If the old secret is being changed because it leaked, step 3 is the one that ends the leak.
 
+Give it as `{module, function, arguments}`, or a function of no arguments, that returns the secret or the list: `secret: {System, :fetch_env!, ["RELAY_SECRET"]}`. Each process that proves with it calls it as it starts, so the child spec your supervisor holds, and prints in its reports, has no secret in it. A secret given as the value itself is in that child spec. `identity:` takes a function the same way.
+
 A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a passphrase. Anyone who can reach the port is shown a proof they can test guesses against, so a guessable secret can be guessed. A list with an empty entry, as from an environment variable that isn't set, is refused at start.
 
 ## What gets logged

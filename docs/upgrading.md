@@ -82,3 +82,12 @@ A listener killed outright and restarted by its supervisor waits up to two secon
 6. Attach to telemetry if it matters: `[:hermetic, :connection, :up | :down | :replaced]`, `[:hermetic, :refused]`, `[:hermetic, :cast, :unacknowledged]`, `[:hermetic, :handler, :failed | :timeout]`.
 
 Limits and what happens at each are in [operations](operations.md).
+
+## After revision 4: API changes (no wire change)
+
+These change what an application writes, not what goes on the wire: a peer with them talks to one without them, both at handshake revision 4. Each row is old → new.
+
+| Old | New | Why |
+|---|---|---|
+| A listener's options encrypted under a key the BEAM keeps (`Hermetic.Sealed`), so a child spec printed ciphertext | Gone. A child spec holds the options as given | A child spec that opened only in the BEAM that made it was a surprise, and the key took a `:global` lock |
+| `secret:` and `identity:` take a value | They also take a function of no arguments or `{module, function, arguments}`, called as each process that needs it starts; a function may give a list of secrets, the current one first | So the child spec holds `{System, :fetch_env!, ["RELAY_SECRET"]}`, not the secret. A value still works, and is visible in the child spec of the supervisor above |

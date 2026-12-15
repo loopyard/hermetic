@@ -50,6 +50,7 @@ defmodule Hermetic.LayersTest do
     Hermetic.Transport,
     Hermetic.Transport.InMemory,
     Hermetic.Transport.Local,
+    Hermetic.Transport.Lock,
     Hermetic.Transport.Memory,
     Hermetic.Transport.Memory.Listen,
     Hermetic.Transport.Options,
@@ -67,9 +68,7 @@ defmodule Hermetic.LayersTest do
     Hermetic.Listener.Registrar,
     Hermetic.Options,
     Hermetic.Peer,
-    Hermetic.Sealed,
-    Hermetic.Telemetry,
-    Inspect.Hermetic.Sealed
+    Hermetic.Telemetry
   ]
 
   @layers [
@@ -190,6 +189,19 @@ defmodule Hermetic.LayersTest do
 
     erlang = for {:erlang, f, _a} <- impure(Hermetic.Peer), uniq: true, do: f
     for f <- [:send, :spawn_opt, :monitor, :exit], do: assert(f in erlang, "#{f} was not seen")
+  end
+
+  # Hermetic is two nodes talking, never distributed Erlang: no module
+  # of ours calls what belongs to it (not even `:global.trans/3` as a
+  # local lock: `Hermetic.Transport.Lock` is that).
+  test "no module calls distributed Erlang's :global, :rpc, :erpc or :net_kernel" do
+    calls =
+      for module <- ours(),
+          {m, f, a} <- imports(module),
+          m in [:global, :global_group, :net_kernel, :erpc, :rpc],
+          do: {module, {m, f, a}}
+
+    assert calls == []
   end
 
   test "the connection is what joins them" do

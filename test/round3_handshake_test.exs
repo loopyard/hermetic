@@ -917,12 +917,21 @@ defmodule Hermetic.Round3HandshakeTest do
     # Fix: make child_spec/1 seal opts too:
     # start: {Hermetic.Listener, :start_sealed, [fn -> opts end]}, and the
     # same for Peer.child_spec/1.
+    # Now (#34): nothing is sealed. A child spec holds the options as
+    # given, so a secret kept out of it is given as a function or
+    # `{m, f, a}`, called in the init/1 of each process that needs it.
     test "isn't in the child spec its own supervisor holds" do
       {:ok, sup} =
         Supervisor.start_link(
           [
             {Hermetic.Listener,
-             [contract: V1, router: ServerRouter, transport: :tcp, port: 0, secret: @secret]}
+             [
+               contract: V1,
+               router: ServerRouter,
+               transport: :tcp,
+               port: 0,
+               secret: fn -> @secret end
+             ]}
           ],
           strategy: :one_for_one
         )

@@ -21,7 +21,6 @@ defmodule Hermetic.ArrivingTest do
   # when it starts; the rest take none.
   defp listen(opts) do
     test = self()
-    # A pid, not a counter: a listener's options are sealed, as bytes.
     calls = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
     slow = Keyword.get(opts, :slow, 0)
 

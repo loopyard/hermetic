@@ -33,52 +33,88 @@ defmodule Hermetic.Listener do
 
   alias Hermetic.Listener.{Acceptor, Registrar}
 
-  @spec start_link(struct() | keyword()) :: Supervisor.on_start()
-  def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
-
+  @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) do
-    # Sealed, so the secret isn't in the supervisor's state, or its
-    # children's specs, for anything to print.
-    case Supervisor.start_link(
-           __MODULE__,
-           Hermetic.Sealed.seal(opts),
-           Keyword.take(opts, [:name])
-         ) do
-      # As a listener that is one process said it: the reason itself.
-      {:error, {:shutdown, {:failed_to_start_child, Registrar, reason}}} -> {:error, reason}
-      other -> other
+    opts = Hermetic.Options.given(opts)
+    name = if is_list(opts), do: Keyword.take(opts, [:name]), else: []
+
+    # Started empty, and its three children added one by one: so the
+    # options, which may hold a secret given as a value, are neither this
+    # supervisor's own argument nor in a child spec it keeps (a supervisor
+    # keeps no arguments for a `:temporary` child). Whatever `:sys.get_status/1`
+    # or a crash report shows of it, it shows no secret.
+    with {:ok, sup} <- Supervisor.start_link(__MODULE__, nil, name) do
+      case start_children(sup, opts) do
+        :ok ->
+          {:ok, sup}
+
+        {:error, reason} ->
+          # As a supervisor that fails in init/1: the caller is told why,
+          # and has no exit to read.
+          Process.unlink(sup)
+          Supervisor.stop(sup)
+
+          receive do
+            {:EXIT, ^sup, _} -> :ok
+          after
+            0 -> :ok
+          end
+
+          {:error, reason}
+      end
     end
   end
 
   @spec child_spec(keyword()) :: Supervisor.child_spec()
-  def child_spec(opts),
-    do: %{
+  def child_spec(opts) do
+    opts = Hermetic.Options.given(opts)
+
+    %{
       id: Keyword.get(opts, :id, __MODULE__),
-      # Sealed, so the secret isn't in the supervisor's child spec.
-      start: {__MODULE__, :start_link, [Hermetic.Sealed.seal(opts)]},
+      start: {__MODULE__, :start_link, [opts]},
       type: :supervisor
     }
+  end
 
+  # Any child ending ends the listener, for whatever supervises it to
+  # start again: none of the three can be restarted alone. The registrar
+  # is `:temporary` (so its arguments, the options, aren't kept) and
+  # significant, so its ending ends the listener all the same.
   @impl true
-  def init(sealed) do
-    opts = Hermetic.Sealed.open(sealed)
-    me = self()
-    max_peers = Keyword.get(opts, :max_peers, 1_000)
+  def init(nil),
+    do:
+      Supervisor.init([],
+        strategy: :rest_for_one,
+        max_restarts: 0,
+        auto_shutdown: :any_significant
+      )
+
+  defp start_children(sup, opts) do
+    max_peers = if is_list(opts), do: Keyword.get(opts, :max_peers, 1_000), else: 1_000
 
     children = [
-      %{id: Registrar, start: {Registrar, :start_link, [{sealed, me}]}},
+      %{
+        id: Registrar,
+        start: {Registrar, :start_link, [{opts, sup}]},
+        restart: :temporary,
+        significant: true
+      },
       %{
         id: :peers,
         start:
           {DynamicSupervisor, :start_link, [[strategy: :one_for_one, max_children: max_peers]]},
         type: :supervisor
       },
-      %{id: Acceptor, start: {Acceptor, :start_link, [me]}, shutdown: :brutal_kill}
+      %{id: Acceptor, start: {Acceptor, :start_link, [sup]}, shutdown: :brutal_kill}
     ]
 
-    # Any child ending ends the listener, for whatever supervises it to
-    # start again: none of the three can be restarted alone.
-    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 0)
+    Enum.reduce_while(children, :ok, fn child, :ok ->
+      case Supervisor.start_child(sup, child) do
+        {:ok, _} -> {:cont, :ok}
+        # The reason alone: what comes with it is the child, options and all.
+        {:error, {reason, _child}} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   @doc """
@@ -149,8 +185,8 @@ defmodule Hermetic.Listener.Registrar do
   alias Hermetic.{Peer, Transport}
   alias Hermetic.Listener.{Admission, Registry}
 
-  @spec start_link({Hermetic.Sealed.t(), pid()}) :: GenServer.on_start()
-  def start_link({sealed, sup}), do: GenServer.start_link(__MODULE__, {sealed, sup})
+  @spec start_link({keyword(), pid()}) :: GenServer.on_start()
+  def start_link({opts, sup}), do: GenServer.start_link(__MODULE__, {opts, sup})
 
   # How long an id's replaced runs are remembered once it has gone: as
   # long as its client might take to notice a drop and dial again.
@@ -158,10 +194,13 @@ defmodule Hermetic.Listener.Registrar do
     do: Keyword.get(opts, :dead_after, 45_000) + Keyword.get(opts, :heartbeat, 15_000)
 
   @impl true
-  def init({sealed, sup}) do
+  def init({given, sup}) do
     Process.flag(:trap_exit, true)
-    opts = Hermetic.Sealed.open(sealed)
-    Hermetic.Options.check_listener!(opts)
+    Hermetic.Options.check_listener!(given)
+    # What `secret:` and `identity:` were given as is called here, to
+    # check what it gives and to listen with it; what this process keeps
+    # for its peers is the options as given.
+    opts = Hermetic.Options.resolve(given)
     kind = Transport.kind(opts)
     Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
     Peer.check!(Keyword.put(opts, :role, :server))
@@ -175,9 +214,8 @@ defmodule Hermetic.Listener.Registrar do
         {:ok, where} = Transport.port(listen)
 
         # Not Keyword.merge: it raises, options and all, on a key that
-        # isn't an atom. Sealed once, here: this state can be printed.
-        peer =
-          Hermetic.Sealed.seal([listener: self(), role: :server] ++ opts)
+        # isn't an atom.
+        peer = [listener: self(), role: :server] ++ given
 
         state = %{
           listen: listen,
@@ -281,6 +319,27 @@ defmodule Hermetic.Listener.Registrar do
 
     :ok
   end
+
+  # This state can be printed (`:sys.get_status/1`, a crash report):
+  # never with a secret or a key that was given as a value. A TLS
+  # listening socket holds the options it listens with, the identity's
+  # key among them, so it is shown as which link it is and no more.
+  @impl true
+  def format_status(status) do
+    Map.new(status, fn
+      {:state, %{peer: peer, listen: listen} = state} when is_list(peer) ->
+        {:state, %{state | peer: Enum.map(peer, &redact/1), listen: redact_listen(listen)}}
+
+      other ->
+        other
+    end)
+  end
+
+  defp redact_listen(%Transport{} = listen), do: %{listen | socket: :redacted}
+  defp redact_listen(other), do: other
+
+  defp redact({key, _value}) when key in [:secret, :identity], do: {key, :redacted}
+  defp redact(other), do: other
 
   @impl true
   def handle_call(:port, _from, state), do: {:reply, state.where, state}

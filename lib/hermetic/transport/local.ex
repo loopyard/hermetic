@@ -84,7 +84,7 @@ defmodule Hermetic.Transport.Local do
   def listen(_port, opts) do
     path = Options.option!(opts, :path)
     key = where(path)
-    :global.trans({{Transport, key}, self()}, fn -> claim(path, opts) end, [node()])
+    Hermetic.Transport.Lock.hold(key, fn -> claim(path, opts) end)
   end
 
   # The lock is the folder's (its device and inode), so every spelling of
