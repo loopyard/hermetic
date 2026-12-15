@@ -300,7 +300,11 @@ defmodule Hermetic.Round3StressTest do
     # connection ending (`case ... {:error, r} -> down(state, r)`), and
     # the same for `handshaken`/`next` in up/1; or check for a send that
     # failed before re-arming.
-    test "both sides streaming, neither able to read: each peer goes down, neither crashes" do
+    # Since each connection has a writer (handshake revision 3), neither
+    # peer is ever blocked in a write: both go on reading, so neither
+    # stalls and neither goes down; a caster past the send queue is told
+    # :busy. The test now holds that: both stay up, and neither crashes.
+    test "both sides streaming, neither able to read: neither goes down, neither crashes" do
       {bad, examples} =
         trials(4, fn _ ->
           at = address()
@@ -330,42 +334,41 @@ defmodule Hermetic.Round3StressTest do
 
           flood = fn peer, m ->
             fn ->
-              Stream.repeatedly(fn -> Hermetic.cast(peer, m) end) |> Enum.take_while(&(&1 == :ok))
+              Stream.repeatedly(fn -> Hermetic.cast(peer, m) end)
+              |> Stream.take(100)
+              |> Enum.take_while(&(&1 == :ok))
             end
           end
 
-          f1 = spawn(flood.(c, {:note, big}))
-          f2 = spawn(flood.(s, {:blob, big}))
+          {f1, m1} = spawn_monitor(flood.(c, {:note, big}))
+          {f2, m2} = spawn_monitor(flood.(s, {:blob, big}))
 
-          # The server peer ends either way (it doesn't reconnect).
-          server_exit =
+          for {f, m} <- [{f1, m1}, {f2, m2}] do
             receive do
-              {:DOWN, ^ms, _, _, r} -> r
+              {:DOWN, ^m, _, _, _} -> :ok
             after
-              2_000 -> :still_running
+              30_000 -> Process.exit(f, :kill)
+            end
+          end
+
+          exits =
+            for {who, m} <- [client: mc, server: ms] do
+              receive do
+                {:DOWN, ^m, _, _, r} -> {who, r}
+              after
+                0 -> {who, if(up?(if(who == :client, do: c, else: s)), do: :up, else: :down)}
+              end
             end
 
-          client_exit =
-            receive do
-              {:DOWN, ^mc, _, _, r} -> r
-            after
-              0 -> :running
-            end
-
-          Process.exit(f1, :kill)
-          Process.exit(f2, :kill)
           if Process.alive?(c), do: GenServer.stop(c)
           GenServer.stop(listener)
 
-          crashed =
-            for {who, r} <- [client: client_exit, server: server_exit],
-                r not in [:normal, :shutdown, :running],
-                do: {who, r}
-
+          crashed = for {who, r} <- exits, r != :up, do: {who, r}
           if crashed == [], do: :ok, else: crashed
         end)
 
-      assert bad == 0, "a peer crashed in #{bad}/4 runs: #{inspect(examples, limit: 6)}"
+      assert bad == 0,
+             "a peer went down or crashed in #{bad}/4 runs: #{inspect(examples, limit: 6)}"
     end
   end
 

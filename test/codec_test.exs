@@ -131,7 +131,7 @@ defmodule Hermetic.CodecTest do
   property "a real frame with bytes corrupted decodes or is refused, never a crash" do
     check all(
             message <- Generators.message(V1, :grant),
-            frame = Codec.encode({:call, 1, message}),
+            frame = Codec.encode({:call, 1, message, 5_000}),
             at <- StreamData.integer(0..(byte_size(frame) - 1)),
             byte <- StreamData.byte(),
             max_runs: 500
@@ -153,7 +153,7 @@ defmodule Hermetic.CodecTest do
     end
   end
 
-  defp elem_or({:call, _, message}), do: message
+  defp elem_or({:call, _, message, _left}), do: message
   defp elem_or(other), do: other
 
   # Terms of every shape, kept small so the property runs in milliseconds.

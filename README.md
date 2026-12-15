@@ -297,7 +297,7 @@ Each connection is run by one Erlang process, which reads, checks and writes eve
 | Lean proofs | The encoding, the type check, the cast rules and the table of waiting calls, for every input | Lean reads the Elixir functions themselves |
 | TLA+ models | Calls and casts under loss, reconnects and crashes: every ordering of a small model | The model's traces are replayed, step by step, through the real cast and call rules |
 | Broken copies | Deliberately wrong versions of those rules | The replay has to catch each one |
-| Tamarin model | The handshake, against an attacker who controls the network | Not yet: it is a model of the handshake, checked by hand against the code |
+| Tamarin model | The handshake, against an attacker who controls the network: with a secret, while a secret is being changed, and with certificates alone | Fixed test vectors, and a test that fails when the model and the code disagree on what a proof covers |
 | Dialyzer | The types | It reads the code |
 
 CI runs all of them. A proof about a model that has drifted from the code proves nothing, so each model is either checked against the code or says here that it is not. [docs/testing.md](docs/testing.md) says what each covers and what none of them does, and [docs/security.md](docs/security.md) says what Hermetic protects against.
@@ -415,6 +415,6 @@ They were tied to platforms that died (SNA, the transputer). They hid the networ
 
 Early. An earlier version runs between two of Loopyard's applications; the wire has changed since, and this version has not been in production yet. Not yet published to Hex.
 
-Working on it? Start with [AGENTS.md](AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.
+Working on it? Start with [AGENTS.md](https://github.com/loopyard/hermetic/blob/main/AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.
 
 Next: casts resent across connections for messages that must not be lost, a WebSocket transport, and a lock file that fails the build when a published contract stops sharing a message.

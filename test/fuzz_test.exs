@@ -270,7 +270,7 @@ defmodule Hermetic.FuzzTest do
       spray(
         s,
         Enum.map(
-          [{:call, 1, {:me}}, {:call, 2, {:nope}}, {:cast, 1, :me}],
+          [{:call, 1, {:me}, nil}, {:call, 2, {:nope}, 100}, {:cast, 1, :me}],
           &:erlang.term_to_binary/1
         )
       )
@@ -345,8 +345,8 @@ defmodule Hermetic.FuzzTest do
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
         {:ok, ready} = :gen_tcp.recv(s, 0, 1_000)
         assert {:ready, shape, _} = :erlang.binary_to_term(ready)
-        assert {nil, window} = :erlang.binary_to_term(shape)
-        assert is_integer(window) and window > 0
+        assert {nil, {count, bytes}} = :erlang.binary_to_term(shape)
+        assert is_integer(count) and count > 0 and is_integer(bytes) and bytes > 0
 
         spray(s, frames)
         :gen_tcp.close(s)

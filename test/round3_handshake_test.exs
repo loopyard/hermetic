@@ -277,7 +277,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
     test "trailing bytes, huge lengths, wrong arities and unknown tags are refused, not raised" do
       nonce = :binary.copy(<<7>>, 32)
-      good = :erlang.term_to_binary({:hello, 2, "demo", "print", nonce})
+      good = :erlang.term_to_binary({:hello, 3, "demo", "print", nonce})
 
       for frame <- [
             good <> <<0>>,
@@ -350,7 +350,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
     test "a hello in every legitimate encoding is welcomed", %{port: port} do
       nonce = :crypto.strong_rand_bytes(32)
-      hello = {:hello, 2, "demo", V1.__hermetic__(:fingerprint), nonce}
+      hello = {:hello, 3, "demo", V1.__hermetic__(:fingerprint), nonce}
 
       for frame <- encodings(hello) do
         assert {:ok, {:welcome, _, _, _, mac}} = answer(port, frame), inspect(frame)
@@ -362,17 +362,17 @@ defmodule Hermetic.Round3HandshakeTest do
          %{port: port} do
       nonce = :crypto.strong_rand_bytes(32)
       print = V1.__hermetic__(:fingerprint)
-      good = :erlang.term_to_binary({:hello, 2, "demo", print, nonce})
+      good = :erlang.term_to_binary({:hello, 3, "demo", print, nonce})
 
       frames = [
         good <> <<0>>,
         :erlang.term_to_binary({:hello, -1, "demo", print, nonce}),
         :erlang.term_to_binary({:hello, 2 ** 40, "demo", print, nonce}),
-        :erlang.term_to_binary({:hello, 2, :demo, print, nonce}),
-        :erlang.term_to_binary({:hello, 2, "other", print, nonce}),
-        :erlang.term_to_binary({:hello, 2, "demo", print, "short"}),
+        :erlang.term_to_binary({:hello, 3, :demo, print, nonce}),
+        :erlang.term_to_binary({:hello, 3, "other", print, nonce}),
+        :erlang.term_to_binary({:hello, 3, "demo", print, "short"}),
         :erlang.term_to_binary({:hello, 3, [1, 2, 3], self(), make_ref()}),
-        :erlang.term_to_binary({:hello, 2, String.duplicate("demo", 500), print, nonce},
+        :erlang.term_to_binary({:hello, 3, String.duplicate("demo", 500), print, nonce},
           compressed: 9
         ),
         <<131, 104, 5, 119, 5, "hello", 97, 2, 109, 0xFFFFFFFF::32>>,
@@ -439,7 +439,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
       try do
         {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-        hello = {:hello, 2, "demo", V1.__hermetic__(:fingerprint), :crypto.strong_rand_bytes(32)}
+        hello = {:hello, 3, "demo", V1.__hermetic__(:fingerprint), :crypto.strong_rand_bytes(32)}
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
         {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary([:proof, "not", "a", "tuple"]))

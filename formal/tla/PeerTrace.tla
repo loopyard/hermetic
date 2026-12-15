@@ -32,6 +32,7 @@ TraceNext ==
        \/ Do(DeliverBusy(p),   [a |-> "DeliverBusy", p |-> p])
        \/ Do(DeliverAnswer(p), [a |-> "DeliverAnswer", p |-> p])
        \/ Do(DeliverLate(p),   [a |-> "DeliverLate", p |-> p])
+       \/ Do(DeliverCancel(p), [a |-> "DeliverCancel", p |-> p])
   \/ \E c \in Calls :
        \/ \E p \in Procs : Do(Issue(c, p), [a |-> "Issue", c |-> c, p |-> p])
        \/ Rarely(Expire(c),    [a |-> "Expire", c |-> c])
@@ -48,6 +49,7 @@ TraceNext ==
        \/ Do(HandlerDie(c),    [a |-> "HandlerDie", c |-> c])
        \/ Do(HandleAnswer(c),  [a |-> "HandleAnswer", c |-> c])
        \/ Do(HandleDown(c),    [a |-> "HandleDown", c |-> c])
+       \/ Rarely(HandlerDeadline(c), [a |-> "HandlerDeadline", c |-> c])
 
 TraceSpec == TraceInit /\ [][TraceNext]_<<vars, act>>
 

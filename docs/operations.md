@@ -92,6 +92,8 @@ A test in `test/authority_test.exs` walks these four steps over real connections
 
 Do them in that order. A client that only knows the old secret can't reach a server that has moved on.
 
+Don't leave step 3 for later. While any client still lists the old secret, whoever holds that secret can pose as the server to that client, read what it says when it connects, and tell it to stop for good. If the old secret is being changed because it leaked, step 3 is the one that ends the leak.
+
 A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a passphrase. Anyone who can reach the port is shown a proof they can test guesses against, so a guessable secret can be guessed. A list with an empty entry, as from an environment variable that isn't set, is refused at start.
 
 ## What gets logged
@@ -111,9 +113,15 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `handshake_timeout` | 10 s | A connection still not proven is closed |
 | `max_calls` | 100 | A call from the other side is answered `:busy` |
 | `max_casts` | 1,000 | Your `cast/2` returns `:busy`; a peer that ignores it is closed |
-| `max_cast_bytes` | 16 MB | A peer with that much waiting unhandled is closed |
+| `max_cast_bytes` | 16 MB | Your `cast/2` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
 | `max_waiting` | 10,000 | Your `call/3` (or `sync/2`) returns `:busy` |
+| `max_send_queue` | 8 MB | Your `call/3` or `cast/2` returns `:busy`, nothing queued; replies, acknowledgements and heartbeats are queued anyway, and past twice it the connection is closed as `:overloaded` |
+| `send_timeout` | `dead_after` (45 s) | A write the other side doesn't take is given up, and the connection ends |
+| `call_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
+| `cast_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
 | `max_frame` | 1 MB | The connection is closed |
 | `shutdown_grace` | 5 s | Handlers still running at a stop are killed |
+
+Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
 
 When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.

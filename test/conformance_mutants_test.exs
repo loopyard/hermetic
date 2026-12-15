@@ -13,6 +13,8 @@ defmodule Hermetic.ConformanceMutantsTest do
         {Mutants.CastsDue, Conformance.Casts, "CastsTrace"},
         {Mutants.CastsWindow, Conformance.Casts, "CastsTrace"},
         {Mutants.CastsCheck, Conformance.Casts, "CastsTrace"},
+        {Mutants.CastsAckBytes, Conformance.Casts, "CastsTrace"},
+        {Mutants.CastsArrivedBytes, Conformance.Casts, "CastsTrace"},
         {Mutants.CallsLimit, Conformance.Calls, "PeerTrace"},
         {Mutants.CallsEnded, Conformance.Calls, "PeerTrace"}
       ] do

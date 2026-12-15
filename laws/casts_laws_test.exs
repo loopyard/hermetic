@@ -6,15 +6,38 @@ defmodule Hermetic.CastsLawsTest do
 
   @moduletag timeout: :infinity
 
-  # A well-formed receiver: integer counts 0 <= told <= handled <= received
-  # and a positive window (other keys may be present; nothing reads them).
-  def receiver?(%{received: received, handled: handled, told: told, window: window})
+  # A well-formed receiver: integer counts 0 <= told <= handled <= received,
+  # a positive window, a positive byte window, and sizes a queue of the
+  # received - handled sizes unhandled, each a non-negative integer, that
+  # add up to used, which is within the byte window (other keys may be
+  # present; nothing reads them).
+  def receiver?(%{
+        received: received,
+        handled: handled,
+        told: told,
+        window: window,
+        bytes: bytes,
+        used: used,
+        sizes: sizes
+      })
       when is_integer(received) and is_integer(handled) and is_integer(told) and
-             is_integer(window) and 0 <= told and told <= handled and handled <= received and
-             window > 0,
-      do: true
+             is_integer(window) and is_integer(bytes) and is_integer(used) and 0 <= told and
+             told <= handled and handled <= received and window > 0 and bytes > 0 and
+             used <= bytes,
+      do:
+        :queue.is_queue(sizes) and sizes?(:queue.to_list(sizes)) and
+          length(:queue.to_list(sizes)) === received - handled and
+          used === sum(:queue.to_list(sizes))
 
   def receiver?(_), do: false
+
+  # Each a non-negative integer.
+  def sizes?([]), do: true
+  def sizes?([size | rest]) when is_integer(size) and size >= 0, do: sizes?(rest)
+  def sizes?(_), do: false
+
+  def sum([]), do: 0
+  def sum([size | rest]), do: size + sum(rest)
 
   def arrived_result?({:ok, _}), do: true
   def arrived_result?({:error, :gap}), do: true
@@ -31,45 +54,84 @@ defmodule Hermetic.CastsLawsTest do
   def ack?({:ack, _, _}), do: true
   def ack?(_), do: false
 
-  # R2: only the next number is taken, within the window, and the receiver
-  # it returns is well-formed with only received moved.
-  def arrived_ok?(r, x, {:ok, r2}),
+  # R2: only the next number is taken, within the window in casts and in
+  # bytes, and the receiver it returns is well-formed with received moved
+  # to it and its size added to what is held.
+  def arrived_ok?(r, x, size, {:ok, r2}),
     do:
       x == r.received + 1 and r2.received === x and r.received - r.handled < r.window and
-        receiver?(r2) and r2 === %{r | received: x}
+        r.used + size <= r.bytes and r2.used === r.used + size and
+        :queue.to_list(r2.sizes) === :queue.to_list(r.sizes) ++ [size] and receiver?(r2) and
+        r2 === %{r | received: x, used: r.used + size, sizes: r2.sizes}
 
-  def arrived_ok?(_r, _x, _), do: false
+  def arrived_ok?(_r, _x, _size, _), do: false
+
+  # R6: the oldest unhandled cast is handled, and its bytes let go.
+  def handled_ok?(r, r2),
+    do:
+      receiver?(r2) and r2.handled === r.handled + 1 and
+        r2.used === r.used - hd(:queue.to_list(r.sizes)) and
+        :queue.to_list(r2.sizes) === tl(:queue.to_list(r.sizes)) and
+        r2 === %{r | handled: r.handled + 1, used: r2.used, sizes: r2.sizes}
 
   def due_ok?(r, {:ack, n, r2}), do: n === r.handled and n > r.told and r2 === %{r | told: n}
   def due_ok?(_r, nil), do: true
   def due_ok?(_r, _), do: false
 
   # A well-formed sender: integer counts 0 <= acked <= next, a positive
-  # window, and unacked a queue of exactly {acked + 1, _} .. {next, _}, in
-  # order (other keys may be present).
-  def sender?(%{next: next, acked: acked, window: window, unacked: unacked})
-      when is_integer(next) and is_integer(acked) and is_integer(window) and 0 <= acked and
-             acked <= next and window > 0,
-      do: :queue.is_queue(unacked) and numbered?(:queue.to_list(unacked), acked + 1, next)
+  # window, a positive byte window, and unacked a queue of exactly
+  # {acked + 1, _, size} .. {next, _, size}, in order, each size a
+  # non-negative integer, that add up to used, which is within the byte
+  # window (other keys may be present).
+  def sender?(%{
+        next: next,
+        acked: acked,
+        window: window,
+        bytes: bytes,
+        used: used,
+        unacked: unacked
+      })
+      when is_integer(next) and is_integer(acked) and is_integer(window) and is_integer(bytes) and
+             is_integer(used) and 0 <= acked and acked <= next and window > 0 and bytes > 0 and
+             used <= bytes,
+      do:
+        :queue.is_queue(unacked) and numbered?(:queue.to_list(unacked), acked + 1, next) and
+          used === total(:queue.to_list(unacked))
 
   def sender?(_), do: false
 
-  # The counts alone, for next/1, which reads nothing else.
-  def counts?(%{next: next, acked: acked, window: window})
-      when is_integer(next) and is_integer(acked) and is_integer(window) and 0 <= acked and
-             acked <= next and window > 0,
+  # The counts alone, for next/2, which reads nothing else.
+  def counts?(%{next: next, acked: acked, window: window, bytes: bytes, used: used})
+      when is_integer(next) and is_integer(acked) and is_integer(window) and is_integer(bytes) and
+             is_integer(used) and 0 <= acked and acked <= next and window > 0 and bytes > 0,
       do: true
 
   def counts?(_), do: false
 
-  # S3: busy exactly at a full window, and otherwise the next number.
-  def next_ok?(s, {:error, :busy}), do: s.next - s.acked >= s.window
-  def next_ok?(s, {:ok, k}), do: s.next - s.acked < s.window and k === s.next + 1
-  def next_ok?(_s, _), do: false
+  # S3: too big exactly past the whole byte window; otherwise busy exactly
+  # at a full window of casts or of bytes; otherwise the next number.
+  def next_ok?(s, size, {:error, :too_big}), do: size > s.bytes
+
+  def next_ok?(s, size, {:error, :busy}),
+    do: size <= s.bytes and (s.next - s.acked >= s.window or s.used + size > s.bytes)
+
+  def next_ok?(s, size, {:ok, k}),
+    do:
+      size <= s.bytes and s.next - s.acked < s.window and s.used + size <= s.bytes and
+        k === s.next + 1
+
+  def next_ok?(_s, _size, _), do: false
 
   def numbered?([], from, to), do: from === to + 1
-  def numbered?([{seq, _} | rest], from, to), do: seq === from and numbered?(rest, from + 1, to)
+
+  def numbered?([{seq, _, size} | rest], from, to) when is_integer(size) and size >= 0,
+    do: seq === from and numbered?(rest, from + 1, to)
+
   def numbered?(_, _, _), do: false
+
+  # The bytes of {seq, message, size} triples.
+  def total([]), do: 0
+  def total([{_, _, size} | rest]), do: size + total(rest)
 
   def acked_result?({:ok, _}), do: true
   def acked_result?({:error, :bad_ack}), do: true
@@ -82,9 +144,9 @@ defmodule Hermetic.CastsLawsTest do
 
   def acked_ok?(_s, _x, _), do: false
 
-  # The messages of {seq, message} pairs numbered above n, in order.
+  # The messages of {seq, message, size} triples numbered above n, in order.
   def above([], _n), do: []
-  def above([{seq, m} | rest], n) when seq > n, do: [m | above(rest, n)]
+  def above([{seq, m, _} | rest], n) when seq > n, do: [m | above(rest, n)]
   def above([_ | rest], n), do: above(rest, n)
 
   def unacked_ok?(s, x, {:ok, s2}),
@@ -94,16 +156,16 @@ defmodule Hermetic.CastsLawsTest do
 
   laws "casts" do
     cutoff_impls(Enumerable, except: [List])
-    # drop/2 recurs on :queue.drop/1, which Lean cannot see shrink: it is
+    # drop/3 recurs on :queue.drop/1, which Lean cannot see shrink: it is
     # a partial fixpoint, and the proofs show it returns on a numbered queue.
-    termination_suffix(&Casts.drop/2, ~LEAN"partial_fixpoint")
+    termination_suffix(&Casts.drop/3, ~LEAN"partial_fixpoint")
     postlude("casts_lean")
 
     # R1
-    law(arrived_total(r, x),
-      requires: receiver?(r),
-      ensures: arrived_result?(Casts.arrived(r, x)),
-      proof: ~LEAN"exact t_arrived_total r x requires"
+    law(arrived_total(r, x, size),
+      requires: receiver?(r) and is_integer(size) and size >= 0,
+      ensures: arrived_result?(Casts.arrived(r, x, size)),
+      proof: ~LEAN"exact t_arrived_total r x size requires"
     )
 
     law(check_total(r, x),
@@ -113,17 +175,26 @@ defmodule Hermetic.CastsLawsTest do
     )
 
     # R2, for any term x.
-    law(arrived_order(r, x),
-      requires: receiver?(r) and ok?(Casts.arrived(r, x)),
-      ensures: arrived_ok?(r, x, Casts.arrived(r, x)),
-      proof: ~LEAN"exact t_arrived_order r x requires"
+    law(arrived_order(r, x, size),
+      requires:
+        receiver?(r) and is_integer(size) and size >= 0 and ok?(Casts.arrived(r, x, size)),
+      ensures: arrived_ok?(r, x, size, Casts.arrived(r, x, size)),
+      proof: ~LEAN"exact t_arrived_order r x size requires"
     )
 
-    # R3
-    law(arrived_window(r),
-      requires: receiver?(r) and r.received - r.handled >= r.window,
-      ensures: Casts.arrived(r, r.received + 1) === {:error, :overloaded},
-      proof: ~LEAN"exact t_arrived_window r requires"
+    # R3, in casts.
+    law(arrived_window(r, size),
+      requires:
+        receiver?(r) and is_integer(size) and size >= 0 and r.received - r.handled >= r.window,
+      ensures: Casts.arrived(r, r.received + 1, size) === {:error, :overloaded},
+      proof: ~LEAN"exact t_arrived_window r size requires"
+    )
+
+    # R3, in bytes.
+    law(arrived_bytes(r, size),
+      requires: receiver?(r) and is_integer(size) and size >= 0 and r.used + size > r.bytes,
+      ensures: Casts.arrived(r, r.received + 1, size) === {:error, :overloaded},
+      proof: ~LEAN"exact t_arrived_bytes r size requires"
     )
 
     # R4
@@ -143,9 +214,7 @@ defmodule Hermetic.CastsLawsTest do
     # R6
     law(handled_next(r),
       requires: receiver?(r) and r.handled < r.received,
-      ensures:
-        receiver?(Casts.handled(r, r.handled + 1)) and
-          Casts.handled(r, r.handled + 1) === %{r | handled: r.handled + 1},
+      ensures: handled_ok?(r, Casts.handled(r, r.handled + 1)),
       proof: ~LEAN"exact t_handled_next r requires"
     )
 
@@ -156,7 +225,8 @@ defmodule Hermetic.CastsLawsTest do
       proof: ~LEAN"exact t_acked_total s x requires"
     )
 
-    # S2, and the sender it returns is well-formed.
+    # S2, and the sender it returns is well-formed: its bytes are those
+    # still unacknowledged.
     law(acked_range(s, x),
       requires: sender?(s) and ok?(Casts.acked(s, x)),
       ensures: acked_ok?(s, x, Casts.acked(s, x)),
@@ -164,10 +234,10 @@ defmodule Hermetic.CastsLawsTest do
     )
 
     # S3
-    law(next_busy(s),
-      requires: counts?(s),
-      ensures: next_ok?(s, Casts.next(s)),
-      proof: ~LEAN"exact t_next_busy s requires"
+    law(next_busy(s, size),
+      requires: counts?(s) and is_integer(size) and size >= 0,
+      ensures: next_ok?(s, size, Casts.next(s, size)),
+      proof: ~LEAN"exact t_next_busy s size requires"
     )
 
     # S4, acked/2: what is left unacknowledged is the messages numbered above n.
@@ -177,13 +247,14 @@ defmodule Hermetic.CastsLawsTest do
       proof: ~LEAN"exact t_acked_unacknowledged s x requires"
     )
 
-    # S4, sent/3: the message goes on the end, and the sender stays well-formed.
-    law(sent_appends(s, m),
-      requires: sender?(s),
+    # S4, sent/4 as next/2 allows: the message goes on the end, and the
+    # sender stays well-formed, its bytes still within the byte window.
+    law(sent_appends(s, m, size),
+      requires: sender?(s) and is_integer(size) and size >= 0 and ok?(Casts.next(s, size)),
       ensures:
-        Casts.unacknowledged(Casts.sent(s, s.next + 1, m)) ===
-          Casts.unacknowledged(s) ++ [m] and sender?(Casts.sent(s, s.next + 1, m)),
-      proof: ~LEAN"exact t_sent_appends s m requires"
+        Casts.unacknowledged(Casts.sent(s, s.next + 1, m, size)) ===
+          Casts.unacknowledged(s) ++ [m] and sender?(Casts.sent(s, s.next + 1, m, size)),
+      proof: ~LEAN"exact t_sent_appends s m size requires"
     )
   end
 end

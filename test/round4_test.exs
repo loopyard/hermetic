@@ -188,8 +188,9 @@ defmodule Hermetic.Round4Test do
 
       assert eventually(fn ->
                {:monitors, monitors} = Process.info(reaper, :monitors)
-               # The peer, and since round 4 its cast inbox.
-               length(monitors) == 2
+               # The peer, since round 4 its cast inbox, and since
+               # handshake revision 3 its writer.
+               length(monitors) == 3
              end)
 
       # What it holds, not what it hasn't collected yet.

@@ -1,32 +1,54 @@
 name: CI
 
-# One job for each layer in docs/testing.md. A layer that is red fails
-# the build, whichever it is.
+# One job for each layer in docs/testing.md, plus a few hygiene checks. A
+# job that is red fails the build, whichever it is.
+#
+# Every push to main and every pull request runs everything below except
+# `soak`. The nightly schedule runs everything, `soak` included (the long
+# fuzz), whether or not anything changed. Every Tamarin lemma and TLC
+# model runs on every trigger, not just nightly.
+#
+# Third-party actions are pinned to a commit (the version is in the
+# comment), and OTP, Elixir, elan, Tamarin and Maude to exact releases.
+# Move them on purpose, in one commit.
 
 on:
   push:
     branches: [main]
   pull_request:
   schedule:
-    # Nightly: the long fuzz and the models, whether or not anything changed.
     - cron: "17 9 * * *"
 
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the older run. Main and the
+# nightly run are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
-  OTP: "29"
-  ELIXIR: "1.20"
+  OTP: "29.0.3"
+  ELIXIR: "1.20.2"
+  ELAN: "4.5.0"
+  # SHA-256 of elan-x86_64-unknown-linux-gnu.tar.gz in that release.
+  ELAN_SHA256: "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"
+  TAMARIN: "1.12.0"
 
 jobs:
   # Layers 2 to 6: the contract, the seal, the links, the peer, attacks,
   # the hostile wire and faults.
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: erlef/setup-beam@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{ env.OTP }}
           elixir-version: ${{ env.ELIXIR }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
@@ -37,48 +59,120 @@ jobs:
       - run: mix compile --warnings-as-errors
       - run: mix test --warnings-as-errors
 
-  # Layer 1: types. Elixir's own checker runs with the compile above;
-  # this is Dialyzer over every spec.
-  types:
-    runs-on: ubuntu-latest
+  # The same suite on a Mac. The Unix-socket transport checks permissions
+  # that differ from Linux, and Hermetic is run on Macs. No models, no laws.
+  test-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: erlef/setup-beam@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{ env.OTP }}
           elixir-version: ${{ env.ELIXIR }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ runner.os }}-${{ env.OTP }}-${{ env.ELIXIR }}-${{ hashFiles('mix.lock') }}
+      - run: mix deps.get
+      - run: mix test --warnings-as-errors
+
+  # Hygiene: no unused or retired dependencies, the docs build without
+  # broken references, and the example from the README still runs.
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ env.OTP }}
+          elixir-version: ${{ env.ELIXIR }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: checks-${{ runner.os }}-${{ env.OTP }}-${{ env.ELIXIR }}-${{ hashFiles('mix.lock') }}
+      - run: mix deps.get
+      - name: No dependency in mix.lock that mix.exs doesn't use
+        run: mix deps.unlock --check-unused
+      - name: No retired dependency
+        run: mix hex.audit
+      - name: The docs build, with no broken reference
+        run: mix docs --warnings-as-errors
+      # The script prints rather than asserts, so check its last line too:
+      # headquarters restarted and the shop's next charge was approved.
+      - name: The coffee example runs
+        run: |
+          set -o pipefail
+          elixir examples/coffee.exs | tee "$RUNNER_TEMP/coffee.log"
+          # shellcheck disable=SC2016
+          grep -qF 'a latte, $5.25: {:ok, {:approved, ' "$RUNNER_TEMP/coffee.log"
+
+  # Layer 1: types. Elixir's own checker runs with the compile above;
+  # this is Dialyzer over every spec.
+  types:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: ${{ env.OTP }}
+          elixir-version: ${{ env.ELIXIR }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
             _build
           key: dialyzer-${{ runner.os }}-${{ env.OTP }}-${{ env.ELIXIR }}-${{ hashFiles('mix.lock') }}
+      # The PLTs (core and project, _build/plts in mix.exs) are the slow
+      # part. A stale one is still a good start: Dialyzer adds to it.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: _build/plts
+          key: plt-${{ runner.os }}-${{ env.OTP }}-${{ env.ELIXIR }}-${{ hashFiles('mix.lock') }}
+          restore-keys: |
+            plt-${{ runner.os }}-${{ env.OTP }}-${{ env.ELIXIR }}-
       - run: mix deps.get
       - run: mix dialyzer
 
   # Layer 3, proven: laws about the pure core (the canonical bytes, the
   # seal, the handshake's frame reader), checked by Lean through Lynx.
   laws:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: erlef/setup-beam@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{ env.OTP }}
           elixir-version: ${{ env.ELIXIR }}
-      - name: Install Lean (elan)
-        run: |
-          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
             _build
             ~/.elan
-          key: laws-${{ runner.os }}-${{ hashFiles('mix.lock', 'lean-toolchain') }}
+          key: laws-${{ runner.os }}-${{ env.OTP }}-${{ env.ELIXIR }}-elan${{ env.ELAN }}-${{ hashFiles('mix.lock', 'lean-toolchain') }}
+      # elan from one release, checked against its SHA-256, not the
+      # install script from master. Installing over a cached ~/.elan
+      # is harmless and keeps the pinned version.
+      - name: Install Lean (elan)
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/elan"
+          mkdir "$dir"
+          curl -fsSL --retry 3 -o "$dir/elan.tar.gz" \
+            "https://github.com/leanprover/elan/releases/download/v$ELAN/elan-x86_64-unknown-linux-gnu.tar.gz"
+          echo "$ELAN_SHA256  $dir/elan.tar.gz" | sha256sum -c -
+          tar -xzf "$dir/elan.tar.gz" -C "$dir"
+          "$dir/elan-init" -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" --version | grep -F "elan $ELAN"
       - run: MIX_ENV=laws mix deps.get
       - run: MIX_ENV=laws mix test
 
@@ -86,19 +180,19 @@ jobs:
   # their tie to the code: traces of each model replayed through the pure
   # module it describes (Hermetic.Casts, Hermetic.Calls).
   model-peer:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
-      - uses: erlef/setup-beam@v1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{ env.OTP }}
           elixir-version: ${{ env.ELIXIR }}
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             deps
@@ -122,23 +216,24 @@ jobs:
         run: JAVA=java formal/tla/run.sh
 
   # Layer 5a, proven: the handshake against an attacker who owns the
-  # network (Tamarin). Fails if any lemma's verdict changes.
+  # network (Tamarin). Fails if any lemma's verdict changes, if Tamarin
+  # warns the model is not well formed, or if a lemma runs in no mode.
   model-handshake:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # Tamarin prints non-ASCII symbols and dies on a non-UTF-8 locale.
+      LANG: C.UTF-8
     steps:
-      - uses: actions/checkout@v4
-      - name: Install Tamarin
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Release binaries of Tamarin and Maude, each against a SHA-256.
+      - name: Install Tamarin and Maude
         run: |
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew tap tamarin-prover/tap
-          brew trust --formula tamarin-prover/tap/tamarin-prover tamarin-prover/tap/maude tamarin-prover/tap/libbuddy || true
-          brew install tamarin-prover/tap/tamarin-prover
-      - run: formal/handshake/run.sh 600
+          .github/scripts/install-tamarin.sh "$HOME/.tamarin"
+          echo "$HOME/.tamarin/bin" >> "$GITHUB_PATH"
+      - run: TAMARIN_EXPECT="$TAMARIN" formal/handshake/run.sh 600
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: handshake-traces
           path: formal/handshake/out
@@ -146,11 +241,11 @@ jobs:
   # Layer 5b, long: a thousand runs of the wire fuzzer, nightly.
   soak:
     if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: erlef/setup-beam@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           otp-version: ${{ env.OTP }}
           elixir-version: ${{ env.ELIXIR }}

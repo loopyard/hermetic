@@ -1,0 +1,618 @@
+defmodule Hermetic.WireTest.Contract do
+  use Hermetic.Contract, name: :wire
+
+  hello([id: {:string, max: 16}], from: :client)
+
+  cast(:blob, [data: {:binary, max: 2_000_000}], from: :either)
+  cast(:stuck, [], from: :client)
+  call(:slow, [ms: {:integer, min: 0, max: 600_000}], from: :client, reply: [done: []])
+  call(:quick, [], from: :client, reply: [done: []])
+  call(:ping, [], from: :server, reply: [done: []])
+end
+
+defmodule Hermetic.WireTest.Handlers do
+  @moduledoc false
+
+  # Tells the test it has a cast, then waits to be let go (`:go`), unless
+  # the peer's assigns say it doesn't hold casts (`hold: false`).
+  def blob(data, peer) do
+    if pid = peer.assigns[:test], do: send(pid, {:blob, self(), byte_size(data)})
+
+    if Map.get(peer.assigns, :hold, true) do
+      receive do
+        :go -> :ok
+      end
+    end
+  end
+
+  # Never returns, as a handler stuck on a lock would.
+  def stuck(peer) do
+    if pid = peer.assigns[:test], do: send(pid, {:stuck, self()})
+    Process.sleep(:infinity)
+  end
+
+  def slow(ms, peer) do
+    if pid = peer.assigns[:test], do: send(pid, {:slow, self()})
+    Process.sleep(ms)
+    :done
+  end
+
+  def quick, do: :done
+  def ping, do: :done
+end
+
+defmodule Hermetic.WireTest.ServerRouter do
+  use Hermetic.Router, contract: Hermetic.WireTest.Contract, role: :server
+  cast(:blob, Hermetic.WireTest.Handlers, :blob, peer: true)
+  cast(:stuck, Hermetic.WireTest.Handlers, :stuck, peer: true)
+  call(:slow, Hermetic.WireTest.Handlers, :slow, peer: true)
+  call(:quick, Hermetic.WireTest.Handlers, :quick)
+end
+
+defmodule Hermetic.WireTest.ClientRouter do
+  use Hermetic.Router, contract: Hermetic.WireTest.Contract, role: :client
+  cast(:blob, Hermetic.WireTest.Handlers, :blob, peer: true)
+  call(:ping, Hermetic.WireTest.Handlers, :ping)
+end
+
+defmodule Hermetic.WireTest do
+  @moduledoc """
+  What crosses the wire once a connection is up, and what each side may
+  make the other hold: casts windowed in bytes as well as in number, and
+  kept within the sender's own limits (A); a writer per connection, so
+  two sides writing to each other never wait on each other (B); calls
+  that carry their deadline and can be cancelled, and handlers with a
+  time limit (C). Each test failed before its change, for the reason its
+  name gives.
+  """
+  use ExUnit.Case, async: false
+
+  alias Hermetic.WireTest.{Contract, ServerRouter, ClientRouter}
+  alias Hermetic.Test.Wire
+
+  @moduletag :capture_log
+
+  @fast [heartbeat: 200, dead_after: 5_000]
+
+  defp server(opts) do
+    test = self()
+
+    [
+      contract: Contract,
+      router: ServerRouter,
+      transport: :tcp,
+      anyone: true,
+      port: 0,
+      authenticate: fn h -> {:ok, h.id, %{test: test}} end
+    ]
+    |> Keyword.merge(@fast)
+    |> Keyword.merge(opts)
+  end
+
+  defp client(port, opts) do
+    [
+      contract: Contract,
+      router: ClientRouter,
+      transport: :tcp,
+      anyone: true,
+      host: "127.0.0.1",
+      port: port,
+      hello: %{id: "c"},
+      backoff: {10, 30},
+      assigns: %{test: self()}
+    ]
+    |> Keyword.merge(@fast)
+    |> Keyword.merge(opts)
+  end
+
+  defp listen(opts \\ []) do
+    {:ok, l} = Hermetic.listen(server(opts))
+    on_exit(fn -> Hermetic.stop(l) end)
+    {l, Hermetic.port(l)}
+  end
+
+  # Connected, watched, and up: the first word from monitor/1 is :up.
+  defp connect(port, opts \\ []) do
+    {:ok, c} = Hermetic.connect(client(port, opts))
+    on_exit(fn -> Hermetic.stop(c) end)
+    :ok = Hermetic.monitor(c)
+    up(c)
+    c
+  end
+
+  defp up(c) do
+    receive do
+      {:hermetic, ^c, :up} -> :ok
+      {:hermetic, ^c, :down} -> up(c)
+    after
+      5_000 -> flunk("never came up")
+    end
+  end
+
+  defp blob(bytes), do: {:blob, :binary.copy("x", bytes)}
+
+  # The handler of each cast, as it starts.
+  defp handling do
+    receive do
+      {:blob, pid, _size} -> pid
+    after
+      2_000 -> flunk("no cast was handled")
+    end
+  end
+
+  defp telemetry(events) do
+    ref = make_ref()
+    test = self()
+
+    :telemetry.attach_many(
+      ref,
+      events,
+      fn event, measurements, meta, _ ->
+        # This contract's connections only: others' can still be ending.
+        if meta.name == Contract.__hermetic__(:name),
+          do: send(test, {:telemetry, event, measurements, meta})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+  end
+
+  # =====================================================================
+  # A. The cast window is in bytes too, agreed in the handshake, and the
+  #    sender keeps to its own limits
+  # =====================================================================
+
+  describe "the cast window in bytes" do
+    test "an honest sender of large casts is told :busy before the other side's max_cast_bytes, and nothing is closed" do
+      telemetry([[:hermetic, :connection, :down]])
+      {_l, port} = listen(max_cast_bytes: 100_000)
+      c = connect(port)
+
+      # Three of 30 KB fit in 100 KB; a fourth would not.
+      for _ <- 1..3, do: assert(:ok = Hermetic.cast(c, blob(30_000)))
+      assert {:error, :busy} = Hermetic.cast(c, blob(30_000))
+      first = handling()
+
+      # Still up: nothing was closed as :overloaded.
+      assert %{status: :up, unacknowledged: 3} = Hermetic.info(c)
+      refute_received {:telemetry, [:hermetic, :connection, :down], _, _}
+      refute_received {:hermetic, ^c, :down}
+
+      # Handled, acknowledged, and there is room again.
+      send(first, :go)
+      for _ <- 2..3, do: send(handling(), :go)
+      assert :ok = Hermetic.sync(c)
+      assert :ok = Hermetic.cast(c, blob(30_000))
+      send(handling(), :go)
+      assert :ok = Hermetic.sync(c)
+      assert %{status: :up} = Hermetic.info(c)
+    end
+
+    test "a sender holds no more casts than its own max_casts, whatever the other side announces" do
+      {_l, port} = listen(max_casts: 1_000_000, max_cast_bytes: 1_000_000_000_000)
+      c = connect(port, max_casts: 5)
+
+      for _ <- 1..5, do: assert(:ok = Hermetic.cast(c, blob(10)))
+      assert {:error, :busy} = Hermetic.cast(c, blob(10))
+      assert %{unacknowledged: 5} = Hermetic.info(c)
+    end
+
+    test "a sender holds no more bytes than its own max_cast_bytes, whatever the other side announces" do
+      {_l, port} = listen(max_casts: 1_000_000, max_cast_bytes: 1_000_000_000_000)
+      c = connect(port, max_cast_bytes: 100_000)
+
+      for _ <- 1..3, do: assert(:ok = Hermetic.cast(c, blob(30_000)))
+      assert {:error, :busy} = Hermetic.cast(c, blob(30_000))
+      assert %{unacknowledged: 3} = Hermetic.info(c)
+    end
+
+    test "a cast bigger than the whole byte window is {:invalid, :too_big}, never sent" do
+      {_l, port} = listen(max_cast_bytes: 50_000)
+      c = connect(port)
+
+      assert {:error, {:invalid, :too_big}} = Hermetic.cast(c, blob(60_000))
+      assert %{status: :up, unacknowledged: 0} = Hermetic.info(c)
+
+      # Nothing reached the other side, and a cast that fits still goes.
+      assert :ok = Hermetic.cast(c, blob(10))
+      assert_receive {:blob, pid, 10}, 2_000
+      send(pid, :go)
+      assert :ok = Hermetic.sync(c)
+      refute_received {:blob, _, 60_000}
+    end
+
+    test "a sender that ignores the byte window is closed as :overloaded" do
+      telemetry([[:hermetic, :connection, :down]])
+      {_l, port} = listen(max_cast_bytes: 100_000)
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {_, data} = blob(40_000)
+
+      for seq <- 1..3, do: :ok = Wire.send_term(s, {:cast, seq, {:blob, data}})
+
+      assert_receive {:telemetry, [:hermetic, :connection, :down], _, %{reason: :overloaded}},
+                     2_000
+
+      :gen_tcp.close(s)
+    end
+
+    test "each side announces both its limits under its proof, and the revision is in what the proofs cover" do
+      secret = :crypto.strong_rand_bytes(32)
+      {_l, port} = listen(secret: secret, max_casts: 7, max_cast_bytes: 12_345)
+      print = Wire.print(Contract)
+      s = Wire.open(port)
+      nonce = :crypto.strong_rand_bytes(32)
+      :ok = Wire.send_term(s, Wire.hello("wire", print, nonce))
+      {:ok, {:welcome, ^print, theirs, server_nonce, mac}} = Wire.recv_term(s)
+
+      # T, written out from the docs: the revision first.
+      transcript =
+        Hermetic.Canonical.encode({3, "wire", print, print, nonce, server_nonce, <<>>})
+
+      framed = [<<byte_size(transcript)::32>>, transcript]
+      assert mac == :crypto.mac(:hmac, :sha256, secret, ["hermetic server", 0, framed, theirs])
+
+      # Without the revision, the proof is not over the same T.
+      old = Hermetic.Canonical.encode({"wire", print, print, nonce, server_nonce, <<>>})
+      old = [<<byte_size(old)::32>>, old]
+      refute mac == :crypto.mac(:hmac, :sha256, secret, ["hermetic server", 0, old, theirs])
+
+      said = :erlang.term_to_binary(Wire.said(%{id: "w"}, nil, "run", {3, 4_096}))
+      proof = :crypto.mac(:hmac, :sha256, secret, ["hermetic client", 0, framed, said])
+      :ok = Wire.send_term(s, {:proof, proof, said})
+      {:ok, {:ready, bytes, ready_mac}} = Wire.recv_term(s)
+
+      assert ready_mac ==
+               :crypto.mac(:hmac, :sha256, secret, ["hermetic ready", 0, framed, bytes])
+
+      assert {nil, {7, 12_345}} = :erlang.binary_to_term(bytes)
+      :gen_tcp.close(s)
+    end
+
+    test "a window that isn't {count, bytes}, both positive, is refused" do
+      {_l, port} = listen()
+
+      for window <- [1_000, {0, 10}, {10, 0}, {10, -1}, {1_000_001, 10}, {10, 1.5}, {10}, nil] do
+        bytes = :erlang.term_to_binary(Wire.said(%{id: "w"}, nil, "run", window))
+        s = Wire.open(port)
+        :ok = Wire.send_term(s, Wire.hello("wire", Wire.print(Contract)))
+        {:ok, {:welcome, _, _, _, _}} = Wire.recv_term(s)
+        :ok = Wire.send_term(s, {:proof, nil, bytes})
+        assert {:ok, {:refused, :bad_hello}} = Wire.recv_term(s), inspect(window)
+        :gen_tcp.close(s)
+      end
+    end
+  end
+
+  # =====================================================================
+  # B. A writer per connection: the peer never writes itself, so it keeps
+  #    reading while its frames go out
+  # =====================================================================
+
+  # A server by hand that shakes hands and then never reads again, over a
+  # socket with small buffers: whatever the client writes past them waits.
+  defp deaf_server do
+    {:ok, l} =
+      :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}, recbuf: 8_192])
+
+    {:ok, port} = :inet.port(l)
+    test = self()
+
+    pid =
+      spawn_link(fn ->
+        {:ok, s} = :gen_tcp.accept(l)
+        :ok = :inet.setopts(s, recbuf: 8_192)
+        :ok = Wire.welcome(s)
+        :ok = Wire.send_term(s, Wire.ready())
+        send(test, {:deaf, s})
+
+        receive do
+          :close -> :gen_tcp.close(s)
+        end
+      end)
+
+    on_exit(fn -> send(pid, :close) end)
+    port
+  end
+
+  # Whether the writer gets everything handed to it so far written, asked
+  # of the peer until it says so (each answer is a round trip, no sleep).
+  defp written(c, tries \\ 500) do
+    cond do
+      Hermetic.info(c).send_queue == 0 -> true
+      tries == 0 -> false
+      true -> written(c, tries - 1)
+    end
+  end
+
+  # How long `fun` takes, in milliseconds, and what it gave.
+  defp timed(fun) do
+    started = System.monotonic_time(:millisecond)
+    result = fun.()
+    {System.monotonic_time(:millisecond) - started, result}
+  end
+
+  describe "a writer per connection" do
+    test "two sides streaming big casts at each other over small buffers both keep answering, and neither goes down" do
+      small = [socket: [sndbuf: 65_536, recbuf: 65_536], max_frame: 2_100_000]
+      test = self()
+
+      {l, port} =
+        listen(
+          small ++
+            [
+              send_timeout: 4_000,
+              max_send_queue: 4_000_000,
+              authenticate: fn h -> {:ok, h.id, %{test: test, hold: false}} end
+            ]
+        )
+
+      c =
+        connect(
+          port,
+          small ++
+            [send_timeout: 4_000, max_send_queue: 4_000_000, assigns: %{test: test, hold: false}]
+        )
+
+      [{_, s}] = Hermetic.peers(l)
+      :ok = Hermetic.monitor(s)
+      assert_receive {:hermetic, ^s, :up}
+      blob = blob(1_500_000)
+
+      # Each side casts a stream at the other at once: before, each peer
+      # was stuck writing to the other, neither read, and both dropped at
+      # send_timeout.
+      streams =
+        for p <- [c, s] do
+          Task.async(fn -> for _ <- 1..10, do: Hermetic.cast(p, blob) end)
+        end
+
+      # While they stream, both peers answer at once, and a small call
+      # goes through.
+      probe = fn probe, running, done, worst ->
+        if running == [] do
+          {done, worst}
+        else
+          {ms, infos} = timed(fn -> Enum.map([c, s], &Hermetic.info/1) end)
+          assert Enum.all?(infos, &(&1.status == :up)), inspect(infos)
+          {call_ms, answer} = timed(fn -> Hermetic.call(c, :quick, 2_000) end)
+          assert answer == {:ok, :done}
+
+          {finished, running} =
+            running |> Enum.map(&{&1, Task.yield(&1, 0)}) |> Enum.split_with(&elem(&1, 1))
+
+          done = done ++ Enum.flat_map(finished, fn {_, {:ok, results}} -> results end)
+          probe.(probe, Enum.map(running, &elem(&1, 0)), done, max(worst, max(ms, call_ms)))
+        end
+      end
+
+      {results, worst} = probe.(probe, streams, [], 0)
+      assert worst < 1_000, "a peer took #{worst} ms to answer while streaming"
+
+      # Every cast was taken or told :busy (never sent); none timed out or
+      # was cut off.
+      assert results -- Enum.filter(results, &(&1 in [:ok, {:error, :busy}])) == []
+      assert :ok in results
+
+      for p <- [c, s] do
+        assert :ok = Hermetic.sync(p, 20_000)
+        assert %{status: :up} = Hermetic.info(p)
+      end
+
+      refute_received {:hermetic, _, :down}
+    end
+
+    test "past max_send_queue a cast or call is :busy and nothing is queued; a peer that never reads still ends the connection within send_timeout" do
+      port = deaf_server()
+      blob = blob(1_500_000)
+
+      frame = byte_size(Hermetic.Codec.encode({:cast, 1, blob}))
+
+      c =
+        connect(port,
+          router: nil,
+          socket: [sndbuf: 8_192],
+          max_frame: 2_100_000,
+          send_timeout: 1_500,
+          max_send_queue: 5 * frame,
+          heartbeat: 60_000,
+          dead_after: 120_000
+        )
+
+      assert_receive {:deaf, _socket}, 2_000
+
+      # The first frame is taken by the socket, which then holds more than
+      # it can send: the writer waits in its next write from then on.
+      assert :ok = Hermetic.cast(c, blob)
+      assert written(c)
+      results = for _ <- 1..7, do: Hermetic.cast(c, blob)
+
+      # Five more went to the writer; the rest were told :busy, not
+      # queued, and so is a call.
+      assert results == List.duplicate(:ok, 5) ++ List.duplicate({:error, :busy}, 2)
+      assert {:error, :busy} = Hermetic.call(c, :quick, 1_000)
+
+      # Still answering while its writer waits on the socket.
+      {ms, info} = timed(fn -> Hermetic.info(c) end)
+      assert ms < 500 and info.status == :up
+      assert info.send_queue == 5 * frame
+      assert info.unacknowledged == 6
+
+      # The writer can't finish within send_timeout: the connection ends,
+      # and every cast taken is handed back, as when a peer wrote itself.
+      assert_receive {:hermetic, ^c, {:unacknowledged, back}}, 5_000
+      assert length(back) == 6
+      assert_receive {:hermetic, ^c, :down}, 1_000
+    end
+  end
+
+  # =====================================================================
+  # C. Calls carry their deadline and can be cancelled; handlers have a
+  #    time limit
+  # =====================================================================
+
+  # Asked of `fun` until it says true, each time a round trip to a peer
+  # (no sleep): false if it never does.
+  defp until(fun, tries \\ 500) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> until(fun, tries - 1)
+    end
+  end
+
+  defp running(l) do
+    case Hermetic.peers(l) do
+      [{_, s}] -> Hermetic.info(s).running
+      _ -> :none
+    end
+  end
+
+  # The next frame a hand-written client reads that a real peer says
+  # unasked (heartbeats, acknowledgements) doesn't hide.
+  defp answer(s) do
+    case Wire.recv_term(s, 2_000) do
+      {:ok, term} -> if Wire.unasked?(term), do: answer(s), else: {:ok, term}
+      other -> other
+    end
+  end
+
+  describe "deadlines and cancelling" do
+    test "many short-timeout calls to a slow handler leave nothing running once their callers time out, and later calls succeed" do
+      {l, port} = listen()
+      c = connect(port)
+
+      results = for _ <- 1..120, do: Hermetic.call(c, {:slow, 60_000}, 10)
+      assert Enum.uniq(results) -- [{:error, :timeout}, {:error, :busy}] == []
+
+      # Before, all 100 slots stayed taken for the handlers' whole minute,
+      # and every later call was :busy.
+      assert until(fn -> running(l) == 0 end), "still running: #{running(l)}"
+      assert {:ok, :done} = Hermetic.call(c, :quick)
+      assert %{pending: 0} = Hermetic.info(c)
+    end
+
+    test "a caller that dies while its call waits cancels it: the handler is stopped and its slot freed" do
+      {l, port} = listen()
+      c = connect(port)
+
+      caller = spawn(fn -> Hermetic.call(c, {:slow, 60_000}, :infinity) end)
+      assert_receive {:slow, handler}, 2_000
+      ref = Process.monitor(handler)
+      Process.exit(caller, :kill)
+
+      assert_receive {:DOWN, ^ref, :process, ^handler, :killed}, 2_000
+      assert until(fn -> running(l) == 0 end)
+      assert {:ok, :done} = Hermetic.call(c, :quick)
+    end
+
+    test "a handler past call_timeout is stopped, its caller told :timeout at once, and it is a telemetry event" do
+      telemetry([[:hermetic, :handler, :timeout]])
+      {l, port} = listen(call_timeout: 200)
+      c = connect(port)
+
+      {ms, answer} = timed(fn -> Hermetic.call(c, {:slow, 60_000}, :infinity) end)
+      assert answer == {:error, :timeout}
+      assert ms < 2_000
+      assert_receive {:slow, handler}
+      refute Process.alive?(handler)
+      assert running(l) == 0
+
+      assert_receive {:telemetry, [:hermetic, :handler, :timeout], %{count: 1},
+                      %{what: :call, message: :slow, role: :server}}
+    end
+
+    test "a call carries what is left of its caller's time, and its handler is stopped when that runs out" do
+      {l, port} = listen()
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+
+      # By hand, so no cancel follows: the deadline alone stops it.
+      :ok = Wire.send_term(s, {:call, 0, {:slow, 60_000}, 300})
+      assert_receive {:slow, handler}
+      ref = Process.monitor(handler)
+      assert_receive {:DOWN, ^ref, :process, ^handler, reason}, 2_000
+      assert reason in [:killed, :noproc]
+      assert until(fn -> running(l) == 0 end)
+
+      # Its caller stopped waiting at that deadline, so it is told
+      # nothing: the next frame is the answer to the next call.
+      :ok = Wire.send_term(s, {:call, 1, :quick, nil})
+      assert {:ok, {:reply, 1, _}} = answer(s)
+    end
+
+    test "what a call says of its deadline is checked: anything but an integer of at least 0, or nil, ends the connection" do
+      {_l, port} = listen()
+
+      for left <- [-1, 1.5, "10", :infinity, [], {1}] do
+        {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+        :ok = Wire.send_term(s, {:call, 0, :quick, left})
+        assert {:error, :closed} = answer(s), inspect(left)
+      end
+
+      # The old form, with no deadline, is no envelope either.
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      :ok = Wire.send_term(s, {:call, 0, :quick})
+      assert {:error, :closed} = answer(s)
+
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+
+      for {ref, left} <- [{0, 0}, {1, nil}, {2, 2 ** 70}] do
+        :ok = Wire.send_term(s, {:call, ref, :quick, left})
+        assert {:ok, {:reply, ^ref, :done}} = answer(s)
+      end
+    end
+
+    test "a call number said again is never run again" do
+      {_l, port} = listen()
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+
+      :ok = Wire.send_term(s, {:call, 5, {:slow, 0}, nil})
+      assert {:ok, {:reply, 5, :done}} = answer(s)
+      assert_receive {:slow, _}
+
+      for ref <- [5, 4] do
+        :ok = Wire.send_term(s, {:call, ref, {:slow, 0}, nil})
+        assert {:ok, {:fail, ^ref, :refused}} = answer(s)
+      end
+
+      refute_received {:slow, _}
+    end
+
+    test "a cancel for a call not running, or ended, is ignored" do
+      {_l, port} = listen()
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+
+      :ok = Wire.send_term(s, {:cancel, 99})
+      :ok = Wire.send_term(s, {:call, 0, :quick, nil})
+      assert {:ok, {:reply, 0, :done}} = answer(s)
+      :ok = Wire.send_term(s, {:cancel, 0})
+      :ok = Wire.send_term(s, {:call, 1, :quick, nil})
+      assert {:ok, {:reply, 1, :done}} = answer(s)
+
+      # A cancel whose number is not a number is no envelope.
+      :ok = Wire.send_term(s, {:cancel, "0"})
+      assert {:error, :closed} = answer(s)
+    end
+
+    test "a cast handler past cast_timeout ends the connection as :stuck, and the sender gets its casts back" do
+      telemetry([[:hermetic, :handler, :timeout], [:hermetic, :connection, :down]])
+      {_l, port} = listen(cast_timeout: 300)
+      c = connect(port)
+
+      assert :ok = Hermetic.cast(c, :stuck)
+      assert :ok = Hermetic.cast(c, blob(10))
+      assert_receive {:stuck, handler}, 2_000
+
+      assert_receive {:hermetic, ^c, {:unacknowledged, [:stuck, {:blob, _}]}}, 3_000
+      assert_receive {:hermetic, ^c, :down}
+
+      assert_receive {:telemetry, [:hermetic, :handler, :timeout], %{count: 1},
+                      %{what: :cast, message: :stuck, role: :server}}
+
+      assert_receive {:telemetry, [:hermetic, :connection, :down], _,
+                      %{role: :server, reason: :stuck}}
+
+      refute Process.alive?(handler)
+    end
+  end
+end

@@ -173,15 +173,15 @@ defmodule HermeticTest do
       {s, {:ready, nil}} = raw(port)
 
       ExUnit.CaptureLog.capture_log(fn ->
-        assert {:fail, 0, :refused} = ask(s, {:call, 0, {:launch, :missiles}})
-        assert {:fail, 1, :refused} = ask(s, {:call, 1, {:grant, self()}})
-        assert {:fail, 2, :refused} = ask(s, {:call, 2, {:grant, "a", "extra"}})
-        assert {:fail, 3, :refused} = ask(s, {:call, 3, {:grant, <<0xFF, 0xFE>>}})
+        assert {:fail, 0, :refused} = ask(s, {:call, 0, {:launch, :missiles}, nil})
+        assert {:fail, 1, :refused} = ask(s, {:call, 1, {:grant, self()}, nil})
+        assert {:fail, 2, :refused} = ask(s, {:call, 2, {:grant, "a", "extra"}, nil})
+        assert {:fail, 3, :refused} = ask(s, {:call, 3, {:grant, <<0xFF, 0xFE>>}, nil})
         # A message the server sends, not the client.
-        assert {:fail, 4, :refused} = ask(s, {:call, 4, {:revoke, "a"}})
+        assert {:fail, 4, :refused} = ask(s, {:call, 4, {:revoke, "a"}, nil})
       end)
 
-      assert {:reply, 5, {:granted, 1}} = ask(s, {:call, 5, {:grant, "a"}})
+      assert {:reply, 5, {:granted, 1}} = ask(s, {:call, 5, {:grant, "a"}, nil})
     end
 
     test "a function, a process id or a reference never gets through as a field" do
@@ -189,8 +189,10 @@ defmodule HermeticTest do
       {s, {:ready, nil}} = raw(port)
 
       ExUnit.CaptureLog.capture_log(fn ->
-        for evil <- [fn -> :ok end, self(), make_ref(), %{__struct__: URI}] do
-          assert {:fail, _, :refused} = ask(s, {:call, 9, {:grant, evil}})
+        # Each its own number: one said again is refused for that alone.
+        for {evil, ref} <-
+              Enum.with_index([fn -> :ok end, self(), make_ref(), %{__struct__: URI}]) do
+          assert {:fail, ^ref, :refused} = ask(s, {:call, ref, {:grant, evil}, nil})
         end
       end)
     end
@@ -284,8 +286,8 @@ defmodule HermeticTest do
       {_, port, _} = listen()
       assert {s, {:ready, shape}} = raw(port, contract: V2, shape: V2.__hermetic__(:shape))
       assert shape == V1.__hermetic__(:shape)
-      assert {:fail, 0, :refused} = ask(s, {:call, 0, {:grant, "a"}})
-      assert {:reply, 1, {:you, _}} = ask(s, {:call, 1, :whoami})
+      assert {:fail, 0, :refused} = ask(s, {:call, 0, {:grant, "a"}, nil})
+      assert {:reply, 1, {:you, _}} = ask(s, {:call, 1, :whoami, nil})
     end
 
     test "another name, other pins, or nothing in common is refused" do
@@ -363,7 +365,7 @@ defmodule HermeticTest do
       {s, _} = raw(port)
 
       ExUnit.CaptureLog.capture_log(fn ->
-        ask(s, {:call, 0, {:launch, 1}})
+        ask(s, {:call, 0, {:launch, 1}, nil})
       end)
 
       assert_receive {:event, [:hermetic, :refused], %{count: 1}, %{what: :call, role: :server}}

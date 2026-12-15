@@ -20,11 +20,21 @@
 (* Casts are the ids 1..NumCasts, tried in that order (the same as        *)
 (* symmetry reduction, but sound for liveness).                            *)
 (*                                                                         *)
+(* Each cast has a size, its bytes on the wire, chosen from Sizes as it  *)
+(* is tried. R announces a window of W casts and WB bytes; S keeps within *)
+(* the smaller of that and its own limits, OwnW and OwnWB, so it never    *)
+(* holds more than its own limits whatever R said. A cast past the byte   *)
+(* window is busy; one bigger than the whole byte window is toobig, and   *)
+(* is never sent. R closes as overloaded a cast past either of its own.   *)
+(*                                                                         *)
 (* Switches: Honest = FALSE lets S ignore its window (R must close        *)
 (* overloaded). LoseOne lets the network drop one cast frame (R must      *)
 (* close with gap). NetFails = FALSE keeps the connection up.             *)
 (* AckOnReceipt = TRUE is the deliberately broken receiver. Beats = FALSE *)
 (* leaves heartbeats out, only to keep the three-connection check small.  *)
+(* HonestBytes = FALSE is a sender that keeps to the count and ignores    *)
+(* the bytes, as Hermetic did before revision 3: R must close it as       *)
+(* overloaded (the control for L5).                                        *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -35,9 +45,24 @@ CONSTANTS NumCasts,      \* casts the caller makes, each at most once
           LoseOne,       \* the network may drop one cast frame mid-stream
           NetFails,      \* connections may drop and either side may stop
           AckOnReceipt,  \* broken: R acks what it received, not what it handled
-          Beats          \* heartbeats are sent (FALSE only to keep a big check small)
+          Beats,         \* heartbeats are sent (FALSE only to keep a big check small)
+          Sizes,         \* the sizes a cast can have, in bytes
+          WB,            \* the bytes R announces in the handshake
+          OwnW, OwnWB,   \* S's own limits: max_casts and max_cast_bytes
+          HonestBytes    \* S keeps to the byte window (FALSE: the control)
 
 ASSUME NumCasts \in Nat /\ W \in Nat \ {0} /\ MaxEpoch \in Nat \ {0}
+ASSUME Sizes \subseteq Nat \ {0} /\ WB \in Nat \ {0} /\ OwnW \in Nat \ {0} /\ OwnWB \in Nat \ {0}
+
+Min(a, b) == IF a < b THEN a ELSE b
+
+\* The window S keeps to: the smaller of what R said and its own limits.
+SW == Min(W, OwnW)
+SB == Min(WB, OwnWB)
+
+\* The bytes of a sequence of [n, c, sz].
+RECURSIVE Bytes(_)
+Bytes(q) == IF q = <<>> THEN 0 ELSE Head(q).sz + Bytes(Tail(q))
 
 Casts  == 1..NumCasts
 Epochs == 1..MaxEpoch
@@ -47,17 +72,17 @@ VARIABLES
   sSt, sEp,      \* S: "down" | "up", and its current connection (0 before the first)
   next,          \* S: the number of the last cast sent on this connection
   lastAcked,     \* S: the highest ack received on this connection
-  unacked,       \* S: <<[n, c]>> sent and not acknowledged, in order
+  unacked,       \* S: <<[n, c, sz]>> sent and not acknowledged, in order
   alive,         \* alive[e]: connection e still carries bytes
   toR, toS,      \* frames written on connection e, not yet read
   rSt,           \* rSt[e]: R of connection e: "idle" | "up" | "down"
   received,      \* the number of the last cast R took in
-  inbox,         \* <<[n, c]>> taken in, not yet handled
+  inbox,         \* <<[n, c, sz]>> taken in, not yet handled
   handledSeq,    \* the number of the last cast R's handler handled
   lastAckSent,
   rWhy, sWhy,    \* why each side closed connection e
   lostOne,       \* the network has used its one frame drop
-  answer,        \* what cast(c) answered: "none" | "ok" | "busy" | "disconnected"
+  answer,        \* what cast(c) answered: "none" | "ok" | "busy" | "toobig" | "disconnected"
   sync,          \* the last sync: [st, ep, upto]
   \* history
   sent,          \* sent[e]: the casts sent on connection e, in order
@@ -164,7 +189,7 @@ RStop(e)   == NetFails /\ RDown(e, "stop")
 (* The sender. Each action below is one function of Hermetic.Casts, or one *)
 (* outcome of it; conformance_casts_test.exs replays traces of them.       *)
 
-CastFrame(n, c) == [t |-> "cast", n |-> n, c |-> c]
+CastFrame(n, c, sz) == [t |-> "cast", n |-> n, c |-> c, sz |-> sz]
 BeatFrame(n)    == [t |-> "beat", n |-> n]
 
 \* The caller's next cast is c (casts are tried in order).
@@ -177,31 +202,47 @@ CastDown ==
   /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, toS, lostOne, sync>>
   /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
 
-\* Casts.next/1 says busy: a whole window is unacknowledged. Nothing sent.
-CastBusy ==
-  /\ sSt = "up" /\ Honest /\ Len(unacked) >= W
+\* What Casts.next/2 weighs, for a cast of sz bytes: a whole window of
+\* casts unacknowledged; sz more bytes past the byte window; sz past the
+\* whole byte window. A sender that ignores the bytes (HonestBytes =
+\* FALSE) weighs only the count.
+CountFull     == Len(unacked) >= SW
+BytesOver(sz) == HonestBytes /\ Bytes(unacked) + sz > SB
+TooBig(sz)    == HonestBytes /\ sz > SB
+
+\* Casts.next/2 says toobig: it could never be sent. Nothing sent.
+CastTooBig(sz) ==
+  /\ sSt = "up" /\ Honest /\ TooBig(sz)
+  /\ \E c \in Casts : Turn(c) /\ answer' = [answer EXCEPT ![c] = "toobig"]
+  /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, toS, lostOne, sync>>
+  /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
+
+\* Casts.next/2 says busy: a whole window is unacknowledged, in casts or
+\* in bytes. Nothing sent.
+CastBusy(sz) ==
+  /\ sSt = "up" /\ Honest /\ ~TooBig(sz) /\ (CountFull \/ BytesOver(sz))
   /\ \E c \in Casts : Turn(c) /\ answer' = [answer EXCEPT ![c] = "busy"]
   /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toR, toS, lostOne, sync>>
   /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>> /\ UNCHANGED hist
 
-\* Casts.next/1 then Casts.sent/3: numbered next + 1, written, held.
-\* A write on a connection the network has dropped goes nowhere.
-CastSend ==
-  /\ sSt = "up" /\ (~Honest \/ Len(unacked) < W)
+\* Casts.next/2 then Casts.sent/4: numbered next + 1, written, held with
+\* its size. A write on a connection the network has dropped goes nowhere.
+CastSend(sz) ==
+  /\ sSt = "up" /\ (~Honest \/ (~TooBig(sz) /\ ~CountFull /\ ~BytesOver(sz)))
   /\ \E c \in Casts :
        /\ Turn(c)
        /\ LET n == next + 1 IN
             /\ next' = n
-            /\ unacked' = Append(unacked, [n |-> n, c |-> c])
+            /\ unacked' = Append(unacked, [n |-> n, c |-> c, sz |-> sz])
             /\ toR' = IF alive[sEp]
-                        THEN [toR EXCEPT ![sEp] = Append(@, CastFrame(n, c))]
+                        THEN [toR EXCEPT ![sEp] = Append(@, CastFrame(n, c, sz))]
                         ELSE toR
             /\ sent' = [sent EXCEPT ![sEp] = Append(@, c)]
             /\ answer' = [answer EXCEPT ![c] = "ok"]
   /\ UNCHANGED <<sSt, sEp, lastAcked, alive, toS, lostOne, sync, handled, acked, reported>>
   /\ UNCHANGED rVars /\ UNCHANGED <<sWhy>>
 
-Cast == CastDown \/ CastBusy \/ CastSend
+Cast == CastDown \/ \E sz \in Sizes : CastTooBig(sz) \/ CastBusy(sz) \/ CastSend(sz)
 
 \* S's heartbeat carries how many casts it has sent (beat/2 in the peer:
 \* sending.next). At most one heartbeat with the same count is in flight,
@@ -261,28 +302,32 @@ SyncDone ==
 IsCast(e) == rSt[e] = "up" /\ toR[e] # <<>> /\ Head(toR[e]).t = "cast"
 IsBeat(e) == rSt[e] = "up" /\ toR[e] # <<>> /\ Head(toR[e]).t = "beat"
 
-\* Casts.arrived/2 takes the next number into the inbox.
+\* R's own window, in casts and bytes, for frame f.
+Fits(e, f) == Len(inbox[e]) < W /\ Bytes(inbox[e]) + f.sz <= WB
+
+\* Casts.arrived/3 takes the next number into the inbox, with its size.
 RTake(e) ==
   /\ IsCast(e)
   /\ LET f == Head(toR[e]) IN
-       /\ f.n = received[e] + 1 /\ Len(inbox[e]) < W
+       /\ f.n = received[e] + 1 /\ Fits(e, f)
        /\ toR' = [toR EXCEPT ![e] = Tail(@)]
        /\ received' = [received EXCEPT ![e] = f.n]
-       /\ inbox' = [inbox EXCEPT ![e] = Append(@, [n |-> f.n, c |-> f.c])]
+       /\ inbox' = [inbox EXCEPT ![e] = Append(@, [n |-> f.n, c |-> f.c, sz |-> f.sz])]
   /\ UNCHANGED <<sSt, sEp, next, lastAcked, unacked, alive, toS, rSt,
                  handledSeq, lastAckSent, rWhy, sWhy, lostOne, answer, sync>>
   /\ UNCHANGED hist
 
-\* Casts.arrived/2 says gap: a number skipped.
+\* Casts.arrived/3 says gap: a number skipped.
 RGap(e) ==
   /\ IsCast(e)
   /\ Head(toR[e]).n # received[e] + 1
   /\ RDown(e, "gap")
 
-\* Casts.arrived/2 says overloaded: the sender ignored the window.
+\* Casts.arrived/3 says overloaded: the sender ignored the window, in
+\* casts or in bytes.
 ROverloaded(e) ==
   /\ IsCast(e)
-  /\ Head(toR[e]).n = received[e] + 1 /\ Len(inbox[e]) >= W
+  /\ Head(toR[e]).n = received[e] + 1 /\ ~Fits(e, Head(toR[e]))
   /\ RDown(e, "overloaded")
 
 \* Casts.check/2 on a heartbeat: everything the sender says it sent is here.
@@ -342,7 +387,10 @@ RBeat(e) ==
 -----------------------------------------------------------------------------
 
 Next ==
-  \/ Connect \/ CastDown \/ CastBusy \/ CastSend \/ SBeat \/ SAckOk \/ SAckBad
+  \/ Connect \/ CastDown \/ SBeat \/ SAckOk \/ SAckBad
+  \/ \E sz \in Sizes : CastTooBig(sz)
+  \/ \E sz \in Sizes : CastBusy(sz)
+  \/ \E sz \in Sizes : CastSend(sz)
   \/ SNotice \/ SStop \/ SyncCall \/ SyncDone
   \/ \E e \in Epochs :
        \/ Drop(e) \/ LoseFrame(e) \/ RNotice(e) \/ RStop(e)
@@ -373,7 +421,7 @@ Ended(e)   == e < sEp \/ (e = sEp /\ sSt = "down")
 
 TypeOK ==
   /\ sSt \in {"down", "up"} /\ sEp \in 0..MaxEpoch
-  /\ answer \in [Casts -> {"none", "ok", "busy", "disconnected"}]
+  /\ answer \in [Casts -> {"none", "ok", "busy", "toobig", "disconnected"}]
   /\ rSt \in [Epochs -> {"idle", "up", "down"}]
   /\ sync.st \in {"none", "waiting", "ok", "interrupted", "disconnected"}
 
@@ -407,12 +455,21 @@ A4 ==
        /\ handled[e] = SubSeq(sent[e], 1, Len(handled[e]))
   /\ \A c \in Casts : Cardinality({e \in Epochs : c \in Range(handled[e])}) <= 1
 
-\* A5: busy and disconnected mean never sent, so never handled.
-A5 == \A c \in Casts : answer[c] \in {"busy", "disconnected"} => c \notin SentSet \cup HandledSet
+\* A5: busy, toobig and disconnected mean never sent, so never handled.
+A5 == \A c \in Casts :
+        answer[c] \in {"busy", "toobig", "disconnected"} => c \notin SentSet \cup HandledSet
 
-\* A6: the window bounds both sides.
-InboxBound == \A e \in Epochs : Len(inbox[e]) <= W
-A6 == Len(unacked) <= W /\ InboxBound
+\* A6: the window bounds both sides, in casts and in bytes.
+InboxBound == \A e \in Epochs : Len(inbox[e]) <= W /\ Bytes(inbox[e]) <= WB
+A6 == Len(unacked) <= SW /\ Bytes(unacked) <= SB /\ InboxBound
+
+\* A9: S never holds more than its own limits, whatever R announced.
+OwnLimits == Len(unacked) <= OwnW /\ Bytes(unacked) <= OwnWB
+
+\* L5, its first half: an honest sender is never closed as overloaded,
+\* however big its casts. (CastsIgnoreBytes: a sender that keeps to the
+\* count alone is.)
+NeverOverloaded == \A e \in Epochs : rWhy[e] # "overloaded"
 
 \* An honest sender on an in-order link never meets gap, overloaded or hostile.
 Clean ==
@@ -427,8 +484,10 @@ A8 == sync.st = "ok" => \A i \in 1..sync.upto : sent[sync.ep][i] \in HandledSet
 
 SyncLive == sync.st = "waiting" ~> sync.st # "waiting"
 
-\* A full window always drains (or the connection ends, which empties it).
-Drain == Len(unacked) >= W ~> Len(unacked) < W
+\* A full window always drains (or the connection ends, which empties it),
+\* in casts and in bytes.
+Drain == Len(unacked) >= SW ~> Len(unacked) < SW
+DrainBytes == Bytes(unacked) >= SB ~> Bytes(unacked) < SB
 
 \* With the connection staying up: every ok cast is acked.
 AllAcked == \A c \in Casts : answer[c] = "ok" ~> c \in acked

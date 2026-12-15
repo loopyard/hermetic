@@ -39,6 +39,33 @@ theorem is_queue_Q {q : Term} {L : List Term} (h : Q q L) :
   obtain ⟨R, F, rfl, rfl⟩ := h
   simp [Erlang.queue.«is_queue/1», is_list_list, Erlang.erlang.«and/2»]
 
+theorem foldr_cons_list (l X : List Term) : List.foldr Term.cons (Term.list X) l = Term.list (l ++ X) := by
+  induction l <;> simp_all [Term.list]
+
+theorem to_list_ok {q v : Term} (h : Erlang.queue.«to_list/1» q = .ok v) :
+    ∃ R F, q = .tuple #[Term.list R, Term.list F] ∧ v = Term.list (F ++ R.reverse) := by
+  unfold Erlang.queue.«to_list/1» at h
+  simp only at h
+  split at h
+  · rename_i vIn vOut
+    simp only [Except.guard_eq, Except.tryWith] at h
+    split at h
+    · split at h
+      · cases hr : Erlang.lists.«reverse/2» vIn .nil with
+        | error e => simp [hr] at h
+        | ok r =>
+          simp [hr] at h
+          obtain ⟨Rl, rfl⟩ := rev_proper _ _ _ hr
+          rw [Erlang.lists.«reverse/2_list_nil»] at hr
+          cases hr
+          obtain ⟨Fl, rfl, rfl⟩ := Erlang.erlang.«++/2_eq_ok».mp h
+          refine ⟨Rl, Fl, rfl, ?_⟩
+          exact foldr_cons_list _ _
+      · simp [Erlang.erlang.«error/2»] at h
+    · simp at h
+    · simp [Erlang.erlang.«error/2»] at h
+  · simp [Erlang.erlang.«error/2»] at h
+
 theorem in_Q {q : Term} {L : List Term} (h : Q q L) (x : Term) :
     ∃ q', Erlang.queue.«in/2» x q = .ok q' ∧ Q q' (L ++ [x]) := by
   obtain ⟨R, F, rfl, rfl⟩ := h

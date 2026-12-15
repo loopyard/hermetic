@@ -22,8 +22,9 @@ TraceInit == Init /\ act = [a |-> "Init"]
 TraceNext ==
   \/ Do(Connect,  [a |-> "Connect"])
   \/ Do(CastDown, [a |-> "CastDown"])
-  \/ Do(CastBusy, [a |-> "CastBusy"])
-  \/ Do(CastSend, [a |-> "CastSend"])
+  \/ \E sz \in Sizes : Do(CastTooBig(sz), [a |-> "CastTooBig", sz |-> sz])
+  \/ \E sz \in Sizes : Do(CastBusy(sz), [a |-> "CastBusy", sz |-> sz])
+  \/ \E sz \in Sizes : Do(CastSend(sz), [a |-> "CastSend", sz |-> sz])
   \/ Do(SBeat,    [a |-> "SBeat"])
   \/ Do(SAckOk,   [a |-> "SAckOk"])
   \/ Do(SAckBad,  [a |-> "SAckBad"])

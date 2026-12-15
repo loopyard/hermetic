@@ -22,17 +22,20 @@ defmodule Hermetic.Options do
     :max_calls,
     :max_frame,
     :max_hello,
-    :max_cast_bytes,
     :max_waiting,
+    :max_send_queue,
+    :call_timeout,
+    :cast_timeout,
     :max_peers,
     :max_handshakes,
     :handshake_timeout,
     :backlog
   ]
 
-  # The largest window of casts a side may say, as Hermetic.Handshake
-  # takes it.
+  # The largest window of casts a side may say, in casts and in bytes, as
+  # Hermetic.Handshake takes it.
   @max_window 1_000_000
+  @max_window_bytes 1_152_921_504_606_846_976
 
   @other [
     # what is said
@@ -57,6 +60,7 @@ defmodule Hermetic.Options do
     :unencrypted,
     # limits that aren't simply positive
     :max_casts,
+    :max_cast_bytes,
     :backoff,
     :shutdown_grace,
     :hibernate_after,
@@ -73,6 +77,10 @@ defmodule Hermetic.Options do
   # Options only one side reads.
   @clients [:host, :backoff, :connect_timeout]
   @listeners [:max_peers, :max_handshakes, :handshake_timeout, :backlog]
+
+  @doc "The largest `max_cast_bytes:` a side may say: 2^60."
+  @spec max_window_bytes() :: pos_integer()
+  def max_window_bytes, do: @max_window_bytes
 
   @doc """
   Raise `ArgumentError` for an option that isn't one, or a limit that
@@ -120,6 +128,11 @@ defmodule Hermetic.Options do
   defp check!(:max_casts, value) do
     unless is_integer(value) and value > 0 and value <= @max_window,
       do: bad!(:max_casts, value, "an integer from 1 to #{@max_window}")
+  end
+
+  defp check!(:max_cast_bytes, value) do
+    unless is_integer(value) and value > 0 and value <= @max_window_bytes,
+      do: bad!(:max_cast_bytes, value, "an integer from 1 to 2^60")
   end
 
   defp check!(:shutdown_grace, value) do

@@ -36,7 +36,10 @@ CONSTANTS Calls,          \* the calls callers may make, each at most once
           AskerIsClient,  \* which side's callers call
           ForgetOnDown,   \* TRUE: as the code is. FALSE: the historical bug
           MaxWaiting,     \* max_waiting: calls one peer may wait on at once
-          CallersDie      \* a caller's process may exit while it waits
+          CallersDie,     \* a caller's process may exit while it waits
+          Stops           \* handlers are stopped from outside: a caller that
+                          \* stops waiting sends {:cancel, ref}, and a handler
+                          \* has a deadline (FALSE: neither, to stay small)
 
 ASSUME Infinite \subseteq Calls /\ MaxEpoch \in Nat \ {0} /\ MaxCalls \in Nat \ {0}
 ASSUME MaxWaiting \in Nat \ {0}
@@ -315,24 +318,33 @@ HandleRequest(c) == RequestDown(c) \/ RequestLate(c) \/ RequestBusy(c) \/ Reques
 \* handle_info({:call_timeout, ref}): Calls.answered/2. The timer message
 \* and its handling are one step: a stale one finds nothing waiting, and
 \* refs are never reused within one peer process, so it can only do nothing.
+\* No one waits for it now, so {:cancel, ref} is sent: the other side
+\* stops its handler.
 Timeout(c) ==
   /\ expired[c]
   /\ \E p \in Askers : \E x \in pending[p] :
        /\ x.call = c
        /\ CallsAnswered(p, x.ref)
        /\ Answer(c, "timeout", c)
-  /\ UNCHANGED <<st, cEp, alive, net, running, hphase, hOwner, hRef, hRes,
+       /\ net' = IF Stops
+                   THEN SendOn(net, p, [t |-> "cancel", ref |-> x.ref, g |-> c, why |-> "none"])
+                   ELSE net
+  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes,
                  target, expired, sentEp, started, dead>>
 
 \* handle_info({:DOWN, ...}) for a caller's monitor: Calls.gone/2 takes its
-\* call (forget_caller/2). No reply: there is no one to give it to.
+\* call (forget_caller/2). No reply: there is no one to give it to; and
+\* {:cancel, ref} is sent, as for a call that timed out.
 CallerGone(c) ==
   /\ dead[c]
-  /\ \E p \in Askers :
-       /\ \E x \in pending[p] : x.call = c
+  /\ \E p \in Askers : \E x \in pending[p] :
+       /\ x.call = c
        /\ CallsGone(p, c)
+       /\ net' = IF Stops
+                   THEN SendOn(net, p, [t |-> "cancel", ref |-> x.ref, g |-> c, why |-> "none"])
+                   ELSE net
   /\ cs' = [cs EXCEPT ![c] = "done"]
-  /\ UNCHANGED <<st, cEp, alive, net, running, hphase, hOwner, hRef, hRes,
+  /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes,
                  target, expired, sentEp, started, peerAns, outcome, dead>>
 
 -----------------------------------------------------------------------------
@@ -390,7 +402,26 @@ DeliverLate(p) ==
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
+\* The handler running under ref r for peer process p, if any.
+RunningAs(p, r) == {c \in running[p] : hOwner[c] = p /\ hRef[c] = r}
+
+\* arrived({:cancel, ref}) for a handler it runs (Running.cancel/2): it is
+\* killed and taken out of running, so its answer, or its DOWN, is
+\* dropped. One it does not run (it ended, or never was) is ignored.
+DeliverCancel(p) ==
+  /\ Arrives(p, "cancel")
+  /\ LET f == InFrame(p) IN
+       /\ net' = Rest(p)
+       /\ IF RunningAs(p, f.ref) # {}
+            THEN LET c == CHOOSE y \in RunningAs(p, f.ref) : TRUE IN
+                   /\ running' = [running EXCEPT ![p] = @ \ {c}]
+                   /\ hphase' = [hphase EXCEPT ![c] = IF @ = "run" THEN "down" ELSE @]
+            ELSE UNCHANGED <<running, hphase>>
+  /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+
 Deliver(p) == DeliverRun(p) \/ DeliverBusy(p) \/ DeliverAnswer(p) \/ DeliverLate(p)
+              \/ DeliverCancel(p)
 
 -----------------------------------------------------------------------------
 (* Handlers (answer/4) and what they leave in the peer's mailbox *)
@@ -411,6 +442,27 @@ HandlerDie(c) ==
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 HandlerEnd(c) == HandlerFinish(c) \/ HandlerDie(c)
+
+\* handle_info({:handler_timeout, pid}) (Running.expire/2): its time ran
+\* out, and it is killed and taken out of running. Its deadline is its
+\* caller's (`left`), which has passed only once the caller's has, and
+\* then the caller is told nothing; or `call_timeout:`, sooner, and then
+\* the caller is told {:fail, ref, :timeout}. Not fair: a handler ends
+\* without it (HandlerEnd).
+HandlerDeadline(c) ==
+  /\ Stops
+  /\ hphase[c] \in {"run", "ans"}
+  /\ LET q == hOwner[c] IN
+       /\ st[q] = "up" /\ c \in running[q]
+       /\ running' = [running EXCEPT ![q] = @ \ {c}]
+       /\ \E own \in BOOLEAN :
+            /\ ~own => (c \notin Infinite /\ expired[c])
+            /\ net' = IF own
+                        THEN SendOn(net, q, [t |-> "ans", ref |-> hRef[c], g |-> c, why |-> "timeout"])
+                        ELSE net
+  /\ hphase' = [hphase EXCEPT ![c] = IF @ = "run" THEN "down" ELSE @]
+  /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 \* handle_info({:answer, task, frame}).
 HandleAnswer(c) ==
@@ -446,12 +498,14 @@ Next ==
   \/ \E p \in Procs :
        \/ Down(p) \/ Stop(p)
        \/ DeliverRun(p) \/ DeliverBusy(p) \/ DeliverAnswer(p) \/ DeliverLate(p)
+       \/ DeliverCancel(p)
   \/ \E c \in Calls :
        \/ \E p \in Procs : Issue(c, p)
        \/ Expire(c) \/ GiveUp(c) \/ CallerExit(c)
        \/ RequestDown(c) \/ RequestLate(c) \/ RequestBusy(c) \/ RequestSend(c)
        \/ Timeout(c) \/ CallerDie(c) \/ CallerGone(c)
        \/ HandlerFinish(c) \/ HandlerDie(c) \/ HandleAnswer(c) \/ HandleDown(c)
+       \/ HandlerDeadline(c)
 
 \* Weak fairness for the peers' own steps, handlers ending, time passing and
 \* the runtime's monitors. None for the network (Connect, Drop), for a
@@ -528,6 +582,18 @@ CallsInv ==
     /\ Cardinality(pending[p]) <= MaxWaiting
     /\ \A x \in pending[p] : x.ref < nextRef[p]
     /\ \A x, y \in pending[p] : x.ref = y.ref => x = y
+
+\* A cancel is sent only for a call whose caller has stopped waiting (it
+\* has its answer, a timeout, or has exited), and it can only stop that
+\* call's handler, never another's: numbers are never reused on one
+\* connection.
+CancelOwn ==
+  \A e \in Epochs : \A d \in {"toS", "toC"} : \A i \in 1..Len(net[e][d]) :
+    LET f == net[e][d][i]
+        p == IF d = "toS" THEN e ELSE Client
+    IN f.t = "cancel" =>
+         /\ (outcome[f.g] # "none" \/ dead[f.g])
+         /\ ((p = Client => cEp = e) => \A c \in RunningAs(p, f.ref) : c = f.g)
 
 \* A number is never used twice by one peer process: next only grows.
 RefsNeverReused == [][\A p \in Procs : nextRef'[p] >= nextRef[p]]_vars

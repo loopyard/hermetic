@@ -171,7 +171,7 @@ defmodule Hermetic.Round2ProtocolTest do
       _client = dial(port, secret: @secret)
 
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
-      {:ok, {:hello, 2, _name, print, _nonce}} = Wire.recv_term(s)
+      {:ok, {:hello, 3, _name, print, _nonce}} = Wire.recv_term(s)
 
       welcome =
         {:welcome, print, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32),
