@@ -16,7 +16,7 @@ Pin the same commit at both ends: two peers on different handshake revisions ref
 
 Two Elixir applications need to talk, and one of them runs somewhere you don't control: a customer's machine, an edge box, a partner's server. Distributed Erlang is out, because connecting two nodes gives each full control of the other. What's left is usually HTTP and JSON, with the retries, the heartbeats and the validation written by hand.
 
-Hermetic is a library for that gap. The two applications share one TCP or TLS socket and a contract that lists every message either side may send. Anything else is refused before your code sees it. On your side of the socket it feels like OTP: a call with a timeout, a cast, a monitor. When the network fails, it tells you what it knows: this call never left, this one may have run, these casts were never acknowledged.
+Hermetic is a library for that gap. The two applications share one TCP or TLS socket and a contract that lists every message either side may send. Anything else is refused before your code sees it. On your side of the socket it feels like OTP: a call with a timeout, a cast, a watch on the connection. When the network fails, it tells you what it knows: this call never left, this one may have run, these casts were never acknowledged.
 
 ## The problem: machines you half trust, on networks that drop
 
@@ -126,7 +126,17 @@ end
 
 ### 5. The Wi-Fi drops, and nothing breaks
 
-The call returns an error and the shop takes cash. The connection comes back on its own, and `Hermetic.monitor(Coffee.HQ)` tells the shop when it does. If the client process itself dies, the shop's supervisor starts it again, like any other child.
+The call returns an error and the shop takes cash. The connection comes back on its own, and a watch tells the shop when it does:
+
+```elixir
+ref = Hermetic.watch(Coffee.HQ)
+
+receive do
+  {:hermetic, ^ref, :up} -> IO.puts("headquarters is back")
+end
+```
+
+If the client process itself dies, the shop's supervisor starts it again, like any other child, and the watch, made by name, goes on with the new one.
 
 The connection is encrypted without being asked, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides, each under its own supervisor, in one script.
 
@@ -145,7 +155,7 @@ So Hermetic doesn't connect them. There is no `Node.connect/1`, no cookie, no EP
 | Trust | One cookie, total | A contract, plus proof of a shared secret or a certificate |
 | When the link drops | `:nodedown`; messages in flight are gone | Each call says whether it left; unacknowledged casts are handed back |
 
-You give up what makes a cluster a cluster. No pid of theirs reaches you, so you can monitor the connection but not one of their processes. There are no process groups, no global registry and no location transparency. Those are the powers a peer you don't trust must not have.
+You give up what makes a cluster a cluster. No pid of theirs reaches you, so you can watch the connection but not one of their processes. There are no process groups, no global registry and no location transparency. Those are the powers a peer you don't trust must not have.
 
 The two work together. Use distribution inside a cluster of machines you own, and Hermetic at its edge, on the socket to a machine you don't.
 
@@ -159,7 +169,7 @@ Three parts, stacked. Each one only knows the one below it.
  contract       what may be said, and by whom
  router         which function answers it
  ────────────────────────────────────────────
- connection     call, cast, monitor
+ connection     call, cast, watch
                 handshake, heartbeats,
                 reconnects, acknowledgements
  ────────────────────────────────────────────
@@ -208,6 +218,7 @@ end
 | Sent, then the link dropped | `{:error, :interrupted}` | It may have run |
 | Sent, no answer in time | `{:error, :timeout}` | It may have run |
 | The other side turned it down | `{:error, :refused}` | No |
+| The other side was running all the calls it takes | `{:error, {:remote, :busy}}` | Yes, if you take its word |
 
 ### A cast is acknowledged, or handed back
 
@@ -222,7 +233,7 @@ end
    └─ handed back: [cast 3]
 ```
 
-Casts arrive in order with none skipped, and the other side acknowledges each one once its handler has run. The receiver sets how many may be outstanding, and past that `cast/2` returns `{:error, :busy}` instead of queueing without limit. If the connection ends, you are handed every cast that was not acknowledged.
+Casts arrive in order with none skipped, and the other side acknowledges each one once its handler has run. The receiver sets how many may be outstanding, and past that `cast/3` returns `{:error, :busy}` instead of queueing without limit. If the connection ends, you are handed every cast that was not acknowledged.
 
 ### The network is allowed to fail
 
@@ -234,7 +245,7 @@ A contract is identified by its shape: every message, field, type and size. When
 
 ## Pick the link by distance
 
-The contract, the checks and `call`, `cast` and `monitor` are the same whatever carries them.
+The contract, the checks and `call`, `cast` and `watch` are the same whatever carries them.
 
 | Between | `transport:` | What keeps it private |
 |---|---|---|

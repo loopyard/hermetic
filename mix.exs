@@ -14,7 +14,7 @@ defmodule Hermetic.MixProject do
       elixir: "~> 1.17",
       description:
         "Two Elixir applications that don't trust each other call, cast and " <>
-          "monitor over a bad network, through a contract both sides share.",
+          "watch the connection over a bad network, through a contract both sides share.",
       package: package(),
       source_url: @source_url,
       homepage_url: @source_url,
@@ -34,16 +34,51 @@ defmodule Hermetic.MixProject do
       docs: [
         main: "readme",
         source_ref: "v#{@version}",
-        extras: ["README.md", "CHANGELOG.md" | Path.wildcard("docs/*.md")],
+        # docs/upgrading.md is for one application moving its pinned
+        # commit, not for Hex.
+        extras: [
+          "README.md",
+          "CHANGELOG.md" | Path.wildcard("docs/*.md") -- ["docs/upgrading.md"]
+        ],
+        # Only what an application calls or configures is published; every
+        # other module is `@moduledoc false`.
+        groups_for_modules: [
+          Talking: [Hermetic, Hermetic.Contract, Hermetic.Router],
+          Processes: [Hermetic.Client, Hermetic.Listener],
+          Links: [
+            Hermetic.Transport,
+            Hermetic.Transport.TLS,
+            Hermetic.Transport.TCP,
+            Hermetic.Transport.Local,
+            Hermetic.Transport.InMemory,
+            Hermetic.Transport.Memory,
+            Hermetic.Transport.Options
+          ],
+          Operations: [Hermetic.Authority, Hermetic.Telemetry]
+        ],
         # Internal modules the docs name on purpose, without a page to link to.
         skip_code_autolink_to: [
+          "Hermetic.Backoff",
           "Hermetic.Callback",
+          "Hermetic.Calls",
+          "Hermetic.Canonical",
+          "Hermetic.Canonical.encode/1",
+          "Hermetic.Casts",
+          "Hermetic.Codec",
+          "Hermetic.Codec.valid?/2",
           "Hermetic.Frame",
+          "Hermetic.Handshake",
+          "Hermetic.Listener.Acceptor",
+          "Hermetic.Listener.Admission",
+          "Hermetic.Listener.Registrar",
+          "Hermetic.Listener.Registry",
+          "Hermetic.Outbox",
+          "Hermetic.Peer",
+          "Hermetic.Peer.Core",
+          "Hermetic.Running",
           "Hermetic.Sealed",
           "Hermetic.Sealed.t/0",
-          "Hermetic.Listener.Acceptor",
-          "Hermetic.Listener.Registrar",
-          "Hermetic.Codec.valid?/2"
+          "Hermetic.Watch"
         ]
       ]
     ]

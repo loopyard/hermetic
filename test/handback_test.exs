@@ -79,15 +79,15 @@ defmodule Hermetic.HandbackTest do
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
-          port: Hermetic.port(listener),
+          port: Hermetic.address(listener),
           hello: %{id: "c"},
           backoff_ms: {5_000, 5_000}
         ] ++ @big
       )
 
-    until(fn -> Hermetic.info(client).status == :up end)
-    :ok = Hermetic.monitor(client)
-    assert_receive {:hermetic, ^client, :up}
+    until(fn -> Hermetic.Test.Peers.info(client).status == :up end)
+    client_ref = Hermetic.watch(client)
+    assert_receive {:hermetic, ^client_ref, :up}
 
     # The cast waits in the client's mailbox, the client held still.
     :ok = :sys.suspend(client)
@@ -122,11 +122,11 @@ defmodule Hermetic.HandbackTest do
     # Whether or not it was taken, the connection ends now, and what was
     # taken and not acknowledged is handed back.
     :ok = Hermetic.stop(client)
-    assert_receive {:hermetic, ^client, :down}, 5_000
+    assert_receive {:hermetic, ^client_ref, :down}, 5_000
 
     handed =
       receive do
-        {:hermetic, ^client, {:unacknowledged, casts}} -> casts
+        {:hermetic, ^client_ref, {:unacknowledged, casts}} -> casts
       after
         0 -> []
       end

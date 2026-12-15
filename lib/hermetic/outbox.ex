@@ -1,27 +1,26 @@
 defmodule Hermetic.Outbox do
-  @moduledoc """
-  What a connection has handed its writer and the writer has not yet
-  written, in bytes, as data: no process, no socket. `Hermetic.Peer`
-  does what these functions say.
-
-  A peer never writes to its socket itself: it hands each frame, in
-  order, to a writer process of the connection's, and keeps reading. So
-  two sides each writing to the other never wait on each other (each
-  still reads, so each writer's bytes are taken). What it holds back is
-  counted here, against `max_send_queue_bytes:`:
-
-    * a call or a cast is let go only while there is `room?/2`: past the
-      limit it is `{:error, :busy}`, and nothing is queued, so it was
-      never sent;
-    * what the peer must send whatever (replies, acknowledgements,
-      heartbeats, `:replaced`) is queued anyway, and a connection whose
-      queue is `over?/1`, twice the limit, is closed as `:overloaded`:
-      the other side is not reading what it asked for.
-
-  The writer says how much it has written (`written/2`). Bytes are never
-  lost from the count: what was queued is what was written plus what is
-  pending.
-  """
+  @moduledoc false
+  # What a connection has handed its writer and the writer has not yet
+  # written, in bytes, as data: no process, no socket. `Hermetic.Peer`
+  # does what these functions say.
+  #
+  # A peer never writes to its socket itself: it hands each frame, in
+  # order, to a writer process of the connection's, and keeps reading. So
+  # two sides each writing to the other never wait on each other (each
+  # still reads, so each writer's bytes are taken). What it holds back is
+  # counted here, against `max_send_queue_bytes:`:
+  #
+  #   * a call or a cast is let go only while there is `room?/2`: past the
+  #     limit it is `{:error, :busy}`, and nothing is queued, so it was
+  #     never sent;
+  #   * what the peer must send whatever (replies, acknowledgements,
+  #     heartbeats, `:replaced`) is queued anyway, and a connection whose
+  #     queue is `over?/1`, twice the limit, is closed as `:overloaded`:
+  #     the other side is not reading what it asked for.
+  #
+  # The writer says how much it has written (`written/2`). Bytes are never
+  # lost from the count: what was queued is what was written plus what is
+  # pending.
 
   @typedoc "`queued`: bytes handed to the writer; `written`: bytes it says it wrote."
   @type t :: %{queued: non_neg_integer(), written: non_neg_integer(), limit: pos_integer()}

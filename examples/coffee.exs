@@ -105,8 +105,10 @@ System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
     strategy: :one_for_one
   )
 
-:ok = Hermetic.monitor(Coffee.HQ)
-receive do: ({:hermetic, _, :up} -> IO.puts("shop: connected to headquarters"))
+# Watched by name: told when it is up or down, and still told if the
+# shop's supervisor ever starts the client again.
+hq = Hermetic.watch(Coffee.HQ)
+receive do: ({:hermetic, ^hq, :up} -> IO.puts("shop: connected to headquarters"))
 
 card = "6012 0000 0000 0042"
 IO.puts("shop: a latte, $4.50: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 450}))}")
@@ -123,9 +125,9 @@ end
 
 IO.puts("headquarters: restarting")
 :ok = Supervisor.terminate_child(headquarters, Hermetic.Listener)
-receive do: ({:hermetic, _, :down} -> IO.puts("shop: headquarters is gone"))
+receive do: ({:hermetic, ^hq, :down} -> IO.puts("shop: headquarters is gone"))
 IO.puts("shop: a charge meanwhile: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 525}))} (take cash)")
 
 {:ok, _} = Supervisor.restart_child(headquarters, Hermetic.Listener)
-receive do: ({:hermetic, _, :up} -> IO.puts("shop: headquarters is back, by itself"))
+receive do: ({:hermetic, ^hq, :up} -> IO.puts("shop: headquarters is back, by itself"))
 IO.puts("shop: a latte, $5.25: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 525}))}")

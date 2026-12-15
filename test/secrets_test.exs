@@ -86,10 +86,10 @@ defmodule Hermetic.SecretsTest do
     {:ok, client} =
       Supervisor.start_child(
         sup,
-        {Hermetic.Peer, client(Hermetic.port(listener), client_opts)}
+        {Hermetic.Peer, client(Hermetic.address(listener), client_opts)}
       )
 
-    assert eventually(fn -> Hermetic.info(client).status == :up end)
+    assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
     [{_, server}] = Listening.peers(listener)
     %{sup: sup, listener: listener, client: client, server: server}
   end
@@ -142,15 +142,15 @@ defmodule Hermetic.SecretsTest do
 
       {:ok, client} =
         Hermetic.connect(
-          client(Hermetic.port(listener),
+          client(Hermetic.address(listener),
             secret: fn -> String.duplicate("x", 40) end,
             backoff_ms: {20, 20}
           )
         )
 
-      Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :down}
-      refute_receive {:hermetic, ^client, :up}, 200
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :down}
+      refute_receive {:hermetic, ^client_ref, :up}, 200
       Hermetic.stop(client)
       Hermetic.stop(listener)
     end
@@ -259,7 +259,7 @@ defmodule Hermetic.SecretsTest do
 
         where =
           if where[:transport] == :tcp,
-            do: [transport: :tcp, host: "127.0.0.1", port: Hermetic.port(listener)],
+            do: [transport: :tcp, host: "127.0.0.1", port: Hermetic.address(listener)],
             else: where
 
         {:ok, client} =
@@ -267,7 +267,7 @@ defmodule Hermetic.SecretsTest do
             [contract: Greeting, hello: %{id: "shop"}, secret: {__MODULE__, :secret, []}] ++ where
           )
 
-        assert eventually(fn -> Hermetic.info(client).status == :up end)
+        assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
         Hermetic.stop(client)
         Hermetic.stop(listener)
       end

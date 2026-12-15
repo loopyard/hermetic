@@ -645,7 +645,7 @@ client takes any atom it doesn't know as a failed dial.
 | Reason | Why |
 |---|---|
 | `:refused` | the contract doesn't allow the call from this side, or it is not shared, or its number was said before |
-| `:busy` | `max_calls` handlers are running |
+| `:busy` | `max_calls` handlers are running (the caller is given `{:error, {:remote, :busy}}`) |
 | `:no_route` | the receiver has no router |
 | `:raised` | the handler raised or died |
 | `:bad_reply` | the handler's reply is not one the contract allows |

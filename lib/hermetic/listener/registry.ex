@@ -1,33 +1,32 @@
 defmodule Hermetic.Listener.Registry do
-  @moduledoc """
-  Which peer a listener holds under which id, and which runs of a client
-  it has replaced: data only, no processes, sends or timers.
-
-  Each function gives the registry after, and the effects the listener
-  must carry out, in order:
-
-    * `{:replace, old_pid, old_reaper}`: tell `old_pid` it was replaced
-      (`:replaced`), and `old_reaper` (when not nil) to stop its handlers
-      now (`:reap`)
-    * `{:monitor, pid}`: monitor `pid`, and call `down/2` when it goes
-    * `{:forget_after, id, mark}`: call `forget(registry, id, mark)` once
-      the id has been away for the grace
-
-  The rules: an id maps to one peer, and the newest registration wins. A
-  peer registers only once its client has said `:here`, after the
-  handshake (`Hermetic.Peer.Core`): a handshake no one is on any more
-  registers nothing, and so replaces no one. Before that, `check/3` says
-  whether its run would be turned away, and changes nothing. A
-  run (an `instance`) that has been replaced under an id is remembered,
-  the last 16 of them per id, and turned away if it comes back, while
-  the id is connected and for the grace after it last went: it missed
-  being told, and would otherwise evict its replacement. A run
-  re-registering its own stale connection is not retired: it is the one
-  here.
-
-  Each going is marked with a number from the registry itself, so only
-  the forget of an id's last going forgets.
-  """
+  @moduledoc false
+  # Which peer a listener holds under which id, and which runs of a client
+  # it has replaced: data only, no processes, sends or timers.
+  #
+  # Each function gives the registry after, and the effects the listener
+  # must carry out, in order:
+  #
+  #   * `{:replace, old_pid, old_reaper}`: tell `old_pid` it was replaced
+  #     (`:replaced`), and `old_reaper` (when not nil) to stop its handlers
+  #     now (`:reap`)
+  #   * `{:monitor, pid}`: monitor `pid`, and call `down/2` when it goes
+  #   * `{:forget_after, id, mark}`: call `forget(registry, id, mark)` once
+  #     the id has been away for the grace
+  #
+  # The rules: an id maps to one peer, and the newest registration wins. A
+  # peer registers only once its client has said `:here`, after the
+  # handshake (`Hermetic.Peer.Core`): a handshake no one is on any more
+  # registers nothing, and so replaces no one. Before that, `check/3` says
+  # whether its run would be turned away, and changes nothing. A
+  # run (an `instance`) that has been replaced under an id is remembered,
+  # the last 16 of them per id, and turned away if it comes back, while
+  # the id is connected and for the grace after it last went: it missed
+  # being told, and would otherwise evict its replacement. A run
+  # re-registering its own stale connection is not retired: it is the one
+  # here.
+  #
+  # Each going is marked with a number from the registry itself, so only
+  # the forget of an id's last going forgets.
 
   # The most runs of one id remembered as replaced.
   @retired 16

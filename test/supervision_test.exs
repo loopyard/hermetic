@@ -69,7 +69,7 @@ defmodule Hermetic.SupervisionTest do
 
     assert Process.whereis(:supervision_hq) == listener
     assert Process.whereis(:supervision_shop) == client
-    assert eventually(fn -> Hermetic.info(:supervision_shop).status == :up end)
+    assert eventually(fn -> Hermetic.Test.Peers.info(:supervision_shop).status == :up end)
     assert {:ok, {:you, "shop", :paid}} = Hermetic.call(:supervision_shop, :me)
     assert eventually(fn -> match?([{"shop", _}], Hermetic.peers(:supervision_hq)) end)
   end
@@ -83,23 +83,23 @@ defmodule Hermetic.SupervisionTest do
 
     assert [{listener, _}] = Registry.lookup(registry, :hq)
     assert [{client, _}] = Registry.lookup(registry, :shop)
-    assert eventually(fn -> Hermetic.info(shop).status == :up end)
+    assert eventually(fn -> Hermetic.Test.Peers.info(shop).status == :up end)
     assert {:ok, {:you, "shop", :paid}} = Hermetic.call(shop, :me)
-    assert Hermetic.port(hq) == Hermetic.port(listener)
+    assert Hermetic.address(hq) == Hermetic.address(listener)
     assert eventually(fn -> match?([{"shop", _}], Hermetic.peers(hq)) end)
     assert :ok = Hermetic.sync(shop)
-    assert Hermetic.info(client).status == :up
+    assert Hermetic.Test.Peers.info(client).status == :up
   end
 
   test "a client killed is started again by its supervisor, and connects again" do
     sup = tree(:supervision_hq2, :supervision_shop2)
-    assert eventually(fn -> Hermetic.info(:supervision_shop2).status == :up end)
+    assert eventually(fn -> Hermetic.Test.Peers.info(:supervision_shop2).status == :up end)
     first = Process.whereis(:supervision_shop2)
     Process.exit(first, :kill)
 
     assert eventually(fn ->
              pid = Process.whereis(:supervision_shop2)
-             is_pid(pid) and pid != first and Hermetic.info(pid).status == :up
+             is_pid(pid) and pid != first and Hermetic.Test.Peers.info(pid).status == :up
            end)
 
     assert Process.alive?(sup)

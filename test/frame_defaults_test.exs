@@ -30,11 +30,11 @@ defmodule Hermetic.FrameDefaultsTest do
     opts = options(max_frame_bytes: @big)
     {:ok, listener} = Hermetic.listen([contract: Contract] ++ opts)
     {:ok, peer} = Hermetic.connect([contract: Contract] ++ opts)
-    :ok = Hermetic.monitor(peer)
-    assert_receive {:hermetic, ^peer, :up}, 5_000
+    peer_ref = Hermetic.watch(peer)
+    assert_receive {:hermetic, ^peer_ref, :up}, 5_000
 
     assert :sys.get_state(peer).core.limits.max_send_queue == @big
-    assert Hermetic.info(peer).status == :up
+    assert Hermetic.Test.Peers.info(peer).status == :up
 
     Hermetic.stop(peer)
     Hermetic.stop(listener)
@@ -55,8 +55,8 @@ defmodule Hermetic.FrameDefaultsTest do
       )
 
     {:ok, peer} = Hermetic.connect([contract: Contract] ++ opts)
-    :ok = Hermetic.monitor(peer)
-    assert_receive {:hermetic, ^peer, :up}, 5_000
+    peer_ref = Hermetic.watch(peer)
+    assert_receive {:hermetic, ^peer_ref, :up}, 5_000
 
     # 20 MB: past the 16 MB a window is when nothing is said, under the frame.
     text = String.duplicate("x", 20 * 1_048_576)

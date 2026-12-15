@@ -1,18 +1,17 @@
 defmodule Hermetic.Codec do
-  @moduledoc """
-  Bytes on the wire and back, and every message checked against its
-  contract.
-
-  A frame is `:erlang.term_to_binary/1` of an envelope. It is decoded with
-  `[:safe]`, so no atom is made that does not already exist, and then
-  checked: an envelope Hermetic does not know, a message the contract does
-  not describe, or a field of the wrong type or size is refused.
-
-  A compressed frame is refused before it is decoded. `binary_to_term`
-  inflates compressed terms whatever `[:safe]` says, so a frame of a few
-  hundred kilobytes could become gigabytes in memory before any check,
-  from a peer that has not yet said who it is.
-  """
+  @moduledoc false
+  # Bytes on the wire and back, and every message checked against its
+  # contract.
+  #
+  # A frame is `:erlang.term_to_binary/1` of an envelope. It is decoded with
+  # `[:safe]`, so no atom is made that does not already exist, and then
+  # checked: an envelope Hermetic does not know, a message the contract does
+  # not describe, or a field of the wrong type or size is refused.
+  #
+  # A compressed frame is refused before it is decoded. `binary_to_term`
+  # inflates compressed terms whatever `[:safe]` says, so a frame of a few
+  # hundred kilobytes could become gigabytes in memory before any check,
+  # from a peer that has not yet said who it is.
 
   @default_bytes 65_536
   @default_items 1_000

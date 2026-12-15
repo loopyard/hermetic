@@ -108,7 +108,7 @@ defmodule Hermetic.Round2StressTest do
     end
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp private_dir do
     dir = Path.join(System.tmp_dir!(), "hermetic-r2-#{System.unique_integer([:positive])}")
@@ -185,7 +185,7 @@ defmodule Hermetic.Round2StressTest do
       at = address()
       listener = listen(address: at)
       acceptor = Hermetic.Test.Listening.acceptor(listener)
-      %Transport{socket: {listen, _}} = Hermetic.Test.Listening.state(listener).listen
+      %Transport{socket: {listen, _}} = Hermetic.Test.Listening.socket(listener)
 
       :erlang.suspend_process(acceptor)
 
@@ -544,8 +544,8 @@ defmodule Hermetic.Round2StressTest do
       client = dial(address: at, dead_after_ms: 400, heartbeat_ms: 100)
       assert eventually(fn -> up?(client) end)
       [{_, server}] = Hermetic.Test.Listening.peers(listener)
-      Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :up}
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
 
       :erlang.suspend_process(server)
       big = :binary.copy("x", 10_000)
@@ -556,7 +556,7 @@ defmodule Hermetic.Round2StressTest do
           |> Enum.take_while(&(&1 == :ok))
         end)
 
-      assert_receive {:hermetic, ^client, :down}, 1_500
+      assert_receive {:hermetic, ^client_ref, :down}, 1_500
       Process.exit(flooder, :kill)
       :erlang.resume_process(server)
     end
@@ -879,7 +879,7 @@ defmodule Hermetic.Round2StressTest do
       assert eventually(fn -> up?(client) end)
       [{_, server}] = Hermetic.Test.Listening.peers(listener)
       end_pid = :sys.get_state(client).transport.socket
-      :ok = Hermetic.monitor(client)
+      client_ref = Hermetic.watch(client)
 
       :sys.suspend(client)
       caster = Task.async(fn -> Hermetic.cast(client, {:note, "lost"}) end)
@@ -890,7 +890,7 @@ defmodule Hermetic.Round2StressTest do
       :sys.resume(client)
 
       assert Task.await(caster) == :ok
-      assert_receive {:hermetic, ^client, {:unacknowledged, [{:note, "lost"}]}}, 2_000
+      assert_receive {:hermetic, ^client_ref, {:unacknowledged, [{:note, "lost"}]}}, 2_000
     end
   end
 
@@ -931,12 +931,12 @@ defmodule Hermetic.Round2StressTest do
       listener = listen(address: at)
       client = dial(address: at)
       assert eventually(fn -> up?(client) end)
-      Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :up}
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
 
       told = fn ->
         {:messages, messages} = Process.info(self(), :messages)
-        for {:hermetic, ^client, s} <- messages, do: s
+        for {:hermetic, ^client_ref, s} <- messages, do: s
       end
 
       for _ <- 1..30 do
@@ -977,7 +977,7 @@ defmodule Hermetic.Round2StressTest do
             if :atomics.get(stop, 1) == 1 do
               :halt
             else
-              info = Hermetic.info(client)
+              {:ok, info} = Hermetic.info(client)
               info.status == :up == (info.shared != nil)
             end
           end)
@@ -1035,23 +1035,23 @@ defmodule Hermetic.Round2StressTest do
         # Settled when one is up and the rest have been told: a client
         # overtaken while arriving dials again first, so it takes a moment.
         settled = fn ->
-          statuses = Enum.map(clients, &Hermetic.info(&1).status)
+          statuses = Enum.map(clients, &Hermetic.Test.Peers.info(&1).status)
           Enum.count(statuses, &(&1 == :replaced)) == n - 1 and :up in statuses
         end
 
         eventually(settled, 500)
-        statuses = Enum.map(clients, &Hermetic.info(&1).status)
+        statuses = Enum.map(clients, &Hermetic.Test.Peers.info(&1).status)
         up = Enum.count(statuses, &(&1 == :up))
         assert up == 1, "#{up} up of #{n}: #{inspect(statuses)}"
         assert Enum.count(statuses, &(&1 == :replaced)) == n - 1
 
         assert [{"same", server}] = Hermetic.Test.Listening.peers(listener)
-        assert Hermetic.info(server).status == :up
+        assert Hermetic.Test.Peers.info(server).status == :up
 
         # The survivor's calls reach the registered server.
         [survivor] = for {c, :up} <- Enum.zip(clients, statuses), do: c
         assert {:ok, {:echo, 7}} = Hermetic.call(survivor, {:echo, 7})
-        assert map_size(Hermetic.Test.Listening.state(listener).pids) == 1
+        assert map_size(Hermetic.Test.Listening.rules(listener).registry.pids) == 1
 
         for c <- clients, do: stop_supervised(find_child_id(c))
         stop_supervised(find_child_id(listener))
@@ -1090,11 +1090,11 @@ defmodule Hermetic.Round2StressTest do
             ] ++ @fast
           )
 
-        :ok = Hermetic.monitor(peer)
+        peer_ref = Hermetic.watch(peer)
 
         receive do
-          {:hermetic, ^peer, :down} -> assert_receive {:hermetic, ^peer, :up}, 1_000
-          {:hermetic, ^peer, :up} -> :ok
+          {:hermetic, ^peer_ref, :down} -> assert_receive {:hermetic, ^peer_ref, :up}, 1_000
+          {:hermetic, ^peer_ref, :up} -> :ok
         after
           1_000 -> flunk("no status")
         end
@@ -1111,7 +1111,7 @@ defmodule Hermetic.Round2StressTest do
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
       Process.sleep(300)
 
-      state = Hermetic.Test.Listening.state(listener)
+      state = Hermetic.Test.Listening.rules(listener).registry
       assert state.ids == %{}
       assert state.pids == %{}
 

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](docs/upgrading.md).
+Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
 ### The wire: revision 2 to 4
 
@@ -15,8 +15,8 @@ Both ends move together. A peer on another revision is refused at the hello.
 
 ### Casts
 
-- `cast/2` can answer `{:error, :busy}` (the window or the send queue is full) and `{:error, {:invalid, :too_big}}`.
-- When a connection ends, its unacknowledged casts are handed back to whoever monitors the peer, oldest first, before `:down`. Nothing is sent again for you.
+- `cast/3` can answer `{:error, :busy}` (the window or the send queue is full) and `{:error, {:invalid, :too_big}}`.
+- When a connection ends, its unacknowledged casts are handed back to whoever watches the peer, oldest first, before `:down`. Nothing is sent again for you.
 - `sync/2` waits until every cast sent so far has been handled.
 
 ### Calls and handlers
@@ -43,6 +43,8 @@ Both ends move together. A peer on another revision is refused at the hello.
 
 - Every table and queue has a named limit: peers, handshakes in progress, waiting calls, cast window, send queue, frame size.
 - The listener is a supervisor. Its functions answer for a listener that is gone instead of exiting the caller.
+- The listener is an ordinary `:rest_for_one` supervisor (#36): its acceptor and its peers' supervisor are started again when they crash, and one whose listening socket closes stops as `:shutdown`, with a warning saying why (it was `{:shutdown, {:not_accepting, reason}}`).
+- Its peers are kept in a `Registry` under `{listener, id}`: `peers/1`, `whereis/2` and `address/1` read it without asking any of the listener's processes, and `{:via, Hermetic.Listener, {listener, id}}` names a peer.
 - `Hermetic.stop/1`. Nothing a peer started outlives it.
 - A peer can't make Hermetic log without limit: the first refusal or failed handler on a connection is logged, the rest are telemetry events.
 
@@ -52,6 +54,19 @@ Both ends move together. A peer on another revision is refused at the hello.
 - New: `[:hermetic, :handler, :start | :stop | :exception]`, a span around each call and cast handler, in its own process.
 - A call whose caller goes stops with `result: :caller_gone`.
 - New: `[:hermetic, :cast, :unacknowledged]` and `[:hermetic, :handler, :failed | :timeout]`.
+
+### The functions (no wire change)
+
+Each renamed or changed function, with what to write instead, is in upgrading.
+
+- `monitor/1` is `watch/1`, and gives a reference: `{:hermetic, ref, event}`. `unwatch/1` ends a watch. A watch hears a peer killed outright, goes on with a client its supervisor restarts by name, and says a status only when it changes.
+- `port/1` is `address/1`.
+- `info/1` answers `{:ok, info}`, `{:error, :disconnected}` or `{:error, :timeout}`.
+- `cast/3` takes a timeout (5,000 ms by default).
+- A bad timeout to `call/3`, `cast/3` or `sync/2` raises `ArgumentError`.
+- A call the other side turns away at its `max_calls` is `{:error, {:remote, :busy}}`; `{:error, :busy}` is only this side's, and means nothing was sent. The frame is unchanged.
+- `stop/1` exits when the process crashed while stopping, instead of answering `:ok`.
+- The docs publish only the modules an application calls or configures, in groups; the rest are `@moduledoc false`. `Hermetic` and `Hermetic.Contract` have doctests.
 
 ### Package
 

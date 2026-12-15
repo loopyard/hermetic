@@ -1,116 +1,115 @@
 defmodule Hermetic.Handshake do
-  @moduledoc """
-  The handshake, both sides of it, and every proof Hermetic makes or
-  checks. It speaks only to the transport it is given: what the server
-  does with a client that has proven itself (`authenticate:`, registering
-  with its listener) is passed in as functions, and what a side does with
-  the result (telemetry, refusing, coming up) is `Hermetic.Peer`'s.
-
-  ## On the wire
-
-      client -> server   {:hello, 4, contract_name, fingerprint, nonce}
-      server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
-      client -> server   {:proof, proof, bytes of {hello, shape | nil, instance, window}}
-      server -> client   {:ready, bytes of {shape | nil, window}, proof}
-                         | {:refused, reason} | {:refused, :replaced, proof}
-
-  where `window` is `{max_casts, max_cast_bytes}`: how many casts, and
-  how many bytes of them as they come on the wire, the side that says it
-  holds unhandled (`Hermetic.Casts`).
-
-  then the first frame on the connection, which the server waits for
-  before it takes the client's id from whoever held it:
-
-      client -> server   :here
-
-  and once the connection is up, one frame more is proven:
-
-      server -> client   {:replaced, proof}
-
-  The `4` is the handshake's own revision. Each hello travels as the bytes
-  of its term, so its proof can be checked before it is decoded. Until the
-  handshake is done, frames are capped at `max_hello_bytes:` (64 KB), and nothing
-  from a side that hasn't proven itself is decoded: its frames are read as
-  bytes (`Hermetic.Frame`).
-
-  Every proof is an HMAC-SHA256 with the shared `secret:` over a label,
-  the transcript T, and the bytes the frame carries:
-  `hmac(secret, "hermetic " <> label <> <<0>> <> <<byte_size(T)::32>> <> T <> bytes)`.
-  T is the canonical bytes (`Hermetic.Canonical`) of the handshake's
-  revision, the contract's name, the client's and the server's
-  fingerprints, the client's and the server's nonces, and over TLS the
-  TLS session's exporter (`Hermetic.Transport.binding/1`; empty
-  otherwise). So no proof can be replayed into another handshake, a
-  relay can't swap a fingerprint, over TLS a proof made on one
-  connection is no use on another, and no proof made under one revision
-  passes under another: a later revision can't be talked down to this
-  one. Each
-  label is used for one frame only, so no proof passes as another's.
-  Without a secret there are no proofs: each is `nil`, and anything is
-  accepted.
-
-  `secret:` may be a list, to change a secret without stopping anything.
-  A server proves with the first. A client takes a welcome proven with
-  any of its own, and uses that one for the rest of the connection. So
-  give every client the new secret beside the old, then change the
-  server's, then take the old one away.
-
-  **hello** proves nothing. It names the contract and the handshake's
-  revision, and carries the client's fingerprint and a fresh nonce. A
-  wrong name is refused `:wrong_contract`, a different revision
-  `:handshake`.
-
-  **welcome** (label `server`) covers T and the server's hello as bytes.
-  The server proves itself first: the client decodes nothing of the
-  server's, and sends nothing of its own, until this proof holds. Then the
-  client's own `authenticate:`, if it has one, sees the server's hello,
-  proven and checked against the contract, and can turn the server down
-  before the client says anything more: the handshake doesn't name the
-  server, so this is how a client knows it reached the one it meant.
-
-  **proof** (label `client`) covers T and the bytes of the client's hello,
-  its shape (when the fingerprints differ, else nil) and its `instance`
-  (random for each run of a client, so a listener knows a run it has
-  replaced). The server decodes those bytes only once the proof holds.
-
-  **ready** (label `ready`) covers T and the bytes of the server's shape
-  (nil when the fingerprints are the same), so neither shape can be
-  swapped on the way.
-
-  **here** proves nothing by itself: it is the first frame on a
-  connection whose handshake is done, sent by the peer
-  (`Hermetic.Peer.Core`), not here. A server's handshake can finish
-  after its client gave up on it (a slow `authenticate:`, a `:ready`
-  that came too late); a server that took the id then would evict the
-  connection the client is really on. So `server/5` only asks whether
-  the run may come in (`callbacks.admit`), and the id is taken when
-  `:here` is read. Over TLS only the client that did this handshake can
-  say it. Over plain TCP, whoever can write to the connection can, as
-  they can say anything else after the handshake: see docs/security.md.
-
-  **refused** is bare, and taken as no more than a failed dial, except for
-  `{:refused, :replaced, proof}` (label `refused`, over T and
-  `"replaced"`): it stops a client for good, so it is believed only under
-  the server's proof, and only after the client's proof. One said bare,
-  or before the welcome, is `{:refused_before_proof, :replaced}`.
-
-  **replaced** on a live connection (label `replaced`, over T and `""`)
-  stops a client for good too, so it is believed only under the server's
-  proof over that connection's handshake; see `replaced_frame/2` and
-  `replaced?/3`.
-
-  ## Who does what
-
-  `client/5` and `server/5` close the transport on every failure, and
-  leave it open on success. What they give says which secret the
-  connection was proven with as its place in `secret:` (0 for the first),
-  never the secret: what they give goes to the peer in a message, and a
-  message can be printed in a crash report. The one function either runs that isn't
-  passed in is the client's `authenticate:` from its options, run as the
-  server's is, in a process of its own within `authenticate_timeout:`. `server/5` sends nothing when it fails: it
-  says what to refuse with, `{:refuse, frame, reason}`, and the peer sends
-  `frame`, says `reason` to `:telemetry`, and closes.
-  """
+  @moduledoc false
+  # The handshake, both sides of it, and every proof Hermetic makes or
+  # checks. It speaks only to the transport it is given: what the server
+  # does with a client that has proven itself (`authenticate:`, registering
+  # with its listener) is passed in as functions, and what a side does with
+  # the result (telemetry, refusing, coming up) is `Hermetic.Peer`'s.
+  #
+  # ## On the wire
+  #
+  #     client -> server   {:hello, 4, contract_name, fingerprint, nonce}
+  #     server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
+  #     client -> server   {:proof, proof, bytes of {hello, shape | nil, instance, window}}
+  #     server -> client   {:ready, bytes of {shape | nil, window}, proof}
+  #                        | {:refused, reason} | {:refused, :replaced, proof}
+  #
+  # where `window` is `{max_casts, max_cast_bytes}`: how many casts, and
+  # how many bytes of them as they come on the wire, the side that says it
+  # holds unhandled (`Hermetic.Casts`).
+  #
+  # then the first frame on the connection, which the server waits for
+  # before it takes the client's id from whoever held it:
+  #
+  #     client -> server   :here
+  #
+  # and once the connection is up, one frame more is proven:
+  #
+  #     server -> client   {:replaced, proof}
+  #
+  # The `4` is the handshake's own revision. Each hello travels as the bytes
+  # of its term, so its proof can be checked before it is decoded. Until the
+  # handshake is done, frames are capped at `max_hello_bytes:` (64 KB), and nothing
+  # from a side that hasn't proven itself is decoded: its frames are read as
+  # bytes (`Hermetic.Frame`).
+  #
+  # Every proof is an HMAC-SHA256 with the shared `secret:` over a label,
+  # the transcript T, and the bytes the frame carries:
+  # `hmac(secret, "hermetic " <> label <> <<0>> <> <<byte_size(T)::32>> <> T <> bytes)`.
+  # T is the canonical bytes (`Hermetic.Canonical`) of the handshake's
+  # revision, the contract's name, the client's and the server's
+  # fingerprints, the client's and the server's nonces, and over TLS the
+  # TLS session's exporter (`Hermetic.Transport.binding/1`; empty
+  # otherwise). So no proof can be replayed into another handshake, a
+  # relay can't swap a fingerprint, over TLS a proof made on one
+  # connection is no use on another, and no proof made under one revision
+  # passes under another: a later revision can't be talked down to this
+  # one. Each
+  # label is used for one frame only, so no proof passes as another's.
+  # Without a secret there are no proofs: each is `nil`, and anything is
+  # accepted.
+  #
+  # `secret:` may be a list, to change a secret without stopping anything.
+  # A server proves with the first. A client takes a welcome proven with
+  # any of its own, and uses that one for the rest of the connection. So
+  # give every client the new secret beside the old, then change the
+  # server's, then take the old one away.
+  #
+  # **hello** proves nothing. It names the contract and the handshake's
+  # revision, and carries the client's fingerprint and a fresh nonce. A
+  # wrong name is refused `:wrong_contract`, a different revision
+  # `:handshake`.
+  #
+  # **welcome** (label `server`) covers T and the server's hello as bytes.
+  # The server proves itself first: the client decodes nothing of the
+  # server's, and sends nothing of its own, until this proof holds. Then the
+  # client's own `authenticate:`, if it has one, sees the server's hello,
+  # proven and checked against the contract, and can turn the server down
+  # before the client says anything more: the handshake doesn't name the
+  # server, so this is how a client knows it reached the one it meant.
+  #
+  # **proof** (label `client`) covers T and the bytes of the client's hello,
+  # its shape (when the fingerprints differ, else nil) and its `instance`
+  # (random for each run of a client, so a listener knows a run it has
+  # replaced). The server decodes those bytes only once the proof holds.
+  #
+  # **ready** (label `ready`) covers T and the bytes of the server's shape
+  # (nil when the fingerprints are the same), so neither shape can be
+  # swapped on the way.
+  #
+  # **here** proves nothing by itself: it is the first frame on a
+  # connection whose handshake is done, sent by the peer
+  # (`Hermetic.Peer.Core`), not here. A server's handshake can finish
+  # after its client gave up on it (a slow `authenticate:`, a `:ready`
+  # that came too late); a server that took the id then would evict the
+  # connection the client is really on. So `server/5` only asks whether
+  # the run may come in (`callbacks.admit`), and the id is taken when
+  # `:here` is read. Over TLS only the client that did this handshake can
+  # say it. Over plain TCP, whoever can write to the connection can, as
+  # they can say anything else after the handshake: see docs/security.md.
+  #
+  # **refused** is bare, and taken as no more than a failed dial, except for
+  # `{:refused, :replaced, proof}` (label `refused`, over T and
+  # `"replaced"`): it stops a client for good, so it is believed only under
+  # the server's proof, and only after the client's proof. One said bare,
+  # or before the welcome, is `{:refused_before_proof, :replaced}`.
+  #
+  # **replaced** on a live connection (label `replaced`, over T and `""`)
+  # stops a client for good too, so it is believed only under the server's
+  # proof over that connection's handshake; see `replaced_frame/2` and
+  # `replaced?/3`.
+  #
+  # ## Who does what
+  #
+  # `client/5` and `server/5` close the transport on every failure, and
+  # leave it open on success. What they give says which secret the
+  # connection was proven with as its place in `secret:` (0 for the first),
+  # never the secret: what they give goes to the peer in a message, and a
+  # message can be printed in a crash report. The one function either runs that isn't
+  # passed in is the client's `authenticate:` from its options, run as the
+  # server's is, in a process of its own within `authenticate_timeout:`. `server/5` sends nothing when it fails: it
+  # says what to refuse with, `{:refuse, frame, reason}`, and the peer sends
+  # `frame`, says `reason` to `:telemetry`, and closes.
 
   alias Hermetic.{Callback, Canonical, Codec, Contract, Frame, Options, Transport}
 

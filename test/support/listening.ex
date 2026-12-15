@@ -1,25 +1,45 @@
 defmodule Hermetic.Test.Listening do
   @moduledoc """
   A listener's insides, for tests that look at them. A listener is a
-  supervisor of three (`Hermetic.Listener`): the registrar, whose state is
-  what was the listener's (`listen`, `ids`, `pids`, `retired`, ...), the
-  peers' DynamicSupervisor, and the acceptor.
+  supervisor of three (`Hermetic.Listener`): the registrar, which holds
+  the listening socket and the rules' state, the peers'
+  DynamicSupervisor, and the acceptor.
   """
 
-  @doc "The registrar: the process whose state is the listener's."
-  def registrar(listener), do: Hermetic.Listener.parts(listener).registrar
+  @doc "The registrar: the process that holds the listening socket and the rules' state."
+  def registrar(listener), do: GenServer.whereis(part(listener, :registrar))
 
   @doc "The DynamicSupervisor of the listener's peers."
-  def peer_sup(listener), do: Hermetic.Listener.parts(listener).peers
+  def peer_sup(listener), do: GenServer.whereis(part(listener, :peers))
 
   @doc "The process that accepts connections."
-  def acceptor(listener), do: Hermetic.Listener.parts(listener).acceptor
+  def acceptor(listener) do
+    for({Hermetic.Listener.Acceptor, pid, _, _} <- Supervisor.which_children(listener), do: pid)
+    |> List.first()
+  end
 
-  @doc "The listener's state: the registrar's."
-  def state(listener), do: :sys.get_state(registrar(listener))
+  defp part(listener, part), do: Hermetic.Listener.name(GenServer.whereis(listener), part)
 
-  @doc "Change the listener's state: the registrar's."
-  def replace_state(listener, fun), do: :sys.replace_state(registrar(listener), fun)
+  @doc "The listening socket."
+  def socket(listener), do: GenServer.call(registrar(listener), :listen)
+
+  @doc """
+  The rules' state: `Hermetic.Listener.Registry`'s (`registry`) and
+  `Hermetic.Listener.Admission`'s (`admission`).
+  """
+  def rules(listener), do: Map.take(:sys.get_state(registrar(listener)), [:registry, :admission])
+
+  @doc """
+  As if `instance` had been replaced under `id` and missed being told:
+  the listener turns it away when it comes back.
+  """
+  def retire(listener, id, instance) do
+    :sys.replace_state(registrar(listener), fn state ->
+      put_in(state.registry.retired[id], [instance])
+    end)
+
+    :ok
+  end
 
   @doc """
   The listener's peers, once it has `count` of them. A client is up as

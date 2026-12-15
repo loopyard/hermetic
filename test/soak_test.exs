@@ -393,7 +393,7 @@ defmodule Hermetic.SoakTest do
     }
 
     w = dial(w)
-    Leaks.until(10_000, fn -> Hermetic.info(hd(w.clients)).status == :up end)
+    Leaks.until(10_000, fn -> Hermetic.Test.Peers.info(hd(w.clients)).status == :up end)
     send(test, {:worker_up, slot})
     worker_wait(w)
   end
@@ -402,7 +402,7 @@ defmodule Hermetic.SoakTest do
   defp worker_wait(w) do
     receive do
       {:status, from} ->
-        send(from, {:status, self(), Hermetic.info(hd(w.clients)).status})
+        send(from, {:status, self(), Hermetic.Test.Peers.info(hd(w.clients)).status})
         worker_wait(w)
 
       :go ->
@@ -427,7 +427,7 @@ defmodule Hermetic.SoakTest do
 
     {:ok, client} = Hermetic.connect(opts)
     Process.unlink(client)
-    :ok = Hermetic.monitor(client)
+    watching(client)
     :ets.insert(w.shared, {{:client, client}, w.slot})
     %{w | clients: [client | w.clients]}
   end
@@ -464,7 +464,7 @@ defmodule Hermetic.SoakTest do
         worker_idle(%{w | clients: [current | old]})
 
       {:status, from} ->
-        send(from, {:status, self(), Hermetic.info(hd(w.clients)).status})
+        send(from, {:status, self(), Hermetic.Test.Peers.info(hd(w.clients)).status})
         worker_idle(w)
 
       {:finish, from} ->
@@ -479,15 +479,20 @@ defmodule Hermetic.SoakTest do
 
   # What the clients said, in the order they said it, and the marks put
   # among it when a sync said :ok.
+  # The ledger counts by peer: what a watch says is filed under the pid
+  # it watches, not under the watch's reference.
+  defp watching(pid), do: Process.put({:watching, Hermetic.watch(pid)}, pid)
+
   defp collect(w) do
     receive do
-      {:hermetic, pid, {:unacknowledged, list}} = event ->
+      {:hermetic, ref, {:unacknowledged, list} = what} ->
+        pid = Process.get({:watching, ref})
         ns = MapSet.new(list, &elem(&1, 1))
         handed = Map.update(w.handed, pid, ns, &MapSet.union(&1, ns))
-        collect(%{w | events: [event | w.events], handed: handed})
+        collect(%{w | events: [{:hermetic, pid, what} | w.events], handed: handed})
 
-      {:hermetic, _, _} = event ->
-        collect(%{w | events: [event | w.events]})
+      {:hermetic, ref, what} ->
+        collect(%{w | events: [{:hermetic, Process.get({:watching, ref}), what} | w.events]})
     after
       0 -> w
     end
@@ -648,7 +653,7 @@ defmodule Hermetic.SoakTest do
     w = collect(w)
     w = if Process.alive?(hd(w.clients)), do: w, else: dial(w)
     live = Enum.filter(w.clients, &Process.alive?/1)
-    statuses = Enum.map(live, &Hermetic.info(&1).status)
+    statuses = Enum.map(live, &Hermetic.Test.Peers.info(&1).status)
     up = Enum.count(statuses, &(&1 == :up))
 
     cond do
@@ -764,7 +769,7 @@ defmodule Hermetic.SoakTest do
     if MapSet.member?(d.watched, peer) do
       d
     else
-      :ok = Hermetic.monitor(peer)
+      watching(peer)
       %{d | watched: MapSet.put(d.watched, peer)}
     end
   end

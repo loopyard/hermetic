@@ -47,15 +47,15 @@ defmodule Hermetic.MemoryTest do
     test "talk through the whole stack, and say what carries them" do
       at = address()
       {:ok, listener} = listen(address: at)
-      assert Hermetic.port(listener) == at
+      assert Hermetic.address(listener) == at
 
       peer = dial(address: at)
-      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
 
-      assert %{link: :memory, role: :client} = Hermetic.info(peer)
+      assert {:ok, %{link: :memory, role: :client}} = Hermetic.info(peer)
       [{"runner", server}] = Hermetic.Test.Listening.peers(listener)
-      assert %{link: :memory, role: :server, id: "runner"} = Hermetic.info(server)
+      assert {:ok, %{link: :memory, role: :server, id: "runner"}} = Hermetic.info(server)
     end
 
     test "still prove a secret when there is one" do
@@ -63,28 +63,28 @@ defmodule Hermetic.MemoryTest do
       {:ok, _} = listen(address: at, secret: @secret)
       right = dial(address: at, secret: @secret)
       wrong = dial(address: at, secret: :crypto.strong_rand_bytes(32))
-      assert eventually(fn -> Hermetic.info(right).status == :up end)
-      refute Hermetic.info(wrong).status == :up
+      assert eventually(fn -> Hermetic.Test.Peers.info(right).status == :up end)
+      refute Hermetic.Test.Peers.info(wrong).status == :up
     end
 
     test "notice the other side going, and come back" do
       at = address()
       {:ok, listener} = listen(address: at)
       peer = dial(address: at)
-      assert eventually(fn -> Hermetic.info(peer).status == :up end)
-      :ok = Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, :up}
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
+      peer_ref = Hermetic.watch(peer)
+      assert_receive {:hermetic, ^peer_ref, :up}
 
       [{_, server}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(server, :kill)
-      assert_receive {:hermetic, ^peer, :down}, 1_000
-      assert_receive {:hermetic, ^peer, :up}, 1_000
+      assert_receive {:hermetic, ^peer_ref, :down}, 1_000
+      assert_receive {:hermetic, ^peer_ref, :up}, 1_000
     end
 
     test "dialing an address nobody listens at stays down" do
       peer = dial(address: address())
       Process.sleep(100)
-      assert Hermetic.info(peer).status == :down
+      assert Hermetic.Test.Peers.info(peer).status == :down
     end
 
     test "are not held to the plaintext rule: nothing leaves the BEAM" do

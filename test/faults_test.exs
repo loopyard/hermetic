@@ -24,7 +24,7 @@ defmodule Hermetic.FaultsTest do
            @timing_listener}
       )
 
-    proxy = start_supervised!({Proxy, to: Hermetic.port(listener)})
+    proxy = start_supervised!({Proxy, to: Hermetic.address(listener)})
 
     peer =
       start_supervised!(
@@ -41,9 +41,9 @@ defmodule Hermetic.FaultsTest do
          ] ++ @timing}
       )
 
-    assert eventually(fn -> Hermetic.info(peer).status == :up end)
-    Hermetic.monitor(peer)
-    assert_receive {:hermetic, ^peer, :up}
+    assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
+    peer_ref = Hermetic.watch(peer)
+    assert_receive {:hermetic, ^peer_ref, :up}
     %{listener: listener, proxy: proxy, peer: peer}
   end
 
@@ -122,7 +122,7 @@ defmodule Hermetic.FaultsTest do
   defp up?(nil), do: false
 
   defp up?(pid) do
-    Hermetic.info(pid).status == :up
+    Hermetic.Test.Peers.info(pid).status == :up
   catch
     :exit, _ -> false
   end

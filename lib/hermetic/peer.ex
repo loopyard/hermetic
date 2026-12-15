@@ -1,134 +1,134 @@
 defmodule Hermetic.Peer do
-  @moduledoc """
-  One end of one connection: the process you `call`, `cast` and `monitor`.
-
-  A client peer dials, says hello, and when the connection drops dials
-  again, waiting longer each time with some randomness, for as long as it
-  runs. A server peer is started by `Hermetic.Listener` for each
-  connection it accepts, and ends when the connection does.
-
-  ## What it decides, and what it does
-
-  What a connection does when a frame arrives, a timer goes off, a caller
-  asks, the link drops or a handler ends is decided by a pure function,
-  `Hermetic.Peer.Core.handle/2`: the connection and an event in, the
-  connection and a list of effects out. This process is the shell around
-  it. It turns each message into an event, and does what the effects say,
-  in order: hand a frame to the writer, answer a caller, start or cancel
-  a timer, start or stop a handler, tell the watchers, close the link,
-  dial, log. It also keeps what only a process can: the socket, the
-  secret, and which timer, monitor and handler each of the core's names
-  stands for.
-
-  Dialing and the handshake are not in the core. They need the socket
-  and the secret and may take as long as a dead network does, so each
-  runs in a process of its own, and the core hears only how it went.
-
-  ## On the wire
-
-  The handshake, its frames and its proofs are `Hermetic.Handshake`'s.
-  Once it is done:
-
-      client -> server   :here  (the first frame, and only then: the
-                         client has its :ready and is there. Until the
-                         server reads it, it is arriving: it holds no
-                         id, has replaced no one, is not among the
-                         listener's peers, and takes no other frame)
-      either way         {:call, ref, message, left}  (left: ms its caller
-                         waits still, a non-negative integer, or nil)
-                         {:cancel, ref}  (its caller stopped waiting)
-                         {:reply, ref, reply} | {:fail, ref, reason}
-                         {:cast, seq, message}
-                         {:ack, seq}
-                         {:ping | :pong, sent, handled}
-      server -> client   {:replaced, proof} (another connection took this identity;
-                         the client stops reconnecting; one that missed
-                         this and dials again is refused :replaced, known
-                         by `instance`, random for each run of a client:
-                         {:refused, :replaced, proof}, believed only
-                         under the server's proof)
-
-  When the fingerprints differed, both sides speak only the messages the
-  two shapes describe alike (`Hermetic.Contract.shared/2`).
-
-  Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
-  or not an envelope, ends the connection: a peer that sends one is broken
-  or hostile. A call the contract does not allow is answered
-  `{:fail, ref, :refused}`; a cast it does not allow is dropped. Only the
-  first refusal on a connection is logged, and only the first of this
-  side's handlers to fail on it; the rest are `:telemetry` events
-  (`Hermetic.Telemetry`): the other side decides how many there are.
-
-  With a `secret:`, each side proves it holds it (see
-  `Hermetic.Handshake`). The server proves itself first, and the client's
-  hello goes only to a server that has. Over plain TCP, someone who can
-  sit in the middle can relay a handshake and then speak on the
-  connection: the proof says who was there when it opened, nothing after.
-  See docs/security.md.
-
-  Calls are answered each in its own process, at most `max_calls` (100)
-  at once; past that `:busy`. Casts are handled one at a time, in order.
-  Each side says in the handshake how many casts (`max_casts`, 1,000) and
-  how many bytes of them as they come on the wire (`max_cast_bytes`,
-  16 MB) it holds unhandled; a sender keeps within the smaller of that
-  and its own two limits (`Hermetic.Casts`), and is told `:busy` at
-  either, so an honest sender is never closed for sending too much. One
-  that sends past them is closed as `:overloaded` rather than letting
-  them pile up.
-
-  A handler of the other side's call runs until its caller's time is up
-  (`left`), `call_handler_timeout:` (60 s) or a `{:cancel, ref}`, whichever
-  comes first, and is then stopped (`Hermetic.Running`); only at this
-  side's own limit is the caller told `{:fail, ref, :timeout}`. A cast
-  handler that runs past `cast_handler_timeout:` (60 s) ends the connection as
-  `:stuck`.
-
-  ## Its processes
-
-  Besides itself a peer runs a call handler per call, an inbox for
-  casts, a writer (once the connection is up: the peer never writes to
-  the socket itself, see `Hermetic.Outbox`), a connector (a client, while
-  it dials) or a handshake (a server, until it is up), and a reaper. None
-  outlives the peer, however it ends:
-
-    * Each is linked to the peer and known to the reaper before it runs
-      anything of its own: it is spawned waiting for a go, which is sent
-      only after the reaper has been told of it. Until then it doesn't
-      trap exits, so a peer killed in between takes it by the link.
-    * The reaper monitors the peer, and the peer the reaper: a peer whose
-      reaper is gone stops. The reaper kills (`:kill`) everything it was
-      told of when the peer goes, which covers a peer that is killed
-      outright (no `terminate/2`), one that ends `:normal` (a link
-      doesn't carry that), and a process that traps exits (the
-      connector and the handshake do, user code might).
-    * Messages from one process to another arrive in the order sent, so
-      the reaper hears of each process before it hears the peer went.
-    * `terminate/2` stops them itself, waits until they have gone, and
-      then stops the reaper: when a stop returns, nothing is left.
-    * An `authenticate:` runs in a process of its own
-      (`Hermetic.Callback`), which is linked to the connector or the
-      handshake that runs it, and goes with it.
-
-  On an orderly stop (`:normal`, `:shutdown`, `{:shutdown, _}`) calls
-  being answered are given `shutdown_grace_ms:` (5 s) to finish, and their
-  answers are sent; then whatever is left is killed. A connection that
-  drops kills its handlers at once: their answers have nowhere to go.
-
-  A server's handshake (TLS, hello, proof, `authenticate:`, and the
-  client's `:here` after it) is held to `handshake_timeout:` (10 s) in
-  all, counted from when the connection was accepted; past it the
-  connection is closed.
-  Each side pings every `heartbeat_ms:` (15 s); nothing heard for
-  `dead_after_ms:` (45 s) and the connection is dead, noticed at the next
-  heartbeat, so within `dead_after_ms:` plus one `heartbeat_ms:`. A client that
-  loses its connection dials again after a wait (`Hermetic.Backoff`),
-  which starts again from the shortest once a connection has stayed up a
-  whole heartbeat. A peer idle for `hibernate_after:` (15 s) hibernates,
-  and one that handled a frame over 64 KB collects its garbage at once,
-  so neither holds a big frame it is done with. A watcher hears
-  the peer stop, unless it is killed outright: then nothing runs to say
-  so, and a watcher that must know also uses `Process.monitor/1`.
-  """
+  @moduledoc false
+  # One end of one connection: the process you `call`, `cast` and `watch`.
+  #
+  # A client peer dials, says hello, and when the connection drops dials
+  # again, waiting longer each time with some randomness, for as long as it
+  # runs. A server peer is started by `Hermetic.Listener` for each
+  # connection it accepts, and ends when the connection does.
+  #
+  # ## What it decides, and what it does
+  #
+  # What a connection does when a frame arrives, a timer goes off, a caller
+  # asks, the link drops or a handler ends is decided by a pure function,
+  # `Hermetic.Peer.Core.handle/2`: the connection and an event in, the
+  # connection and a list of effects out. This process is the shell around
+  # it. It turns each message into an event, and does what the effects say,
+  # in order: hand a frame to the writer, answer a caller, start or cancel
+  # a timer, start or stop a handler, tell the watchers, close the link,
+  # dial, log. It also keeps what only a process can: the socket, the
+  # secret, and which timer, monitor and handler each of the core's names
+  # stands for.
+  #
+  # Dialing and the handshake are not in the core. They need the socket
+  # and the secret and may take as long as a dead network does, so each
+  # runs in a process of its own, and the core hears only how it went.
+  #
+  # ## On the wire
+  #
+  # The handshake, its frames and its proofs are `Hermetic.Handshake`'s.
+  # Once it is done:
+  #
+  #     client -> server   :here  (the first frame, and only then: the
+  #                        client has its :ready and is there. Until the
+  #                        server reads it, it is arriving: it holds no
+  #                        id, has replaced no one, is not among the
+  #                        listener's peers, and takes no other frame)
+  #     either way         {:call, ref, message, left}  (left: ms its caller
+  #                        waits still, a non-negative integer, or nil)
+  #                        {:cancel, ref}  (its caller stopped waiting)
+  #                        {:reply, ref, reply} | {:fail, ref, reason}
+  #                        {:cast, seq, message}
+  #                        {:ack, seq}
+  #                        {:ping | :pong, sent, handled}
+  #     server -> client   {:replaced, proof} (another connection took this identity;
+  #                        the client stops reconnecting; one that missed
+  #                        this and dials again is refused :replaced, known
+  #                        by `instance`, random for each run of a client:
+  #                        {:refused, :replaced, proof}, believed only
+  #                        under the server's proof)
+  #
+  # When the fingerprints differed, both sides speak only the messages the
+  # two shapes describe alike (`Hermetic.Contract.shared/2`).
+  #
+  # Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
+  # or not an envelope, ends the connection: a peer that sends one is broken
+  # or hostile. A call the contract does not allow is answered
+  # `{:fail, ref, :refused}`; a cast it does not allow is dropped. Only the
+  # first refusal on a connection is logged, and only the first of this
+  # side's handlers to fail on it; the rest are `:telemetry` events
+  # (`Hermetic.Telemetry`): the other side decides how many there are.
+  #
+  # With a `secret:`, each side proves it holds it (see
+  # `Hermetic.Handshake`). The server proves itself first, and the client's
+  # hello goes only to a server that has. Over plain TCP, someone who can
+  # sit in the middle can relay a handshake and then speak on the
+  # connection: the proof says who was there when it opened, nothing after.
+  # See docs/security.md.
+  #
+  # Calls are answered each in its own process, at most `max_calls` (100)
+  # at once; past that `:busy`. Casts are handled one at a time, in order.
+  # Each side says in the handshake how many casts (`max_casts`, 1,000) and
+  # how many bytes of them as they come on the wire (`max_cast_bytes`,
+  # 16 MB) it holds unhandled; a sender keeps within the smaller of that
+  # and its own two limits (`Hermetic.Casts`), and is told `:busy` at
+  # either, so an honest sender is never closed for sending too much. One
+  # that sends past them is closed as `:overloaded` rather than letting
+  # them pile up.
+  #
+  # A handler of the other side's call runs until its caller's time is up
+  # (`left`), `call_handler_timeout:` (60 s) or a `{:cancel, ref}`, whichever
+  # comes first, and is then stopped (`Hermetic.Running`); only at this
+  # side's own limit is the caller told `{:fail, ref, :timeout}`. A cast
+  # handler that runs past `cast_handler_timeout:` (60 s) ends the connection as
+  # `:stuck`.
+  #
+  # ## Its processes
+  #
+  # Besides itself a peer runs a call handler per call, an inbox for
+  # casts, a writer (once the connection is up: the peer never writes to
+  # the socket itself, see `Hermetic.Outbox`), a connector (a client, while
+  # it dials) or a handshake (a server, until it is up), and a reaper. None
+  # outlives the peer, however it ends:
+  #
+  #   * Each is linked to the peer and known to the reaper before it runs
+  #     anything of its own: it is spawned waiting for a go, which is sent
+  #     only after the reaper has been told of it. Until then it doesn't
+  #     trap exits, so a peer killed in between takes it by the link.
+  #   * The reaper monitors the peer, and the peer the reaper: a peer whose
+  #     reaper is gone stops. The reaper kills (`:kill`) everything it was
+  #     told of when the peer goes, which covers a peer that is killed
+  #     outright (no `terminate/2`), one that ends `:normal` (a link
+  #     doesn't carry that), and a process that traps exits (the
+  #     connector and the handshake do, user code might).
+  #   * Messages from one process to another arrive in the order sent, so
+  #     the reaper hears of each process before it hears the peer went.
+  #   * `terminate/2` stops them itself, waits until they have gone, and
+  #     then stops the reaper: when a stop returns, nothing is left.
+  #   * An `authenticate:` runs in a process of its own
+  #     (`Hermetic.Callback`), which is linked to the connector or the
+  #     handshake that runs it, and goes with it.
+  #
+  # On an orderly stop (`:normal`, `:shutdown`, `{:shutdown, _}`) calls
+  # being answered are given `shutdown_grace_ms:` (5 s) to finish, and their
+  # answers are sent; then whatever is left is killed. A connection that
+  # drops kills its handlers at once: their answers have nowhere to go.
+  #
+  # A server's handshake (TLS, hello, proof, `authenticate:`, and the
+  # client's `:here` after it) is held to `handshake_timeout:` (10 s) in
+  # all, counted from when the connection was accepted; past it the
+  # connection is closed.
+  # Each side pings every `heartbeat_ms:` (15 s); nothing heard for
+  # `dead_after_ms:` (45 s) and the connection is dead, noticed at the next
+  # heartbeat, so within `dead_after_ms:` plus one `heartbeat_ms:`. A client that
+  # loses its connection dials again after a wait (`Hermetic.Backoff`),
+  # which starts again from the shortest once a connection has stayed up a
+  # whole heartbeat. A peer idle for `hibernate_after:` (15 s) hibernates,
+  # and one that handled a frame over 64 KB collects its garbage at once,
+  # so neither holds a big frame it is done with. A watcher
+  # (`Hermetic.watch/1`) hears the peer stop however it stops: one killed
+  # outright is heard by the watch's own monitor, since nothing of the
+  # peer's runs to say so.
   use GenServer
   require Logger
 
@@ -298,6 +298,10 @@ defmodule Hermetic.Peer do
       stop: nil,
       collect: false
     }
+
+    # Whoever watches this name (`Hermetic.watch/1`) watches this process
+    # now: one started again by its supervisor is heard as the first was.
+    Hermetic.Watch.arrived(if role == :client, do: opts.name)
 
     {:ok, state, {:continue, :start}}
   end
@@ -601,7 +605,7 @@ defmodule Hermetic.Peer do
   end
 
   # Dialing and the handshake happen in a process of their own, so this
-  # peer answers `info`, `monitor` and `call` (with :disconnected) however
+  # peer answers `info`, `watch` and `call` (with :disconnected) however
   # long a dead network takes to fail. The socket is handed over when the
   # handshake is done.
   defp connect(state) do
@@ -788,7 +792,7 @@ defmodule Hermetic.Peer do
   # ---- the API, from this side ----
 
   @impl true
-  def handle_call({:monitor, pid}, from, state), do: done(step(state, {:watch, from, pid}))
+  def handle_call({:watch, pid}, from, state), do: done(step(state, {:watch, from, pid}))
 
   def handle_call(:info, _from, state) do
     info = Map.put(Core.info(state.core, now()), :link, state.opts.transport)

@@ -89,13 +89,13 @@ defmodule Hermetic.TelemetryTest do
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",
-        port: Hermetic.port(l),
+        port: Hermetic.address(l),
         hello: %{id: "t"},
         backoff_ms: {10, 30}
       )
 
     on_exit(fn -> Hermetic.stop(c) end)
-    :ok = Hermetic.monitor(c)
+    Hermetic.watch(c)
     up(c)
     %{client: c}
   end
@@ -103,8 +103,8 @@ defmodule Hermetic.TelemetryTest do
   # The first word from monitor/1 can be :down, before it comes :up.
   defp up(c) do
     receive do
-      {:hermetic, ^c, :up} -> :ok
-      {:hermetic, ^c, :down} -> up(c)
+      {:hermetic, _, :up} -> :ok
+      {:hermetic, _, :down} -> up(c)
     after
       5_000 -> flunk("never came up")
     end

@@ -28,12 +28,12 @@ defmodule Hermetic.NotDistributionTest do
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",
-        port: Hermetic.port(listener),
+        port: Hermetic.address(listener),
         hello: %{id: "runner"}
       )
 
-    Hermetic.monitor(peer)
-    assert_receive {:hermetic, ^peer, :up}, 2_000
+    peer_ref = Hermetic.watch(peer)
+    assert_receive {:hermetic, ^peer_ref, :up}, 2_000
     assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
 
     # Still no node: no name, no cookie in use, no EPMD asked, no one known.

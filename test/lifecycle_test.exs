@@ -83,7 +83,7 @@ defmodule Hermetic.LifecycleTest do
       )
 
     listener = start_supervised!({Hermetic.Listener, opts}, id: make_ref())
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp connect(port, opts \\ []) do
@@ -103,7 +103,7 @@ defmodule Hermetic.LifecycleTest do
       )
 
     peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
-    assert eventually(fn -> Hermetic.info(peer).status == :up end)
+    assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
     peer
   end
 
@@ -155,8 +155,8 @@ defmodule Hermetic.LifecycleTest do
     {listener, port} = listen()
     client = connect(port)
     server = Hermetic.Test.Listening.whereis(listener, "c")
-    Hermetic.monitor(client)
-    assert_receive {:hermetic, ^client, :up}
+    client_ref = Hermetic.watch(client)
+    assert_receive {:hermetic, ^client_ref, :up}
 
     ref = Process.monitor(server)
     :ok = Hermetic.cast(client, :die)
@@ -165,8 +165,8 @@ defmodule Hermetic.LifecycleTest do
     # it cleanly (not with a crash), and the client comes back by itself.
     assert_receive {:DOWN, ^ref, :process, ^server, reason}, 1_000
     assert reason in [:normal, :shutdown]
-    assert_receive {:hermetic, ^client, :down}, 1_000
-    assert_receive {:hermetic, ^client, :up}, 2_000
+    assert_receive {:hermetic, ^client_ref, :down}, 1_000
+    assert_receive {:hermetic, ^client_ref, :up}, 2_000
 
     :ok = Hermetic.cast(client, {:note, "after"})
     assert_receive {:noted, "after"}, 500
@@ -178,11 +178,17 @@ defmodule Hermetic.LifecycleTest do
     assert {:ok, {:granted, 1}} = Hermetic.call(client, {:grant, "a"}, :infinity)
   end
 
-  test "a negative timeout is refused without crashing the peer and its connection" do
+  test "a bad timeout raises in the caller, and never reaches the peer" do
     {_listener, port} = listen()
     client = connect(port)
     ref = Process.monitor(client)
-    _ = Hermetic.call(client, {:grant, "a"}, -1)
+
+    for bad <- [-1, 1.5, :forever] do
+      assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.call(client, :x, bad) end
+      assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.cast(client, :x, bad) end
+      assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.sync(client, bad) end
+    end
+
     refute_receive {:DOWN, ^ref, _, _, _}, 300
   end
 
@@ -214,13 +220,13 @@ defmodule Hermetic.LifecycleTest do
   test "a peer whose writes block on a reader that stopped reading is still declared dead after dead_after" do
     port = deaf_server()
     client = connect(port, dead_after_ms: 400, heartbeat_ms: 100)
-    Hermetic.monitor(client)
-    assert_receive {:hermetic, ^client, :up}
+    client_ref = Hermetic.watch(client)
+    assert_receive {:hermetic, ^client_ref, :up}
 
     flood(client)
     # Silence alone should bring it down by ~500 ms. The peer is stuck in
     # gen_tcp.send (no send_timeout), so the heartbeat never runs.
-    assert_receive {:hermetic, ^client, :down}, 3_000
+    assert_receive {:hermetic, ^client_ref, :down}, 3_000
   end
 
   test "info/1 and monitor/1 keep their return types when the peer is slow to answer" do
@@ -229,18 +235,18 @@ defmodule Hermetic.LifecycleTest do
     flood(client)
     Process.sleep(500)
 
-    assert is_map(Hermetic.info(client))
-    assert :ok = Hermetic.monitor(client)
+    assert {:ok, %{}} = Hermetic.info(client)
+    Hermetic.watch(client)
   end
 
   test "watchers are told :down when the peer stops while up" do
     {_listener, port} = listen()
     client = connect(port)
-    Hermetic.monitor(client)
-    assert_receive {:hermetic, ^client, :up}
+    client_ref = Hermetic.watch(client)
+    assert_receive {:hermetic, ^client_ref, :up}
 
     GenServer.stop(client, :shutdown)
-    assert_receive {:hermetic, ^client, :down}, 500
+    assert_receive {:hermetic, ^client_ref, :down}, 500
   end
 
   test "stopping a peer normally does not leak its inbox process" do
@@ -303,6 +309,6 @@ defmodule Hermetic.LifecycleTest do
     ]
 
     peer = start_supervised!({Hermetic.Peer, opts ++ @fast}, id: make_ref())
-    assert eventually(fn -> Hermetic.info(peer).status == :up end, 100)
+    assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end, 100)
   end
 end

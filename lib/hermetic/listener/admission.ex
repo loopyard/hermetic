@@ -1,29 +1,28 @@
 defmodule Hermetic.Listener.Admission do
-  @moduledoc """
-  Which of a listener's peers are still in their handshake, and whether
-  one more connection may start its own: data only, no processes.
-
-  A connection that is accepted gets a peer, which is in its handshake
-  until it registers under an id (`Hermetic.Listener.Registry`) or goes.
-  It registers when its client says `:here`, after the handshake's last
-  frame; between the two it is arriving under the id it proved, and
-  still counted here. Until it registers it holds nothing, so those are
-  held to a number of their own, `max_handshakes:`, apart from how many
-  peers there may be: sockets that connect and say nothing, or stop
-  short of `:here`, can't use up the peers.
-
-  What it keeps true, each one checked in test/admission_test.exs:
-
-    * no more than `limit` are in their handshake at once: `admit/1`
-      refuses the next, and `admitted/2` takes one only below the limit;
-    * a peer leaves when its handshake is over (`settled/2`), however it
-      ended, and one that was not there changes nothing;
-    * when a connection registers under an id, every other one arriving
-      under that id is overtaken (`overtaken/3`), and stays so
-      (`overtaken?/2`): its client said `:here`, if it did, before the
-      one that registered had finished its handshake, so it is from
-      before it, and must not take the id from it.
-  """
+  @moduledoc false
+  # Which of a listener's peers are still in their handshake, and whether
+  # one more connection may start its own: data only, no processes.
+  #
+  # A connection that is accepted gets a peer, which is in its handshake
+  # until it registers under an id (`Hermetic.Listener.Registry`) or goes.
+  # It registers when its client says `:here`, after the handshake's last
+  # frame; between the two it is arriving under the id it proved, and
+  # still counted here. Until it registers it holds nothing, so those are
+  # held to a number of their own, `max_handshakes:`, apart from how many
+  # peers there may be: sockets that connect and say nothing, or stop
+  # short of `:here`, can't use up the peers.
+  #
+  # What it keeps true, each one checked in test/admission_test.exs:
+  #
+  #   * no more than `limit` are in their handshake at once: `admit/1`
+  #     refuses the next, and `admitted/2` takes one only below the limit;
+  #   * a peer leaves when its handshake is over (`settled/2`), however it
+  #     ended, and one that was not there changes nothing;
+  #   * when a connection registers under an id, every other one arriving
+  #     under that id is overtaken (`overtaken/3`), and stays so
+  #     (`overtaken?/2`): its client said `:here`, if it did, before the
+  #     one that registered had finished its handshake, so it is from
+  #     before it, and must not take the id from it.
 
   @typedoc """
   `handshaking`: the peers in their handshake, each `true`, `{:arriving,

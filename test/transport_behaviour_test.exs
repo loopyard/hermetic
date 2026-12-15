@@ -102,7 +102,7 @@ defmodule Hermetic.TransportBehaviourTest do
            ] ++ @fast_listener}
         )
 
-      port = Hermetic.port(listener)
+      port = Hermetic.address(listener)
 
       peer =
         start_supervised!(
@@ -117,9 +117,9 @@ defmodule Hermetic.TransportBehaviourTest do
            ] ++ @fast}
         )
 
-      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
       assert {:ok, {:you, "custom", :paid}} = Hermetic.call(peer, :me)
-      assert Hermetic.info(peer).link == Marked
+      assert Hermetic.Test.Peers.info(peer).link == Marked
 
       # A plain TCP client speaks unmarked frames: the listener's link
       # refuses its hello, and says so in a marked frame.

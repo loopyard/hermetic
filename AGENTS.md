@@ -1,10 +1,10 @@
 # Working on Hermetic
 
 Hermetic lets two Elixir applications that don't trust each other call, cast
-and monitor over a bad network, through a contract both sides share. It is
-two nodes talking. It is not clustering, not distributed Erlang, and not RPC:
-a call ends as *never sent*, *answered*, or *unknown*, and the caller is told
-which.
+and watch the connection over a bad network, through a contract both sides
+share. It is two nodes talking. It is not clustering, not distributed
+Erlang, and not RPC: a call ends as *never sent*, *answered*, or *unknown*,
+and the caller is told which.
 
 Read this file first, then the skill for the work in front of you.
 
@@ -27,7 +27,7 @@ when a module has no layer: a new module is given one there.
 | Rules: what must happen | `Casts`, `Calls`, `Running`, `Outbox`, `Backoff`, `Listener.Registry`, `Listener.Admission`, `Frame` | nothing of ours at all |
 | Core: what a connection decides | `Peer.Core` | the rules, and `Codec` to ask what may be said |
 | Link: what carries frames | `Transport.*`, `Authority` | nothing of the others |
-| Connection: what joins them | `Hermetic`, `Client`, `Peer`, `Listener` (and its `Acceptor` and `Registrar`), `Handshake`, `Callback`, `Options`, `Telemetry`, `Application` | all four |
+| Connection: what joins them | `Hermetic`, `Client`, `Peer`, `Listener` (and its `Acceptor` and `Registrar`), `Handshake`, `Callback`, `Options`, `Telemetry`, `Watch`, `Application` | all four |
 
 The rules and the core are pure functions: data in, data out, no process,
 no clock, no socket, no log, no dice. The same test holds them to it, by

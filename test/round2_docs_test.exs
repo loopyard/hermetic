@@ -81,26 +81,6 @@ defmodule Round2Docs.Relay.Router do
   cast(:revoke, Round2Docs.Relay.Revokes, :revoke)
 end
 
-defmodule Round2Docs.Moduledoc.Protocol do
-  @moduledoc false
-  # lib/hermetic.ex, as written.
-  use Hermetic.Contract
-  hello([region: {:string, max: 32}], from: :client)
-  call(:grant, [host: :string], from: :client, reply: [granted: [until: :integer], refused: []])
-  cast(:revoke, [host: :string], from: :server)
-end
-
-defmodule Round2Docs.Moduledoc.Revokes do
-  @moduledoc false
-  def revoke(_host), do: :ok
-end
-
-defmodule Round2Docs.Moduledoc.RelayRouter do
-  @moduledoc false
-  use Hermetic.Router, contract: Round2Docs.Moduledoc.Protocol, role: :client
-  cast(:revoke, Round2Docs.Moduledoc.Revokes, :revoke)
-end
-
 defmodule Round2Docs.Plain do
   @moduledoc false
   use Hermetic.Contract, name: "round2.plain"
@@ -155,7 +135,7 @@ defmodule Hermetic.Round2DocsTest do
     end
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp listen(opts) do
     defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
@@ -165,7 +145,7 @@ defmodule Hermetic.Round2DocsTest do
         id: make_ref()
       )
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -251,25 +231,17 @@ defmodule Hermetic.Round2DocsTest do
       assert result == :started, "README's connect is refused: #{why(result)}"
     end
 
-    # lib/hermetic.ex:12-30 (Hermetic moduledoc)
-    #   use Hermetic.Contract  (no hello)
-    #   {:ok, mothership} = Hermetic.connect(contract: Relay.Protocol, router: Relay.Router,
-    #     host: "mothership.example", port: 4100, hello: %{token: "...", region: "sjc"})
-    # A contract that describes no hello takes only %{} (lib/hermetic/contract.ex:56),
-    # so this hello raises; and "mothership.example" over :tcp is refused
-    # as plaintext. The sample also puts a token in a hello, which
-    # contract.ex:60 says secrets don't belong in.
+    # The Hermetic moduledoc: the README's coffee shops, the same contract
+    # and the same client, with no transport: (so TLS) and a secret.
     test "Hermetic moduledoc: the client dials as written" do
       result =
         start_quietly(Hermetic.Peer,
-          contract: Round2Docs.Moduledoc.Protocol,
-          router: Round2Docs.Moduledoc.RelayRouter,
-          host: "mothership.example",
+          contract: Round2Docs.Coffee.Protocol,
+          router: Round2Docs.Coffee.Shop,
+          host: "hq.example",
           port: 4100,
-          transport: :tls,
-          socket: [cacertfile: "ca.pem"],
           secret: @secret,
-          hello: %{region: "sjc"}
+          hello: %{shop: "Main Street"}
         )
 
       assert result == :started, "the moduledoc's connect raises: #{why(result)}"
@@ -424,7 +396,7 @@ defmodule Hermetic.Round2DocsTest do
       client = dial(port, contract: V2)
 
       assert eventually(fn -> up?(client) end, 50)
-      assert [_ | _] = Hermetic.info(client).shared
+      assert [_ | _] = Hermetic.Test.Peers.info(client).shared
     end
   end
 
@@ -464,35 +436,31 @@ defmodule Hermetic.Round2DocsTest do
           id: make_ref()
         )
 
-      Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, now}
-      if now == :down, do: assert_receive({:hermetic, ^peer, :up}, 2_000)
+      peer_ref = Hermetic.watch(peer)
+      assert_receive {:hermetic, ^peer_ref, now}
+      if now == :down, do: assert_receive({:hermetic, ^peer_ref, :up}, 2_000)
       up_at = System.monotonic_time(:millisecond)
 
-      assert_receive {:hermetic, ^peer, :down}, 5_000
+      assert_receive {:hermetic, ^peer_ref, :down}, 5_000
       silent_for = System.monotonic_time(:millisecond) - up_at
 
       assert silent_for <= dead_after + 1_000 + 250,
              "declared down after #{silent_for} ms of silence; dead_after is #{dead_after} ms"
     end
 
-    # docs/spec.md:39 (F2)
+    # docs/spec.md (F2)
     #   "Every watcher hears every change, including the peer itself ending."
-    # monitor/1 adds the watcher to the peer's own state and the peer
-    # tells it from terminate/2 (peer.ex:654-655). A peer that is killed
-    # (a supervisor's brutal_kill, Process.exit(pid, :kill), an OOM kill)
-    # runs no terminate, and its watchers hear nothing, ever: they still
-    # think it :up.
-    test "F2: a peer killed outright can't tell its watchers; Process.monitor can" do
+    # A peer that is killed (a supervisor's brutal_kill, Process.exit(pid,
+    # :kill), an OOM kill) runs no terminate, so it can't say so itself:
+    # the watch monitors it, and says :down for it.
+    test "F2: a peer killed outright is heard by its watchers" do
       {_listener, peer} = memory_pair()
-      :ok = Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, :up}
-      ref = Process.monitor(peer)
+      peer_ref = Hermetic.watch(peer)
+      assert_receive {:hermetic, ^peer_ref, :up}
 
       Process.exit(peer, :kill)
 
-      assert_receive {:DOWN, ^ref, :process, ^peer, :killed}, 1_000
-      refute_received {:hermetic, ^peer, :down}
+      assert_receive {:hermetic, ^peer_ref, :down}, 1_000
     end
   end
 
@@ -576,7 +544,7 @@ defmodule Hermetic.Round2DocsTest do
 
       case result do
         {:ok, listener} ->
-          {:ok, {ip, _}} = :inet.sockname(Hermetic.Test.Listening.state(listener).listen.socket)
+          {:ok, {ip, _}} = :inet.sockname(Hermetic.Test.Listening.socket(listener).socket)
           GenServer.stop(listener)
 
           assert Hermetic.Transport.loopback?(ip),
@@ -722,8 +690,8 @@ defmodule Hermetic.Round2DocsTest do
         )
 
       assert eventually(fn -> up?(client) end)
-      :ok = Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :up}
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
 
       # Under the cap: fine. Over it, as one frame (written on the
       # client's socket by hand, past its own contract check): the server
@@ -734,7 +702,7 @@ defmodule Hermetic.Round2DocsTest do
         send_raw_over(client, {:cast, 1, {:shout, String.duplicate("x", 5_000)}})
       end)
 
-      assert_receive {:hermetic, ^client, :down}, 2_000
+      assert_receive {:hermetic, ^client_ref, :down}, 2_000
     end
 
     # docs/evolving.md:61-75: the sample test, run.

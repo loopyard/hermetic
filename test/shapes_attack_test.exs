@@ -117,7 +117,7 @@ defmodule Hermetic.ShapesAttackTest do
         id: make_ref()
       )
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -133,7 +133,7 @@ defmodule Hermetic.ShapesAttackTest do
     end
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp server_peers(listener) do
     sup = Hermetic.Test.Listening.peer_sup(listener)
@@ -231,8 +231,8 @@ defmodule Hermetic.ShapesAttackTest do
       [server] = server_peers(listener)
       # Fixed: shapes compare digests of the exact bytes, so 1 and 1.0
       # differ, :pick is shared by neither, and it is never sent.
-      refute :pick in Hermetic.info(client).shared
-      refute :pick in Hermetic.info(server).shared
+      refute :pick in Hermetic.Test.Peers.info(client).shared
+      refute :pick in Hermetic.Test.Peers.info(server).shared
       assert {:error, :not_shared} = Hermetic.call(client, {:pick, 1})
     end
 
@@ -511,8 +511,8 @@ defmodule Hermetic.ShapesAttackTest do
       assert {:error, :not_shared} = Hermetic.call(client, {:grant, "a", "b"})
       # Even an argument list that would fit the other side's :grant.
       assert {:error, {:invalid, _}} = Hermetic.call(client, {:grant, "a"})
-      assert Hermetic.info(client).shared == Hermetic.info(server).shared
-      refute :grant in Hermetic.info(server).shared
+      assert Hermetic.Test.Peers.info(client).shared == Hermetic.Test.Peers.info(server).shared
+      refute :grant in Hermetic.Test.Peers.info(server).shared
     end
   end
 

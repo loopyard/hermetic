@@ -475,6 +475,9 @@ defmodule Hermetic.Conformance.Core do
       for {c, answer, about} <- acc.replies do
         case answer do
           {:ok, {:ok, n}} -> {c, :ok, "c#{n}"}
+          # The model has one busy: the code tells the other side's apart
+          # from its own, which is what a caller is given, not the wire.
+          {:error, {:remote, :busy}} -> {c, {:error, :busy}, about || c}
           {:error, reason} -> {c, {:error, reason}, about || c}
         end
       end

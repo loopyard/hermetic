@@ -285,7 +285,8 @@ defmodule Hermetic.PeerCoreTest do
         replies(effects)
       end
 
-      assert answer.({:fail, 0, :busy}) == [a: {:error, :busy}]
+      # The other side's busy is its word, told apart from this side's.
+      assert answer.({:fail, 0, :busy}) == [a: {:error, {:remote, :busy}}]
       assert answer.({:fail, 0, :timeout}) == [a: {:error, :timeout}]
       assert answer.({:fail, 0, :disconnected}) == [a: {:error, :failed}]
       assert answer.({:reply, 0, {:nonsense, 1}}) == [a: {:error, :bad_reply}]

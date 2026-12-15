@@ -33,7 +33,7 @@ defmodule Hermetic.ListenerTest do
         id: make_ref()
       )
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -52,7 +52,7 @@ defmodule Hermetic.ListenerTest do
   defp served?(port, opts) do
     peer = dial(port, opts)
 
-    eventually(fn -> Hermetic.info(peer).status == :up end) and
+    eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end) and
       Hermetic.call(peer, :me) == {:ok, {:you, "honest", :paid}}
   end
 
@@ -74,7 +74,7 @@ defmodule Hermetic.ListenerTest do
       {_listener, port} = listen(transport: :tls, socket: server_tls())
       peer = dial(port, transport: :tls, socket: [verify: :verify_peer, cacerts: []])
       Process.sleep(300)
-      assert Hermetic.info(peer).status == :down
+      assert Hermetic.Test.Peers.info(peer).status == :down
     end
 
     test "a port scan (connect, then close) does not stop it accepting" do

@@ -1,20 +1,19 @@
 defmodule Hermetic.Calls do
-  @moduledoc """
-  The calls one connection is waiting on, as data: who asked each, and
-  under which number. No process, no timers, no socket: `Hermetic.Peer`
-  does what these functions say.
-
-  What it keeps true, each one a law in `laws/calls_laws_test.exs`:
-
-    * a call is answered at most once: whatever takes it (`answered/2`,
-      a timeout, its caller dying, the connection ending) takes it out,
-      and a second answer under the same number finds nothing;
-    * when a connection ends, `ended/1` gives back every call still
-      waiting and leaves none, so nothing is carried into the next one;
-    * a number is never used twice, on this connection or a later one,
-      so an answer that arrives late can't be taken for another call's;
-    * no more than `limit` wait at once.
-  """
+  @moduledoc false
+  # The calls one connection is waiting on, as data: who asked each, and
+  # under which number. No process, no timers, no socket: `Hermetic.Peer`
+  # does what these functions say.
+  #
+  # What it keeps true, each one a law in `laws/calls_laws_test.exs`:
+  #
+  #   * a call is answered at most once: whatever takes it (`answered/2`,
+  #     a timeout, its caller dying, the connection ending) takes it out,
+  #     and a second answer under the same number finds nothing;
+  #   * when a connection ends, `ended/1` gives back every call still
+  #     waiting and leaves none, so nothing is carried into the next one;
+  #   * a number is never used twice, on this connection or a later one,
+  #     so an answer that arrives late can't be taken for another call's;
+  #   * no more than `limit` wait at once.
 
   @type ref :: non_neg_integer()
 

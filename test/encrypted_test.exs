@@ -30,18 +30,18 @@ defmodule Hermetic.EncryptedTest do
         contract: Greeting,
         transport: :tls,
         host: "127.0.0.1",
-        port: Hermetic.port(listener),
+        port: Hermetic.address(listener),
         hello: %{id: "runner"}
       ] ++ opts
     )
   end
 
   defp up(peer) do
-    Hermetic.monitor(peer)
+    peer_ref = Hermetic.watch(peer)
 
     receive do
-      {:hermetic, ^peer, :up} -> :up
-      {:hermetic, ^peer, {:down, why}} -> {:down, why}
+      {:hermetic, ^peer_ref, :up} -> :up
+      {:hermetic, ^peer_ref, {:down, why}} -> {:down, why}
     after
       1_500 -> :nothing
     end
@@ -52,14 +52,14 @@ defmodule Hermetic.EncryptedTest do
     {:ok, peer} = connect(listener, secret: @secret)
     assert up(peer) == :up
     assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
-    assert %{link: :tls} = Hermetic.info(peer)
+    assert {:ok, %{link: :tls}} = Hermetic.info(peer)
   end
 
   test "what goes over the wire is TLS 1.3, not the frames" do
     {:ok, listener} = listen(secret: @secret)
 
     {:ok, plain} =
-      :gen_tcp.connect(~c"127.0.0.1", Hermetic.port(listener), [:binary, active: false])
+      :gen_tcp.connect(~c"127.0.0.1", Hermetic.address(listener), [:binary, active: false])
 
     # A plain Hermetic hello is no TLS record: the listener answers with an alert, or closes.
     :ok = :gen_tcp.send(plain, <<0, 0, 0, 5, "hello">>)
@@ -75,7 +75,7 @@ defmodule Hermetic.EncryptedTest do
     {:ok, listener} = listen(secret: @secret)
     {:ok, peer} = connect(listener, secret: String.duplicate("x", 32))
     refute up(peer) == :up
-    refute Hermetic.info(peer).status == :up
+    refute Hermetic.Test.Peers.info(peer).status == :up
   end
 
   test "each listener makes its own certificate, and the client is shown it" do
@@ -141,13 +141,13 @@ defmodule Hermetic.EncryptedTest do
         Hermetic.connect(
           contract: Greeting,
           host: "127.0.0.1",
-          port: Hermetic.port(listener),
+          port: Hermetic.address(listener),
           secret: @secret,
           hello: %{id: "runner"}
         )
 
       assert up(peer) == :up
-      assert Hermetic.info(peer).link == :tls
+      assert Hermetic.Test.Peers.info(peer).link == :tls
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
     end
 

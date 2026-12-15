@@ -1107,16 +1107,16 @@ defmodule Hermetic.HandshakeModelTest do
             contract: Greeting,
             transport: :tls,
             host: "127.0.0.1",
-            port: Hermetic.port(listener),
+            port: Hermetic.address(listener),
             hello: %{id: "c"}
           ] ++ opts
         )
 
-      Hermetic.monitor(peer)
+      peer_ref = Hermetic.watch(peer)
 
       up =
         receive do
-          {:hermetic, ^peer, :up} -> true
+          {:hermetic, ^peer_ref, :up} -> true
         after
           1_500 -> false
         end
