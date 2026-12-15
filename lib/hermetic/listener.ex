@@ -208,25 +208,48 @@ defmodule Hermetic.Listener.Registrar do
   # tries would then be three failures, and a supervisor that gives up.
   # So each listener says what it was asked to listen at, and under which
   # supervisor; one that finds its address in use, held by a listener
-  # whose supervisor is dead, waits for it to go, this long at most. An
-  # address anything else holds is an error at once.
-  @address_ms 2_000
+  # whose supervisor is dead, waits for that listener to go. It waits on
+  # the going itself, not on a clock: a busy machine can take seconds to
+  # get round to it. The clock is only the most it will wait. An address
+  # anything else holds is an error at once.
+  @address_ms 30_000
   @address_step 10
 
-  defp listen(kind, opts, sup, left \\ @address_ms) do
+  defp listen(kind, opts, sup) do
     asked = {kind, Keyword.get(opts, :port, 0), Keyword.take(opts, [:ip, :address, :path])}
+    listen(kind, opts, sup, asked, nil, true)
+  end
 
+  # `until`: nil until a predecessor has been seen going; from then, when
+  # to give up. `again`: whether an address found taken by no one going
+  # is asked for once more: its holder can have been a predecessor that
+  # went between the link looking and this looking.
+  defp listen(kind, opts, sup, asked, until, again) do
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
         {:ok, _} = Elixir.Registry.register(Hermetic.Listening, asked, sup)
         {:ok, listen}
 
       {:error, :eaddrinuse} = taken ->
-        if left > 0 and going?(asked) do
-          Process.sleep(@address_step)
-          listen(kind, opts, sup, left - @address_step)
-        else
-          taken
+        now = System.monotonic_time(:millisecond)
+        going = going(asked)
+
+        cond do
+          going != [] ->
+            until = until || now + @address_ms
+            gone(going, max(until - now, 0))
+            if now < until, do: listen(kind, opts, sup, asked, until, again), else: taken
+
+          # Its predecessor has gone; what it held follows a moment after.
+          until != nil and now < until ->
+            Process.sleep(@address_step)
+            listen(kind, opts, sup, asked, until, again)
+
+          again ->
+            listen(kind, opts, sup, asked, until, false)
+
+          true ->
+            taken
         end
 
       error ->
@@ -234,12 +257,29 @@ defmodule Hermetic.Listener.Registrar do
     end
   end
 
-  # Whether a listener of this BEAM's, asked for the same, is on its way
-  # out: its supervisor dead, and itself not yet.
-  defp going?(asked) do
-    Hermetic.Listening
-    |> Elixir.Registry.lookup(asked)
-    |> Enum.any?(fn {_registrar, sup} -> not Process.alive?(sup) end)
+  # The listeners of this BEAM's, asked for the same, that are on their
+  # way out: each with its supervisor dead, and itself not yet.
+  defp going(asked) do
+    for {registrar, sup} <- Elixir.Registry.lookup(Hermetic.Listening, asked),
+        not Process.alive?(sup),
+        do: registrar
+  end
+
+  # Wait for each to be gone, `ms` at most in all.
+  defp gone(registrars, ms) do
+    until = System.monotonic_time(:millisecond) + ms
+
+    for registrar <- registrars do
+      ref = Process.monitor(registrar)
+
+      receive do
+        {:DOWN, ^ref, :process, _, _} -> :ok
+      after
+        max(until - System.monotonic_time(:millisecond), 0) -> Process.demonitor(ref, [:flush])
+      end
+    end
+
+    :ok
   end
 
   @impl true

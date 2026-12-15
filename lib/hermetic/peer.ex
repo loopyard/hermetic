@@ -228,7 +228,7 @@ defmodule Hermetic.Peer do
   def limits!(opts) do
     limits = %{
       shutdown_grace: Keyword.get(opts, :shutdown_grace, @grace),
-      max_cast_bytes: Keyword.get(opts, :max_cast_bytes, @cast_bytes),
+      max_cast_bytes: Keyword.get(opts, :max_cast_bytes, at_least_a_frame(@cast_bytes, opts)),
       max_handshakes: Keyword.get(opts, :max_handshakes, @handshakes),
       handshake_timeout: Keyword.get(opts, :handshake_timeout, @handshake_ms)
     }
@@ -245,7 +245,7 @@ defmodule Hermetic.Peer do
     end
 
     # A frame that could never be queued would be :busy for ever.
-    queue = Keyword.get(opts, :max_send_queue, @send_queue)
+    queue = send_queue(opts)
     frame = Hermetic.Transport.Options.max_frame(opts)
 
     if is_integer(queue) and is_integer(frame) and queue < frame,
@@ -259,6 +259,16 @@ defmodule Hermetic.Peer do
     # Never more slots for handshakes than for peers: each is a peer.
     %{limits | max_handshakes: min(limits.max_handshakes, Keyword.get(opts, :max_peers, 1_000))}
   end
+
+  # With a `max_frame:` bigger than the usual queue or cast window, the
+  # default for each is one frame: or the biggest message allowed could
+  # never be sent, and raising one limit would mean having to know of two
+  # more. A limit that is said is kept as said.
+  defp send_queue(opts),
+    do: Keyword.get(opts, :max_send_queue, at_least_a_frame(@send_queue, opts))
+
+  defp at_least_a_frame(default, opts),
+    do: max(default, Hermetic.Transport.Options.max_frame(opts))
 
   @doc false
   # Everything about `opts` that can be wrong before a connection: a
@@ -374,7 +384,7 @@ defmodule Hermetic.Peer do
         max_calls: Keyword.get(opts, :max_calls, 100),
         max_casts: Keyword.get(opts, :max_casts, @window),
         max_cast_bytes: limits.max_cast_bytes,
-        max_send_queue: Keyword.get(opts, :max_send_queue, @send_queue),
+        max_send_queue: send_queue(opts),
         call_timeout: Keyword.get(opts, :call_timeout, @call_ms),
         cast_timeout: Keyword.get(opts, :cast_timeout, @cast_ms),
         heartbeat: Keyword.get(opts, :heartbeat, 15_000),
