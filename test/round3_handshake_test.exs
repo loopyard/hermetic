@@ -588,7 +588,7 @@ defmodule Hermetic.Round3HandshakeTest do
       case r do
         {:ok, listener} ->
           {:ok, {address, _}} =
-            Hermetic.Test.Listening.state(listener).listen.socket |> :inet.sockname()
+            Hermetic.Test.Listening.socket(listener).socket |> :inet.sockname()
 
           GenServer.stop(listener)
           assert address == {127, 0, 0, 1}

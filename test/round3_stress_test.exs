@@ -454,13 +454,16 @@ defmodule Hermetic.Round3StressTest do
     # Transport.unlisten(:local): skip the file and the Registry when
     # sockname fails, and remember the path from listen instead of
     # asking the socket for it.
-    test "a listener whose listening socket is gone stops as {:shutdown, {:not_accepting, _}}" do
+    # Since #36 the acceptor finding the socket closed ends the listener
+    # through the supervisor's automatic shutdown, whose reason is
+    # :shutdown; the acceptor logs why.
+    test "a listener whose listening socket is gone stops as :shutdown" do
       Process.flag(:trap_exit, true)
 
       memory =
         (fn ->
            {:ok, l} = Hermetic.Listener.start_link(server(transport: :memory, address: address()))
-           %{listen: %Transport{socket: {listen_pid, _}}} = Hermetic.Test.Listening.state(l)
+           %Transport{socket: {listen_pid, _}} = Hermetic.Test.Listening.socket(l)
            Process.exit(listen_pid, :kill)
 
            receive do
@@ -475,7 +478,7 @@ defmodule Hermetic.Round3StressTest do
       local =
         (fn ->
            {:ok, l} = Hermetic.Listener.start_link(server(transport: :local, path: path))
-           %{listen: %Transport{socket: socket}} = Hermetic.Test.Listening.state(l)
+           %Transport{socket: socket} = Hermetic.Test.Listening.socket(l)
            :gen_tcp.close(socket)
 
            receive do
@@ -487,7 +490,7 @@ defmodule Hermetic.Round3StressTest do
 
       bad =
         for {kind, reason} <- [memory: memory, local: local],
-            not match?({:shutdown, {:not_accepting, _}}, reason),
+            reason != :shutdown,
             do: {kind, reason}
 
       file_left = File.exists?(path)

@@ -160,7 +160,7 @@ defmodule Hermetic.ArrivingTest do
       refute_received {:hermetic, _, :replaced}
       refute_received {:hermetic, _, :down}
       assert until(fn -> server_peers(l) == [live] end)
-      assert Listening.state(l).admission.handshaking == %{}
+      assert Listening.rules(l).admission.handshaking == %{}
     end
 
     test "is held to max_handshakes until it says :here" do
@@ -170,14 +170,14 @@ defmodule Hermetic.ArrivingTest do
       {s, {:ready, nil}} =
         Wire.handshake(port, contract: Greeting, hello: %{id: "a"}, here: false)
 
-      assert map_size(Listening.state(l).admission.handshaking) == 1
+      assert map_size(Listening.rules(l).admission.handshaking) == 1
 
       # No room for another while it has not arrived.
       other = Wire.open(port)
       assert {:error, :closed} = :gen_tcp.recv(other, 0, 2_000)
 
       :ok = Wire.send_term(s, Wire.here())
-      assert until(fn -> Listening.state(l).admission.handshaking == %{} end)
+      assert until(fn -> Listening.rules(l).admission.handshaking == %{} end)
       assert [{"a", _}] = Hermetic.peers(l)
     end
 
@@ -215,7 +215,7 @@ defmodule Hermetic.ArrivingTest do
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(c, :me)
       refute_received {:hermetic, _, :replaced}
       refute_received {:hermetic, _, :down}
-      assert Listening.state(l).admission.handshaking == %{}
+      assert Listening.rules(l).admission.handshaking == %{}
     end
 
     test "is closed by any frame but :here, as not an envelope" do

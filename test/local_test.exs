@@ -129,7 +129,7 @@ defmodule Hermetic.LocalTest do
       {:ok, listener} = listen(port: 0)
 
       assert {:ok, {{127, 0, 0, 1}, _}} =
-               :inet.sockname(Hermetic.Test.Listening.state(listener).listen.socket)
+               :inet.sockname(Hermetic.Test.Listening.socket(listener).socket)
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn -> listen(port: 0, ip: "0.0.0.0") end)

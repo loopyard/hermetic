@@ -295,7 +295,7 @@ defmodule Hermetic.AuditTest do
       Process.exit(again, :kill)
       assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
 
-      %{away: %{"x" => last}} = Hermetic.Test.Listening.state(listener)
+      %{away: %{"x" => last}} = Hermetic.Test.Listening.rules(listener).registry
       send(registrar, {:forget, "x", make_ref()})
 
       assert {:error, :replaced} =
@@ -780,26 +780,28 @@ defmodule Hermetic.AuditTest do
       assert message =~ "role:"
     end
 
-    test "a listener says where it listens even once its socket has gone" do
+    test "a listener says where it listens until it stops, even once its socket has gone" do
       Process.flag(:trap_exit, true)
       {:ok, listener} = Hermetic.listen(contract: V1, transport: :tcp, anyone: true, port: 0)
       port = Hermetic.address(listener)
       assert is_integer(port)
 
-      # The listener's registrar answers where it listens.
-      registrar = Hermetic.Test.Listening.registrar(listener)
-      %{listen: listen} = Hermetic.Test.Listening.state(listener)
-      :sys.suspend(registrar)
-      # Asked first, so the question is ahead of the acceptor's word.
-      task = Task.async(fn -> Hermetic.address(listener) end)
+      # Where it listens is read from Hermetic.Listeners, not asked of
+      # the socket: closed under it, the listener still says where until
+      # its acceptor notices and it stops.
+      acceptor = Hermetic.Test.Listening.acceptor(listener)
+      :erlang.suspend_process(acceptor)
+      Hermetic.Transport.close(Hermetic.Test.Listening.socket(listener))
+      assert Hermetic.address(listener) == port
 
-      assert eventually(fn ->
-               Process.info(registrar, :message_queue_len) == {:message_queue_len, 1}
-             end)
+      log =
+        capture_log(fn ->
+          :erlang.resume_process(acceptor)
+          assert_receive {:EXIT, ^listener, :shutdown}, 5_000
+        end)
 
-      Hermetic.Transport.close(listen)
-      :sys.resume(registrar)
-      assert Task.await(task) == port
+      assert log =~ "listening socket closed"
+      assert Hermetic.address(listener) == nil
     end
   end
 end
