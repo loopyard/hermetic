@@ -8,8 +8,8 @@ defmodule Hermetic.ListenerTest do
 
   alias Hermetic.Test.{Greeting, GreetingRouter}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @tls Path.expand("support/tls", __DIR__)
 
   defp server_tls, do: [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"]
@@ -66,19 +66,19 @@ defmodule Hermetic.ListenerTest do
 
   describe "over TLS" do
     test "a client that checks the certificate is served" do
-      {_listener, port} = listen(transport: :ssl, socket: server_tls())
-      assert served?(port, transport: :ssl, socket: client_tls())
+      {_listener, port} = listen(transport: :tls, socket: server_tls())
+      assert served?(port, transport: :tls, socket: client_tls())
     end
 
     test "a client that does not trust the certificate is not" do
-      {_listener, port} = listen(transport: :ssl, socket: server_tls())
-      peer = dial(port, transport: :ssl, socket: [verify: :verify_peer, cacerts: []])
+      {_listener, port} = listen(transport: :tls, socket: server_tls())
+      peer = dial(port, transport: :tls, socket: [verify: :verify_peer, cacerts: []])
       Process.sleep(300)
       assert Hermetic.info(peer).status == :down
     end
 
     test "a port scan (connect, then close) does not stop it accepting" do
-      {listener, port} = listen(transport: :ssl, socket: server_tls())
+      {listener, port} = listen(transport: :tls, socket: server_tls())
 
       for _ <- 1..5 do
         {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary])
@@ -87,11 +87,11 @@ defmodule Hermetic.ListenerTest do
 
       Process.sleep(100)
       assert Process.alive?(listener)
-      assert served?(port, transport: :ssl, socket: client_tls())
+      assert served?(port, transport: :tls, socket: client_tls())
     end
 
     test "connections that never start TLS do not hold up anyone else" do
-      {_listener, port} = listen(transport: :ssl, socket: server_tls())
+      {_listener, port} = listen(transport: :tls, socket: server_tls())
 
       idle =
         for _ <- 1..20 do
@@ -99,12 +99,12 @@ defmodule Hermetic.ListenerTest do
           s
         end
 
-      assert served?(port, transport: :ssl, socket: client_tls())
+      assert served?(port, transport: :tls, socket: client_tls())
       Enum.each(idle, &:gen_tcp.close/1)
     end
 
     test "a connection that never starts TLS is closed after the hello timeout" do
-      {_listener, port} = listen(transport: :ssl, socket: server_tls())
+      {_listener, port} = listen(transport: :tls, socket: server_tls())
       {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 7_000)
     end

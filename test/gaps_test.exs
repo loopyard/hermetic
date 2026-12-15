@@ -67,7 +67,7 @@ defmodule Hermetic.GapsTest do
         host: "127.0.0.1",
         port: if(l, do: Hermetic.port(l)),
         secret: @secret,
-        backoff: {20, 100}
+        backoff_ms: {20, 100}
       ]
       |> Keyword.merge(opts)
       |> Enum.reject(fn {_k, v} -> v == nil end)
@@ -97,10 +97,16 @@ defmodule Hermetic.GapsTest do
   defp server_peers(l),
     do: for({_, pid, _, _} <- DynamicSupervisor.which_children(Listening.peer_sup(l)), do: pid)
 
+  # Refused options raise in the caller; a refusal that needs the started
+  # process (a secret given as a function) is its start's error.
   defp start_error(fun) do
     Process.flag(:trap_exit, true)
 
-    case fun.() do
+    case (try do
+            fun.()
+          rescue
+            error in ArgumentError -> {:error, {error, __STACKTRACE__}}
+          end) do
       {:error, {%ArgumentError{message: message}, _}} -> {:argument, message}
       {:error, {{%ArgumentError{message: message}, _}, _}} -> {:argument, message}
       {:ok, pid} -> {:started, pid}
@@ -124,7 +130,7 @@ defmodule Hermetic.GapsTest do
 
       log =
         capture_log(fn ->
-          c = connect(l, backoff: {5_000, 5_000})
+          c = connect(l, backoff_ms: {5_000, 5_000})
           assert_receive {:authenticating, callback}, 2_000
           [server] = server_peers(l)
           # Something that makes each side crash handling the message that
@@ -316,11 +322,11 @@ defmodule Hermetic.GapsTest do
             max_calls: nil,
             max_casts: 0,
             max_casts: -1,
-            max_frame: :lots,
-            heartbeat: 1.5,
+            max_frame_bytes: :lots,
+            heartbeat_ms: 1.5,
             send_timeout: "1s",
             max_waiting: 0,
-            backoff: {0, 10},
+            backoff_ms: {0, 10},
             hibernate_after: -1
           ] do
         assert {:argument, message} =
@@ -389,7 +395,7 @@ defmodule Hermetic.GapsTest do
           port: port,
           secret: nil,
           anyone: true,
-          backoff: {5_000, 5_000}
+          backoff_ms: {5_000, 5_000}
         )
 
       {:ok, s} = :gen_tcp.accept(ls, 2_000)
@@ -474,7 +480,7 @@ defmodule Hermetic.GapsTest do
   describe "9. backoff" do
     test "the attempt count resets only after a whole heartbeat up" do
       l = listen()
-      c = connect(l, heartbeat: 10_000, dead_after: 30_000)
+      c = connect(l, heartbeat_ms: 10_000, dead_after_ms: 30_000)
       assert up(c)
       :sys.replace_state(c, &put_in(&1.core.attempt, 7))
       send(c, :heartbeat)
@@ -523,8 +529,8 @@ defmodule Hermetic.GapsTest do
 
   describe "10. memory" do
     test "idle peers do not hold the big frames they handled" do
-      l = listen(max_frame: 2_100_000)
-      clients = for _ <- 1..4, do: connect(l, max_frame: 2_100_000, hibernate_after: 200)
+      l = listen(max_frame_bytes: 2_100_000)
+      clients = for _ <- 1..4, do: connect(l, max_frame_bytes: 2_100_000, hibernate_after: 200)
       assert Enum.all?(clients, &up/1)
 
       for c <- clients, do: :ok = Hermetic.cast(c, {:blob, :crypto.strong_rand_bytes(1_500_000)})
@@ -604,24 +610,28 @@ defmodule Hermetic.GapsTest do
     Process.flag(:trap_exit, true)
     secret = String.duplicate("s", 32)
 
-    assert {:error, {%ArgumentError{message: "max_peers: is not an option of a client"}, _}} =
-             Hermetic.connect(
-               contract: Hermetic.Test.Greeting,
-               host: "127.0.0.1",
-               port: 1,
-               hello: %{id: "runner"},
-               secret: secret,
-               max_peers: 10
-             )
+    assert %ArgumentError{message: "max_peers: is not an option of a client"} =
+             assert_raise(ArgumentError, fn ->
+               Hermetic.connect(
+                 contract: Hermetic.Test.Greeting,
+                 host: "127.0.0.1",
+                 port: 1,
+                 hello: %{id: "runner"},
+                 secret: secret,
+                 max_peers: 10
+               )
+             end)
 
-    assert {:error, {%ArgumentError{message: "backoff: is not an option of a listener"}, _}} =
-             Hermetic.listen(
-               contract: Hermetic.Test.Greeting,
-               router: Hermetic.Test.GreetingRouter,
-               port: 0,
-               hello: %{site: "here"},
-               secret: secret,
-               backoff: {1, 2}
-             )
+    assert %ArgumentError{message: "backoff_ms: is not an option of a listener"} =
+             assert_raise(ArgumentError, fn ->
+               Hermetic.listen(
+                 contract: Hermetic.Test.Greeting,
+                 router: Hermetic.Test.GreetingRouter,
+                 port: 0,
+                 hello: %{site: "here"},
+                 secret: secret,
+                 backoff_ms: {1, 2}
+               )
+             end)
   end
 end

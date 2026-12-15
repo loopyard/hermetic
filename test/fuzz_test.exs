@@ -16,8 +16,8 @@ defmodule Hermetic.FuzzTest do
   alias Hermetic.Test.{Greeting, GreetingRouter}
 
   @secret :crypto.strong_rand_bytes(32)
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @runs String.to_integer(System.get_env("FUZZ_RUNS", "150"))
 
   defp listen(opts) do

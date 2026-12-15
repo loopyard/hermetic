@@ -9,7 +9,7 @@ defmodule Hermetic.Transport.InMemory do
   you trust.
 
   A listener's socket is its process and the frame cap of the ends it
-  accepts, `{listen, max_frame}`.
+  accepts, `{listen, max_frame_bytes}`.
   """
 
   @behaviour Hermetic.Transport

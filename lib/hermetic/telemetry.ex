@@ -24,7 +24,7 @@ defmodule Hermetic.Telemetry do
       `:bad_reply`).
     * `[:hermetic, :handler, :timeout]`: a handler of this side's ran past
       its time and was stopped: a call's past its caller's deadline or
-      `call_timeout:`, a cast's past `cast_timeout:` (which also closes
+      `call_handler_timeout:`, a cast's past `cast_handler_timeout:` (which also closes
       the connection as `:stuck`). Measurements: `%{count: 1}`.
       Metadata: `:name`, `:role`, `:id`, `:what` (`:call` or `:cast`),
       `:message`.

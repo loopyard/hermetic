@@ -91,3 +91,18 @@ These change what an application writes, not what goes on the wire: a peer with 
 |---|---|---|
 | A listener's options encrypted under a key the BEAM keeps (`Hermetic.Sealed`), so a child spec printed ciphertext | Gone. A child spec holds the options as given | A child spec that opened only in the BEAM that made it was a surprise, and the key took a `:global` lock |
 | `secret:` and `identity:` take a value | They also take a function of no arguments or `{module, function, arguments}`, called as each process that needs it starts; a function may give a list of secrets, the current one first | So the child spec holds `{System, :fetch_env!, ["RELAY_SECRET"]}`, not the secret. A value still works, and is visible in the child spec of the supervisor above |
+| `heartbeat:` | `heartbeat_ms:` | Every duration says its unit: `_ms`, or `_timeout` for one at whose end something is given up |
+| `dead_after:` | `dead_after_ms:` | As above |
+| `shutdown_grace:` | `shutdown_grace_ms:` | As above |
+| `backoff: {min_ms, max_ms}` | `backoff_ms: {min, max}` | As above |
+| `max_frame:` | `max_frame_bytes:` | Every byte limit says bytes, as `max_cast_bytes:` did |
+| `max_hello:` | `max_hello_bytes:` | As above |
+| `max_send_queue:` | `max_send_queue_bytes:` | As above |
+| `call_timeout:` | `call_handler_timeout:` | It limits this side's handler of the other side's call, not a call this side makes (that is `call/3`'s timeout) |
+| `cast_timeout:` | `cast_handler_timeout:` | As above, for a cast's handler |
+| `transport: :ssl` (and `info(peer).link == :ssl`) | `transport: :tls` (`:tls`); `:ssl` is refused | It names the link (`Hermetic.Transport.TLS`), not Erlang's module. No alias: one name for one thing |
+| `unencrypted: :network_encrypts` | `network_encrypts: true` | An option with one legal value; the claim is now the option's name, typed out like `anyone: true` |
+| `authenticate_timeout: :infinity` | refused | An option that is a timeout never takes `:infinity`. `call/3` and `sync/2` still do: there only the caller waits |
+| A bad option: `Hermetic.connect/1` and `Hermetic.listen/1` returned `{:error, {%ArgumentError{}, _}}` from the started process | They raise `ArgumentError` in the caller, before anything starts; so does building a child spec. A `secret:` given as a function is still checked as it is called, so a bad one is the start's `{:error, _}` | One schema (`Hermetic.Options`), checked where the mistake was made. Each refusal names the key, why, and the nearest valid name; an old name says its new one |
+| `role:` and `listener:` accepted from you | refused as unknown | They are Hermetic's own, set on the peers a listener starts |
+| `Hermetic.Transport.kind/1`; `handshaking/2` and `handshaken/2` taking options | `kind/1` gone (`transport:` resolved, default `:tls`); the two take the frame cap in bytes | A link no longer reads a default the options already resolved |

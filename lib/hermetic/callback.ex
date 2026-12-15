@@ -6,11 +6,9 @@ defmodule Hermetic.Callback do
 
   require Logger
 
-  @default_ms 5_000
-
-  @doc "The time limit `opts` gives `authenticate:` (5 s by default)."
-  @spec timeout(keyword()) :: timeout()
-  def timeout(opts), do: Keyword.get(opts, :authenticate_timeout, @default_ms)
+  @doc "The time limit `opts` gives `authenticate:` (`authenticate_timeout:`)."
+  @spec timeout(Hermetic.Options.t() | keyword()) :: pos_integer()
+  def timeout(opts), do: Hermetic.Options.get(opts, :authenticate_timeout)
 
   @doc """
   `fun.(arg)`: `{:ok, result}`, or `{:error, :timeout}` past `timeout`
@@ -61,7 +59,7 @@ defmodule Hermetic.Callback do
   @spec identified(
           (term() -> term()) | (term(), map() -> term()),
           Hermetic.Transport.t(),
-          keyword()
+          Hermetic.Options.t() | keyword()
         ) :: (term() -> term())
   def identified(fun, transport, opts) when is_function(fun, 2) do
     identity = Hermetic.Transport.identity(transport)
@@ -69,7 +67,7 @@ defmodule Hermetic.Callback do
     # Only over TLS with an identity of our own was the certificate checked
     # against a root: anything else, and its name is only what it says.
     checked? =
-      identity.link == :ssl and Keyword.get(opts, :identity) != nil and
+      identity.link == :tls and Hermetic.Options.get(opts, :identity) != nil and
         identity.certificate != nil
 
     identity =

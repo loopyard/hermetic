@@ -10,8 +10,8 @@ defmodule Hermetic.HardeningTest do
   alias Hermetic.Test.{Greeting, GreetingRouter, V1, ServerRouter, Wire}
 
   @secret :crypto.strong_rand_bytes(32)
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp eventually(fun, tries \\ 100) do
     cond do

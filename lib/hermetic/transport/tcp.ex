@@ -107,7 +107,7 @@ defmodule Hermetic.Transport.TCP do
     Options.bind_with_ip!(opts, role)
 
     cond do
-      Keyword.get(opts, :unencrypted) == :network_encrypts -> :ok
+      Keyword.get(opts, :network_encrypts) == true -> :ok
       role == :server and where == nil -> :ok
       Transport.loopback?(where) -> :ok
       true -> raise ArgumentError, unencrypted(role, where)
@@ -135,8 +135,8 @@ defmodule Hermetic.Transport.TCP do
   defp unencrypted(role, where) do
     verb = if role == :server, do: "listen on", else: "dial"
 
-    "plain TCP would #{verb} #{inspect(where)} unencrypted. Use transport: :ssl between " <>
+    "plain TCP would #{verb} #{inspect(where)} unencrypted. Use transport: :tls between " <>
       "machines, LAN included, or :local between programs on one machine. If the network " <>
-      "itself encrypts (WireGuard, Fly's private network), say unencrypted: :network_encrypts."
+      "itself encrypts (WireGuard, Fly's private network), say network_encrypts: true."
   end
 end

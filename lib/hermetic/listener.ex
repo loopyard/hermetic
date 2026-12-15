@@ -18,7 +18,7 @@ defmodule Hermetic.Listener do
       connection and asks the registrar for a peer to hand it to.
 
   So a stop is ordered and waits: the acceptor goes first and nothing new
-  comes in; then each peer, its handlers given `shutdown_grace:` (5 s) to
+  comes in; then each peer, its handlers given `shutdown_grace_ms:` (5 s) to
   finish; last the registrar, which closes the listening socket. When the
   stop returns, nothing the listener started is running.
 
@@ -32,11 +32,13 @@ defmodule Hermetic.Listener do
   use Supervisor
 
   alias Hermetic.Listener.{Acceptor, Registrar}
+  alias Hermetic.Options
 
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) do
-    opts = Hermetic.Options.given(opts)
-    name = if is_list(opts), do: Keyword.take(opts, [:name]), else: []
+    # Checked here, in the caller, before anything is started.
+    options = Options.validate!(opts, :listener)
+    name = if options.name, do: [name: options.name], else: []
 
     # Started empty, and its three children added one by one: so the
     # options, which may hold a secret given as a value, are neither this
@@ -44,7 +46,7 @@ defmodule Hermetic.Listener do
     # keeps no arguments for a `:temporary` child). Whatever `:sys.get_status/1`
     # or a crash report shows of it, it shows no secret.
     with {:ok, sup} <- Supervisor.start_link(__MODULE__, nil, name) do
-      case start_children(sup, opts) do
+      case start_children(sup, options) do
         :ok ->
           {:ok, sup}
 
@@ -67,11 +69,13 @@ defmodule Hermetic.Listener do
 
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
-    opts = Hermetic.Options.given(opts)
+    # Checked now, in whoever builds the supervisor's children; the spec
+    # holds the options as given, and start_link/1 checks them again.
+    options = Options.validate!(opts, :listener)
 
     %{
-      id: Keyword.get(opts, :id, __MODULE__),
-      start: {__MODULE__, :start_link, [opts]},
+      id: options.id || __MODULE__,
+      start: {__MODULE__, :start_link, [Options.given(opts)]},
       type: :supervisor
     }
   end
@@ -89,20 +93,19 @@ defmodule Hermetic.Listener do
         auto_shutdown: :any_significant
       )
 
-  defp start_children(sup, opts) do
-    max_peers = if is_list(opts), do: Keyword.get(opts, :max_peers, 1_000), else: 1_000
-
+  defp start_children(sup, options) do
     children = [
       %{
         id: Registrar,
-        start: {Registrar, :start_link, [{opts, sup}]},
+        start: {Registrar, :start_link, [{options, sup}]},
         restart: :temporary,
         significant: true
       },
       %{
         id: :peers,
         start:
-          {DynamicSupervisor, :start_link, [[strategy: :one_for_one, max_children: max_peers]]},
+          {DynamicSupervisor, :start_link,
+           [[strategy: :one_for_one, max_children: options.max_peers]]},
         type: :supervisor
       },
       %{id: Acceptor, start: {Acceptor, :start_link, [sup]}, shutdown: :brutal_kill}
@@ -185,37 +188,36 @@ defmodule Hermetic.Listener.Registrar do
   alias Hermetic.{Peer, Transport}
   alias Hermetic.Listener.{Admission, Registry}
 
-  @spec start_link({keyword(), pid()}) :: GenServer.on_start()
-  def start_link({opts, sup}), do: GenServer.start_link(__MODULE__, {opts, sup})
+  @spec start_link({Hermetic.Options.t(), pid()}) :: GenServer.on_start()
+  def start_link({options, sup}), do: GenServer.start_link(__MODULE__, {options, sup})
 
   # How long an id's replaced runs are remembered once it has gone: as
   # long as its client might take to notice a drop and dial again.
-  defp grace(opts),
-    do: Keyword.get(opts, :dead_after, 45_000) + Keyword.get(opts, :heartbeat, 15_000)
+  defp grace(options), do: options.dead_after_ms + options.heartbeat_ms
 
   @impl true
   def init({given, sup}) do
     Process.flag(:trap_exit, true)
-    Hermetic.Options.check_listener!(given)
+
     # What `secret:` and `identity:` were given as is called here, to
     # check what it gives and to listen with it; what this process keeps
-    # for its peers is the options as given.
-    opts = Hermetic.Options.resolve(given)
-    kind = Transport.kind(opts)
-    Transport.private!(kind, Keyword.get(opts, :ip), opts, :server)
-    Peer.check!(Keyword.put(opts, :role, :server))
-    limits = Peer.limits!(opts)
+    # for its peers is the options as given (each peer calls them too).
+    opts =
+      if Hermetic.Options.deferred?(given) do
+        resolved = Hermetic.Options.resolve(given, [:secret, :identity])
+        Hermetic.Options.check_resolved!(resolved)
+        resolved
+      else
+        given
+      end
 
-    case listen(kind, opts, sup) do
+    case listen(opts, sup) do
       {:ok, listen} ->
         # Asked once, while the socket is surely open: where it listens
         # doesn't change, and a socket closing later would answer with an
         # error where a port is expected.
         {:ok, where} = Transport.port(listen)
-
-        # Not Keyword.merge: it raises, options and all, on a key that
-        # isn't an atom.
-        peer = [listener: self(), role: :server] ++ given
+        peer = %{given | listener: self(), role: :server}
 
         state = %{
           listen: listen,
@@ -225,10 +227,10 @@ defmodule Hermetic.Listener.Registrar do
           peer: peer,
           # A peer is given this long to stop: its handlers' grace, and
           # a little for itself.
-          peer_shutdown: limits.shutdown_grace + 1_000,
+          peer_shutdown: Peer.shutdown(opts),
           # Peers started and not yet registered: still in their
           # handshake, and held to max_handshakes (Admission).
-          admission: Admission.new(limits.max_handshakes),
+          admission: Admission.new(opts.max_handshakes),
           watched: MapSet.new(),
           stopping: false
         }
@@ -253,9 +255,9 @@ defmodule Hermetic.Listener.Registrar do
   @address_ms 30_000
   @address_step 10
 
-  defp listen(kind, opts, sup) do
-    asked = {kind, Keyword.get(opts, :port, 0), Keyword.take(opts, [:ip, :address, :path])}
-    listen(kind, opts, sup, asked, nil, true)
+  defp listen(opts, sup) do
+    asked = {opts.transport, opts.port, Map.take(opts, [:ip, :address, :path])}
+    listen(opts.transport, Hermetic.Options.to_list(opts), sup, asked, nil, true)
   end
 
   # `until`: nil until a predecessor has been seen going; from then, when
@@ -263,7 +265,7 @@ defmodule Hermetic.Listener.Registrar do
   # is asked for once more: its holder can have been a predecessor that
   # went between the link looking and this looking.
   defp listen(kind, opts, sup, asked, until, again) do
-    case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
+    case Transport.listen(kind, Keyword.fetch!(opts, :port), opts) do
       {:ok, listen} ->
         {:ok, _} = Elixir.Registry.register(Hermetic.Listening, asked, sup)
         {:ok, listen}
@@ -327,8 +329,9 @@ defmodule Hermetic.Listener.Registrar do
   @impl true
   def format_status(status) do
     Map.new(status, fn
-      {:state, %{peer: peer, listen: listen} = state} when is_list(peer) ->
-        {:state, %{state | peer: Enum.map(peer, &redact/1), listen: redact_listen(listen)}}
+      {:state, %{peer: peer, listen: listen} = state} ->
+        peer = %{peer | secret: :redacted, identity: :redacted}
+        {:state, %{state | peer: peer, listen: redact_listen(listen)}}
 
       other ->
         other
@@ -337,9 +340,6 @@ defmodule Hermetic.Listener.Registrar do
 
   defp redact_listen(%Transport{} = listen), do: %{listen | socket: :redacted}
   defp redact_listen(other), do: other
-
-  defp redact({key, _value}) when key in [:secret, :identity], do: {key, :redacted}
-  defp redact(other), do: other
 
   @impl true
   def handle_call(:port, _from, state), do: {:reply, state.where, state}

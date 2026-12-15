@@ -40,8 +40,8 @@ defmodule Hermetic.Round6Test do
   alias Hermetic.Round6.{Contract, ClientRouter}
 
   @secret "round6-secret-0123456789-abcdefghijklmnop"
-  @fast [heartbeat: 100, dead_after: 1_500, backoff: {10, 50}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 1_500, backoff_ms: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp address, do: {:round6, make_ref()}
 
@@ -284,7 +284,7 @@ defmodule Hermetic.Round6Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff: {300, 300}))
+        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {300, 300}))
 
       assert eventually(fn -> up?(c) end)
       :ok = Hermetic.monitor(c)

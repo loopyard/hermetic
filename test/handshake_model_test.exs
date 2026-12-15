@@ -1091,7 +1091,7 @@ defmodule Hermetic.HandshakeModelTest do
           [
             contract: Greeting,
             router: Hermetic.Test.GreetingRouter,
-            transport: :ssl,
+            transport: :tls,
             ip: "127.0.0.1",
             port: 0,
             hello: %{site: "here"},
@@ -1105,7 +1105,7 @@ defmodule Hermetic.HandshakeModelTest do
         Hermetic.connect(
           [
             contract: Greeting,
-            transport: :ssl,
+            transport: :tls,
             host: "127.0.0.1",
             port: Hermetic.port(listener),
             hello: %{id: "c"}

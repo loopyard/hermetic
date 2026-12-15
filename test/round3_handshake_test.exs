@@ -59,8 +59,8 @@ defmodule Hermetic.Round3HandshakeTest do
 
   # Printable, so it shows in a log or an inspect however it's printed.
   @secret "round3-secret-0123456789-abcdefghijklmnop"
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @tls Path.expand("support/tls", __DIR__)
   @any 0xFFFFFFFF
 
@@ -517,7 +517,7 @@ defmodule Hermetic.Round3HandshakeTest do
       sneaky = [verify: :verify_none, versions: [:"tlsv1.3"], versions: [:"tlsv1.2"]]
 
       assert_raise ArgumentError, ~r/TLS 1.3 only/, fn ->
-        Transport.private!(:ssl, "example.com", [socket: sneaky], :client)
+        Transport.private!(:tls, "example.com", [socket: sneaky], :client)
       end
     end
 
@@ -531,7 +531,7 @@ defmodule Hermetic.Round3HandshakeTest do
       {result, _log} =
         with_log(fn ->
           Hermetic.Test.Listening.start(
-            [contract: V1, router: ServerRouter, port: 0, transport: :ssl, socket: sneaky] ++
+            [contract: V1, router: ServerRouter, port: 0, transport: :tls, socket: sneaky] ++
               [secret: @secret]
           )
         end)
@@ -548,7 +548,7 @@ defmodule Hermetic.Round3HandshakeTest do
             contract: V1,
             host: "127.0.0.1",
             port: 1,
-            transport: :ssl,
+            transport: :tls,
             socket: sneaky,
             secret: @secret
           )
@@ -865,6 +865,14 @@ defmodule Hermetic.Round3HandshakeTest do
     # the missing key only (Keyword.has_key?/raise ArgumentError), and in
     # Transport use Keyword.get + raise without the list; or drop :secret
     # from opts before anything that can raise and carry it separately.
+    # Refused in the caller now (Hermetic.Options): the exception is what
+    # the caller is given, so it is what must not show the secret.
+    defp refused(start) do
+      start.()
+    rescue
+      error in ArgumentError -> {:error, error}
+    end
+
     test "isn't printed when the listener's options miss a required key" do
       for opts <- [
             [router: ServerRouter, transport: :tcp, port: 0, secret: @secret],
@@ -875,7 +883,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
         log =
           capture_log(fn ->
-            send(self(), {:result, Hermetic.listen(opts)})
+            send(self(), {:result, refused(fn -> Hermetic.listen(opts) end)})
             Process.sleep(50)
           end)
 
@@ -892,7 +900,10 @@ defmodule Hermetic.Round3HandshakeTest do
         capture_log(fn ->
           send(
             self(),
-            {:result, Hermetic.connect(contract: V1, transport: :tcp, port: 1, secret: @secret)}
+            {:result,
+             refused(fn ->
+               Hermetic.connect(contract: V1, transport: :tcp, port: 1, secret: @secret)
+             end)}
           )
 
           Process.sleep(50)

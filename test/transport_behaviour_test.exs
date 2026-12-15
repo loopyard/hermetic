@@ -9,8 +9,8 @@ defmodule Hermetic.TransportBehaviourTest do
   alias Hermetic.Test.{Greeting, GreetingRouter}
   alias Hermetic.Transport
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @tls Path.expand("support/tls", __DIR__)
 
   defmodule Marked do
@@ -169,7 +169,7 @@ defmodule Hermetic.TransportBehaviourTest do
     test "a module that isn't one, or an unknown name, is refused as before" do
       for kind <- [NotALink, :udp, Hermetic.NoSuchModule, "tcp"] do
         assert_raise ArgumentError,
-                     "transport must be :memory, :local, :ssl or :tcp, got #{inspect(kind)}",
+                     "transport must be :memory, :local, :tls or :tcp, got #{inspect(kind)}",
                      fn -> Transport.private!(kind, nil, [], :client) end
       end
     end
@@ -182,7 +182,7 @@ defmodule Hermetic.TransportBehaviourTest do
     end
 
     defp pair(server, client) do
-      {:ok, l} = Transport.listen(:ssl, 0, socket: server)
+      {:ok, l} = Transport.listen(:tls, 0, socket: server)
       {:ok, port} = Transport.port(l)
       on_exit(fn -> Transport.close(l) end)
 
@@ -191,7 +191,7 @@ defmodule Hermetic.TransportBehaviourTest do
 
       task =
         Task.async(fn ->
-          with {:ok, c} <- Transport.connect(:ssl, "localhost", port, [socket: client], 5_000),
+          with {:ok, c} <- Transport.connect(:tls, "localhost", port, [socket: client], 5_000),
                :ok <- Transport.give(c, me),
                do: {:ok, c}
         end)
@@ -210,8 +210,8 @@ defmodule Hermetic.TransportBehaviourTest do
           cacertfile: ~c"#{@tls}/ca.pem"
         )
 
-      assert Transport.identity(c) == %{link: :ssl, certificate: der("cert.pem")}
-      assert Transport.identity(s) == %{link: :ssl, certificate: nil}
+      assert Transport.identity(c) == %{link: :tls, certificate: der("cert.pem")}
+      assert Transport.identity(s) == %{link: :tls, certificate: nil}
     end
 
     test "over TLS: a server that asks sees the client's certificate" do
@@ -230,7 +230,7 @@ defmodule Hermetic.TransportBehaviourTest do
           keyfile: ~c"#{@tls}/key.pem"
         )
 
-      assert Transport.identity(s) == %{link: :ssl, certificate: der("cert.pem")}
+      assert Transport.identity(s) == %{link: :tls, certificate: der("cert.pem")}
     end
 
     test "nil over every other link" do

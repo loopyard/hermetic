@@ -8,7 +8,7 @@ defmodule Hermetic.Outbox do
   order, to a writer process of the connection's, and keeps reading. So
   two sides each writing to the other never wait on each other (each
   still reads, so each writer's bytes are taken). What it holds back is
-  counted here, against `max_send_queue:`:
+  counted here, against `max_send_queue_bytes:`:
 
     * a call or a cast is let go only while there is `room?/2`: past the
       limit it is `{:error, :busy}`, and nothing is queued, so it was
@@ -26,7 +26,7 @@ defmodule Hermetic.Outbox do
   @typedoc "`queued`: bytes handed to the writer; `written`: bytes it says it wrote."
   @type t :: %{queued: non_neg_integer(), written: non_neg_integer(), limit: pos_integer()}
 
-  @doc "Nothing queued. `limit` is `max_send_queue:`."
+  @doc "Nothing queued. `limit` is `max_send_queue_bytes:`."
   @spec new(pos_integer()) :: t()
   def new(limit) when is_integer(limit) and limit > 0, do: %{queued: 0, written: 0, limit: limit}
 

@@ -115,7 +115,7 @@ defmodule Hermetic.IdentityTest do
         [
           contract: Greeting,
           router: GreetingRouter,
-          transport: :ssl,
+          transport: :tls,
           ip: "127.0.0.1",
           port: 0,
           hello: %{site: "here"},
@@ -130,7 +130,7 @@ defmodule Hermetic.IdentityTest do
         opts ++
           [
             contract: Greeting,
-            transport: :ssl,
+            transport: :tls,
             host: "127.0.0.1",
             port: Hermetic.port(listener),
             hello: %{id: "whatever I say"}
@@ -219,14 +219,16 @@ defmodule Hermetic.IdentityTest do
        context do
     Process.flag(:trap_exit, true)
 
-    assert {:error, {%ArgumentError{message: "identity: was not issued for a server" <> _}, _}} =
-             listen(identity: context.shop)
+    assert %ArgumentError{message: "identity: was not issued for a server" <> _} =
+             assert_raise(ArgumentError, fn -> listen(identity: context.shop) end)
 
-    assert {:error, {%ArgumentError{message: "identity: sets the certificates" <> _}, _}} =
-             listen(identity: context.hq, socket: [cacertfile: "ca.pem"])
+    assert %ArgumentError{message: "identity: sets the certificates" <> _} =
+             assert_raise(ArgumentError, fn ->
+               listen(identity: context.hq, socket: [cacertfile: "ca.pem"])
+             end)
 
-    assert {:error, {%ArgumentError{message: "identity: takes what" <> _}, _}} =
-             listen(identity: :hq)
+    assert %ArgumentError{message: "identity: takes what" <> _} =
+             assert_raise(ArgumentError, fn -> listen(identity: :hq) end)
   end
 
   test "one certificate of a machine's can be told from another, and refused alone", context do
@@ -249,11 +251,15 @@ defmodule Hermetic.IdentityTest do
   test "an identity over a link that shows no certificates is refused at start", context do
     Process.flag(:trap_exit, true)
 
-    assert {:error, {%ArgumentError{message: "identity: needs transport: :ssl" <> _}, _}} =
-             listen(identity: context.hq, transport: :tcp, anyone: true)
+    assert %ArgumentError{message: "identity: needs transport: :tls" <> _} =
+             assert_raise(ArgumentError, fn ->
+               listen(identity: context.hq, transport: :tcp, anyone: true)
+             end)
 
-    assert {:error, {%ArgumentError{message: "identity: sets the certificates" <> _}, _}} =
-             listen(identity: context.hq, socket: [partial_chain: fn _ -> :unknown_ca end])
+    assert %ArgumentError{message: "identity: sets the certificates" <> _} =
+             assert_raise(ArgumentError, fn ->
+               listen(identity: context.hq, socket: [partial_chain: fn _ -> :unknown_ca end])
+             end)
   end
 
   test "a machine's private key is not shown in its connection's state", context do

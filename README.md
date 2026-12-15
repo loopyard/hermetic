@@ -209,10 +209,10 @@ The contract, the checks and `call`, `cast` and `monitor` are the same whatever 
 
 | Between | `transport:` | What keeps it private |
 |---|---|---|
-| Two machines, LAN included | `:ssl`, the default | TLS 1.3, always |
+| Two machines, LAN included | `:tls`, the default | TLS 1.3, always |
 | Two programs on one machine | `:local` | A Unix socket in a folder only its owner can open |
 | One machine, over a port | `:tcp` | Nothing, so it only binds loopback, and still needs a secret |
-| A network that already encrypts | `:tcp` with `unencrypted: :network_encrypts` | The network (WireGuard, Fly's private network); you are saying so |
+| A network that already encrypts | `:tcp` with `network_encrypts: true` | The network (WireGuard, Fly's private network); you are saying so |
 | One BEAM, for tests | `:memory` | Nothing: it trusts the BEAM |
 
 Plain TCP off loopback is refused unless you make that claim, so nobody sends plaintext across a network by accident. A transport is a behaviour, so you can write your own and pass the module as `transport:`. [docs/stack.md](docs/stack.md) has the layers.

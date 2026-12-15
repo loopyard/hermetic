@@ -34,6 +34,8 @@ defmodule Hermetic.Transport.Memory do
   @typedoc "A listener: a process."
   @type listen :: pid()
 
+  alias Hermetic.Transport.Options
+
   @registry Hermetic.Memory
 
   defmodule Listen do
@@ -226,7 +228,7 @@ defmodule Hermetic.Transport.Memory do
   @doc "Listen at `address`. The listener goes when the calling process does."
   @spec listen(address(), keyword()) :: {:ok, listen()} | {:error, term()}
   def listen(address, opts) do
-    backlog = Keyword.get(opts, :backlog, 1_024)
+    backlog = Keyword.fetch!(Options.backlog(opts), :backlog)
 
     case GenServer.start(Listen, {address, self(), backlog, send_timeout(opts)}) do
       {:ok, pid} -> {:ok, pid}
@@ -365,10 +367,9 @@ defmodule Hermetic.Transport.Memory do
     :exit, _ -> {:error, gone}
   end
 
-  defp size(opts), do: Keyword.get(opts, :packet_size, 1_048_576)
+  defp size(opts), do: Keyword.get(opts, :packet_size, Options.default(:max_frame_bytes))
 
-  defp send_timeout(opts),
-    do: Keyword.get(opts, :send_timeout, Keyword.get(opts, :dead_after, 45_000))
+  defp send_timeout(opts), do: Keyword.fetch!(Options.writes(opts), :send_timeout)
 
   # ---- one end of a connection ----
 

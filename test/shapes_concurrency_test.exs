@@ -212,8 +212,8 @@ defmodule Hermetic.ShapesConcurrencyTest do
     ServerSideClient
   }
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp eventually(fun, tries \\ 150) do
     cond do
@@ -712,10 +712,10 @@ defmodule Hermetic.ShapesConcurrencyTest do
     # both sides, the same two contracts connect.
     test "the large contract connects once max_hello is raised (the cause of the red above)" do
       at = address()
-      {_, _} = listen(address: at, contract: Shapes.Big, router: nil, max_hello: 1_000_000)
+      {_, _} = listen(address: at, contract: Shapes.Big, router: nil, max_hello_bytes: 1_000_000)
 
       grown =
-        dial(address: at, contract: Shapes.BigPlus, router: nil, max_hello: 1_000_000)
+        dial(address: at, contract: Shapes.BigPlus, router: nil, max_hello_bytes: 1_000_000)
 
       assert eventually(fn -> up?(grown) end)
       assert length(Hermetic.info(grown).shared) == 300

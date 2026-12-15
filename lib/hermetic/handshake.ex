@@ -29,7 +29,7 @@ defmodule Hermetic.Handshake do
 
   The `4` is the handshake's own revision. Each hello travels as the bytes
   of its term, so its proof can be checked before it is decoded. Until the
-  handshake is done, frames are capped at `max_hello` (64 KB), and nothing
+  handshake is done, frames are capped at `max_hello_bytes:` (64 KB), and nothing
   from a side that hasn't proven itself is decoded: its frames are read as
   bytes (`Hermetic.Frame`).
 
@@ -112,9 +112,8 @@ defmodule Hermetic.Handshake do
   `frame`, says `reason` to `:telemetry`, and closes.
   """
 
-  alias Hermetic.{Callback, Canonical, Codec, Contract, Frame, Transport}
+  alias Hermetic.{Callback, Canonical, Codec, Contract, Frame, Options, Transport}
 
-  @connect_ms 5_000
   @hello_ms 5_000
 
   # The handshake's own revision, first in the client's hello and first in
@@ -162,7 +161,7 @@ defmodule Hermetic.Handshake do
   :replaced}}` is one that proved nothing, and is a failed dial like any
   other.
   """
-  @spec client(Transport.t(), keyword(), module(), map(), binary()) ::
+  @spec client(Transport.t(), keyword() | struct(), module(), map(), binary()) ::
           {:ok,
            %{
              shared: shared(),
@@ -173,12 +172,12 @@ defmodule Hermetic.Handshake do
            }}
           | {:error, term()}
   def client(t, opts, contract, hello, instance) do
-    timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
+    timeout = Options.get(opts, :connect_timeout)
     name = contract.__hermetic__(:name)
     print = contract.__hermetic__(:fingerprint)
     nonce = :crypto.strong_rand_bytes(32)
 
-    with :ok <- Transport.handshaking(t, opts) |> close_on_error(t),
+    with :ok <- Transport.handshaking(t, Options.get(opts, :max_hello_bytes)) |> close_on_error(t),
          :ok <- Transport.send(t, Codec.encode({:hello, @revision, name, print, nonce})),
          {:ok, frame} <- recv_or_close(t, timeout),
          {:ok, their_print, theirs, their_nonce, mac} <- welcomed(t, frame),
@@ -240,7 +239,7 @@ defmodule Hermetic.Handshake do
   # Whether this is the server the client meant, by its hello, proven and
   # checked against the contract: before anything of the client's goes.
   defp intended(opts, t, their) do
-    case Keyword.get(opts, :authenticate) do
+    case Options.get(opts, :authenticate) do
       nil ->
         :ok
 
@@ -265,9 +264,9 @@ defmodule Hermetic.Handshake do
   # keep within (`Hermetic.Casts`). Each side says its own, under its
   # proof; the other keeps within the smaller of it and its own limits.
   @max_window 1_000_000
-  @max_window_bytes Hermetic.Options.max_window_bytes()
+  @max_window_bytes Options.max_window_bytes()
   defp window(opts),
-    do: {Keyword.get(opts, :max_casts, 1_000), Hermetic.Options.max_cast_bytes(opts)}
+    do: {Options.get(opts, :max_casts), Options.get(opts, :max_cast_bytes)}
 
   defguardp window?(window)
             when is_tuple(window) and tuple_size(window) == 2 and
@@ -340,7 +339,7 @@ defmodule Hermetic.Handshake do
   `:telemetry`. `{:error, _}` is a failure to send nothing for. The
   transport is left open either way, for the caller to refuse and close.
   """
-  @spec server(Transport.t(), keyword(), module(), map(), callbacks()) ::
+  @spec server(Transport.t(), keyword() | struct(), module(), map(), callbacks()) ::
           {:ok,
            %{
              shared: shared(),
@@ -538,9 +537,9 @@ defmodule Hermetic.Handshake do
   defp secret?(secret), do: is_binary(secret) and byte_size(secret) >= 32
 
   @doc "The secrets `secret:` gives, the current one first; `[nil]` for none."
-  @spec secrets(keyword()) :: [binary() | nil, ...]
+  @spec secrets(keyword() | struct()) :: [binary() | nil, ...]
   def secrets(opts) do
-    case Keyword.get(opts, :secret) do
+    case Options.get(opts, :secret) do
       [_ | _] = secrets -> secrets
       secret -> [secret]
     end

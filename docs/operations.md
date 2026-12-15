@@ -115,14 +115,14 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `handshake_timeout` | 10 s | A connection still not proven, or proven and with no `:here` from its client, is closed |
 | `max_calls` | 100 | A call from the other side is answered `:busy` |
 | `max_casts` | 1,000 | Your `cast/2` returns `:busy`; a peer that ignores it is closed |
-| `max_cast_bytes` | 16 MB, or `max_frame` if that is more | Your `cast/2` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
+| `max_cast_bytes` | 16 MB, or `max_frame_bytes` if that is more | Your `cast/2` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
 | `max_waiting` | 10,000 | Your `call/3` (or `sync/2`) returns `:busy` |
-| `max_send_queue` | 8 MB, or `max_frame` if that is more | Your `call/3` or `cast/2` returns `:busy`, nothing queued; replies, acknowledgements and heartbeats are queued anyway, and past twice it the connection is closed as `:overloaded` |
-| `send_timeout` | `dead_after` (45 s) | A write the other side doesn't take is given up, and the connection ends |
-| `call_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
-| `cast_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
-| `max_frame` | 1 MB | The connection is closed |
-| `shutdown_grace` | 5 s | Handlers still running at a stop are killed |
+| `max_send_queue_bytes` | 8 MB, or `max_frame_bytes` if that is more | Your `call/3` or `cast/2` returns `:busy`, nothing queued; replies, acknowledgements and heartbeats are queued anyway, and past twice it the connection is closed as `:overloaded` |
+| `send_timeout` | `dead_after_ms` (45 s) | A write the other side doesn't take is given up, and the connection ends |
+| `call_handler_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
+| `cast_handler_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
+| `max_frame_bytes` | 1 MB | The connection is closed |
+| `shutdown_grace_ms` | 5 s | Handlers still running at a stop are killed |
 
 Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
 

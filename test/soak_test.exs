@@ -32,11 +32,11 @@ defmodule Hermetic.SoakTest do
   @proxies 4
 
   @timing [
-    heartbeat: 50,
-    dead_after: 400,
-    call_timeout: 250,
-    cast_timeout: 300,
-    shutdown_grace: 200,
+    heartbeat_ms: 50,
+    dead_after_ms: 400,
+    call_handler_timeout: 250,
+    cast_handler_timeout: 300,
+    shutdown_grace_ms: 200,
     max_calls: 4,
     max_casts: 3
   ]
@@ -421,7 +421,7 @@ defmodule Hermetic.SoakTest do
         port: w.port,
         hello: %{id: w.id},
         assigns: %{tab: w.tab},
-        backoff: {5, 50},
+        backoff_ms: {5, 50},
         connect_timeout: 500
       ] ++ @timing
 

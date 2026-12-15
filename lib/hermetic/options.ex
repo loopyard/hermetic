@@ -1,184 +1,552 @@
 defmodule Hermetic.Options do
   @moduledoc false
-  # Every option `Hermetic.listen/1` and `Hermetic.connect/1` take, checked
-  # in one place as they start. A misspelled key would otherwise be
-  # ignored (a `secert:` is no secret at all), and a limit that is not a
-  # number would compare above every number in Erlang's term order (a
-  # `max_calls: "100"` is no limit at all), so both are an ArgumentError
-  # naming the key. Only the key and the value of a number are ever put in
-  # a message, never the options, which hold the secret.
+  # Every option a client and a listener take, as data: its key, what it must be, its
+  # default, which side takes it, and what it means.
   #
-  # What each option means is in `Hermetic.connect/1` and
-  # `Hermetic.listen/1`. An option that only the other side reads
-  # (`max_peers:` on a client, `backoff:` on a listener) is refused too:
-  # taken and ignored, it would look like a setting that is in force.
+  # `validate!/2` checks a keyword list against it in the caller, before
+  # anything is started, and gives back `t:t/0`: every option resolved,
+  # defaults and derived defaults included. Every other module reads its
+  # options from that, so a default lives here and nowhere else. (A link
+  # used on its own, without a connection, has a few defaults of its own:
+  # `Hermetic.Transport.Options`.)
+  #
+  # A mistake is an `ArgumentError` that names the key, says what was
+  # wrong, and gives the nearest valid name. A misspelled key would
+  # otherwise be ignored (a `secert:` is no secret at all), and a limit
+  # that is not a number would compare above every number in Erlang's term
+  # order (a `max_calls: "100"` is no limit at all). An option only the
+  # other side reads (`max_peers:` on a client) is refused too: taken and
+  # ignored, it would look like a setting that is in force. Only the key,
+  # and the value of a number or an atom, ever go in a message, never the
+  # options, which hold the secret.
+  #
+  # A timeout of `:infinity` is refused: nothing Hermetic waits on may wait
+  # for ever. (`hibernate_after:` takes `:infinity` for never hibernating,
+  # which makes nothing wait.)
 
-  # Milliseconds or counts that must be at least 1.
-  @positive [
-    :heartbeat,
-    :dead_after,
-    :connect_timeout,
-    :send_timeout,
-    :max_calls,
-    :max_frame,
-    :max_hello,
-    :max_waiting,
-    :max_send_queue,
-    :call_timeout,
-    :cast_timeout,
-    :max_peers,
-    :max_handshakes,
-    :handshake_timeout,
-    :backlog
-  ]
+  alias Hermetic.Transport
+
+  @kb 1_024
+  @mb 1_048_576
 
   # The largest window of casts a side may say, in casts and in bytes, as
   # Hermetic.Handshake takes it.
   @max_window 1_000_000
   @max_window_bytes 1_152_921_504_606_846_976
 
-  @other [
-    # what is said
-    :contract,
-    :router,
-    :hello,
-    :assigns,
-    # who may say it
-    :secret,
-    :authenticate,
-    :authenticate_timeout,
-    :identity,
-    :anyone,
-    # where, and over what
-    :transport,
-    :host,
-    :port,
-    :path,
-    :address,
-    :ip,
-    :socket,
-    :unencrypted,
-    # limits that aren't simply positive
-    :max_casts,
-    :max_cast_bytes,
-    :backoff,
-    :shutdown_grace,
-    :hibernate_after,
-    # as a process, and a child of a supervisor
-    :name,
-    :id,
-    # set by Hermetic itself on the peers a listener starts
-    :role,
-    :listener
+  # No more than a timer can wait (2^32 - 1 ms, 49 days).
+  @max_ms 4_294_967_295
+
+  # {key, spec}. `side`: :client, :listener or :both. `check`: what the
+  # value must be (check/3). `default`: a value, or {:derived, name} for
+  # one worked out from the others (derived/3). `internal`: set by
+  # Hermetic itself, never given. `limit`: in docs/operations.md's table.
+  @schema [
+    # ---- what is said ----
+    contract: %{
+      side: :both,
+      check: :contract,
+      default: nil,
+      group: "What is said",
+      doc:
+        "the contract this side speaks (`Hermetic.Contract`); required. When the other " <>
+          "side's differs, the two speak what both describe alike, and a message the other " <>
+          "side doesn't share is `{:error, :not_shared}`, never sent"
+    },
+    router: %{
+      side: :both,
+      check: :router,
+      default: nil,
+      group: "What is said",
+      doc: "the `Hermetic.Router` for the messages the other side sends"
+    },
+    hello: %{
+      side: :both,
+      check: :map,
+      default: %{},
+      group: "What is said",
+      doc: "what the other side sees of this one, as the contract describes it"
+    },
+    assigns: %{
+      side: :both,
+      check: :any,
+      default: %{},
+      group: "What is said",
+      doc: "anything, kept on this side and given to handlers routed with `peer: true`"
+    },
+    # ---- who may say it ----
+    secret: %{
+      side: :both,
+      check: :secret,
+      default: nil,
+      group: "Who may say it",
+      doc:
+        "a shared secret, 32 random bytes or more, that both sides prove they hold, or a " <>
+          "list of them, the current one first (docs/operations.md). As `:ssl` takes a " <>
+          "password, it may be a function of no arguments or `{module, function, " <>
+          "arguments}` that gives it, such as `{System, :fetch_env!, [\"RELAY_SECRET\"]}`: " <>
+          "called as each process that proves with it starts, so a child spec holds only " <>
+          "the function. Given as a value, it is in the child spec of the supervisor above, " <>
+          "where `:sys.get_status/1` and a supervisor's report can print it"
+    },
+    identity: %{
+      side: :both,
+      check: :identity,
+      default: nil,
+      group: "Who may say it",
+      doc:
+        "this machine's certificate and key, as `Hermetic.Authority.issue/4` gives them " <>
+          "(`Hermetic.Transport.TLS`); a function or `{m, f, a}` as for `secret:`"
+    },
+    authenticate: %{
+      side: :both,
+      check: :authenticate,
+      default: nil,
+      group: "Who may say it",
+      doc:
+        "on a listener, `fn hello -> {:ok, id} | {:ok, id, assigns} | {:error, reason} " <>
+          "end`, run once the client's hello passed the contract and it proved the secret; " <>
+          "on a client, `fn server_hello -> :ok | {:error, reason} end`, to check this is " <>
+          "the server meant, before this side's hello goes. Taking two arguments, it is " <>
+          "also given who the link says the other end is (`Hermetic.Listener`)"
+    },
+    authenticate_timeout: %{
+      side: :both,
+      check: {:ms, 1},
+      default: 5_000,
+      group: "Who may say it",
+      doc: "how long `authenticate:` may take before it is stopped and the connection refused"
+    },
+    anyone: %{
+      side: :both,
+      check: :boolean,
+      default: false,
+      group: "Who may say it",
+      doc:
+        "`true` to talk to whoever is at the other end: without it, a side with no way to " <>
+          "know the other (no `secret:`, no `identity:`, no certificate it checks) is " <>
+          "refused at start"
+    },
+    # ---- where, and over what ----
+    transport: %{
+      side: :both,
+      check: :transport,
+      default: :tls,
+      group: "Where, and over what",
+      doc:
+        "`:tls` between machines; `:local` between programs on one machine (`path:`); " <>
+          "`:memory` in one BEAM (`address:`); `:tcp` on loopback, or with " <>
+          "`network_encrypts: true`; or a module of your own (`Hermetic.Transport`)"
+    },
+    host: %{
+      side: :client,
+      check: :any,
+      default: nil,
+      group: "Where, and over what",
+      doc: "where to dial, for `:tls`, `:tcp` and a link of your own"
+    },
+    port: %{
+      side: :both,
+      check: :port,
+      default: {:derived, :port},
+      group: "Where, and over what",
+      doc: "the port to dial, or to listen on (a listener's default, 0, is any free one)"
+    },
+    path: %{
+      side: :both,
+      check: :any,
+      default: nil,
+      group: "Where, and over what",
+      doc: "the socket file, for `:local`"
+    },
+    address: %{
+      side: :both,
+      check: :any,
+      default: nil,
+      group: "Where, and over what",
+      doc: "any term, for `:memory`"
+    },
+    ip: %{
+      side: :both,
+      check: :any,
+      default: nil,
+      group: "Where, and over what",
+      doc: "the local address to dial from, or to listen at (never in `socket:`)"
+    },
+    socket: %{
+      side: :both,
+      check: :keyword,
+      default: [],
+      group: "Where, and over what",
+      doc: "options passed to the socket as they are, such as TLS verification"
+    },
+    network_encrypts: %{
+      side: :both,
+      check: :boolean,
+      default: false,
+      group: "Where, and over what",
+      doc:
+        "`true` to allow `transport: :tcp` off loopback: a claim that the network " <>
+          "encrypts already (WireGuard, Fly's private network)"
+    },
+    # ---- limits ----
+    max_peers: %{
+      side: :listener,
+      check: {:count, 1, :none},
+      default: 1_000,
+      limit: true,
+      group: "Limits",
+      doc: "connections the listener holds; one more is turned away"
+    },
+    max_handshakes: %{
+      side: :listener,
+      check: {:count, 1, :none},
+      default: 100,
+      limit: true,
+      group: "Limits",
+      doc:
+        "connections in their handshake at once, never more than `max_peers:`; one more " <>
+          "is closed as it is accepted"
+    },
+    backlog: %{
+      side: :listener,
+      check: {:count, 1, :none},
+      default: Transport.Options.default(:backlog),
+      group: "Limits",
+      doc: "connections the kernel queues before they are accepted"
+    },
+    max_calls: %{
+      side: :both,
+      check: {:count, 1, :none},
+      default: 100,
+      limit: true,
+      group: "Limits",
+      doc: "calls from the other side handled at once; past it they are answered `:busy`"
+    },
+    max_casts: %{
+      side: :both,
+      check: {:count, 1, @max_window},
+      default: 1_000,
+      limit: true,
+      group: "Limits",
+      doc:
+        "casts this side holds unhandled; said to the other side in the handshake, and " <>
+          "each side's casts keep to the smaller of the two sides'"
+    },
+    max_cast_bytes: %{
+      side: :both,
+      check: {:count, 1, @max_window_bytes},
+      default: {:derived, :max_cast_bytes},
+      default_text: "16 MB, or `max_frame_bytes` if that is more",
+      limit: true,
+      group: "Limits",
+      doc: "bytes of casts, as they come on the wire, this side holds unhandled; as `max_casts:`"
+    },
+    max_waiting: %{
+      side: :both,
+      check: {:count, 1, :none},
+      default: 10_000,
+      limit: true,
+      group: "Limits",
+      doc: "calls, and `sync/2`s, waiting for answers at once; past it, `{:error, :busy}`"
+    },
+    max_send_queue_bytes: %{
+      side: :both,
+      check: {:count, 1, :none},
+      default: {:derived, :max_send_queue_bytes},
+      default_text: "8 MB, or `max_frame_bytes` if that is more",
+      limit: true,
+      group: "Limits",
+      doc:
+        "bytes waiting to be written; past it a call or cast is `{:error, :busy}`, and past " <>
+          "twice it the connection is closed as `:overloaded`. At least `max_frame_bytes:`"
+    },
+    max_frame_bytes: %{
+      side: :both,
+      check: {:count, 1, :none},
+      default: Transport.Options.default(:max_frame_bytes),
+      limit: true,
+      group: "Limits",
+      doc: "the largest frame once the handshake is done; a bigger one closes the connection"
+    },
+    max_hello_bytes: %{
+      side: :both,
+      check: {:count, 1, :none},
+      default: Transport.Options.default(:max_hello_bytes),
+      group: "Limits",
+      doc: "the largest frame before the handshake is done"
+    },
+    # ---- time ----
+    heartbeat_ms: %{
+      side: :both,
+      check: {:ms, 1},
+      default: 15_000,
+      group: "Time",
+      doc: "how often each side pings"
+    },
+    dead_after_ms: %{
+      side: :both,
+      check: {:ms, 1},
+      default: 45_000,
+      group: "Time",
+      doc:
+        "nothing heard for this long and the connection is dead (noticed at the next " <>
+          "heartbeat); longer than `heartbeat_ms:`"
+    },
+    connect_timeout: %{
+      side: :client,
+      check: {:ms, 1},
+      default: 5_000,
+      group: "Time",
+      doc: "how long a dial, and each step of the handshake, may take"
+    },
+    handshake_timeout: %{
+      side: :listener,
+      check: {:ms, 1},
+      default: 10_000,
+      limit: true,
+      group: "Time",
+      doc:
+        "how long a connection has, TLS, hello, proof, `authenticate:` and the client's " <>
+          "`:here` all told, before it is closed"
+    },
+    send_timeout: %{
+      side: :both,
+      check: {:ms, 1},
+      default: {:derived, :send_timeout},
+      default_text: "`dead_after_ms` (45 s)",
+      limit: true,
+      group: "Time",
+      doc: "how long a write may wait on a side that is not reading before the connection ends"
+    },
+    call_handler_timeout: %{
+      side: :both,
+      check: {:ms, 1},
+      default: 60_000,
+      limit: true,
+      group: "Time",
+      doc:
+        "how long a handler of the other side's call may run here; it is stopped then, or " <>
+          "sooner when its caller's own time is up or the caller gives up"
+    },
+    cast_handler_timeout: %{
+      side: :both,
+      check: {:ms, 1},
+      default: 60_000,
+      limit: true,
+      group: "Time",
+      doc: "how long a cast handler may run here; past it the connection ends as `:stuck`"
+    },
+    shutdown_grace_ms: %{
+      side: :both,
+      check: {:ms, 0},
+      default: 5_000,
+      limit: true,
+      group: "Time",
+      doc:
+        "how long calls being answered may take to finish when the peer is stopped in " <>
+          "order; then they are killed"
+    },
+    hibernate_after: %{
+      side: :both,
+      check: :hibernate,
+      default: 15_000,
+      group: "Time",
+      doc:
+        "milliseconds idle before a peer hibernates, as `GenServer`'s option of the same " <>
+          "name; `:infinity` for never"
+    },
+    backoff_ms: %{
+      side: :client,
+      check: :backoff,
+      default: {100, 30_000},
+      default_text: "`{100, 30_000}`",
+      group: "Time",
+      doc:
+        "`{min, max}`: the wait before dialing again starts at `min` and grows, with some " <>
+          "randomness, to `max`"
+    },
+    # ---- as a process ----
+    name: %{
+      side: :both,
+      check: :name,
+      default: nil,
+      group: "As a process",
+      doc: "to register it under: an atom, `{:global, term}` or `{:via, module, term}`"
+    },
+    id: %{
+      side: :both,
+      check: :any,
+      default: nil,
+      group: "As a process",
+      doc: "its id in a supervisor's children (default: the module)"
+    },
+    # ---- set by Hermetic itself, on the peers a listener starts ----
+    role: %{side: :both, check: :any, default: :client, internal: true, doc: ""},
+    listener: %{side: :both, check: :any, default: nil, internal: true, doc: ""}
   ]
 
-  @known @positive ++ @other
+  @keys Keyword.keys(@schema)
+  @public for {key, spec} <- @schema, !spec[:internal], do: key
+  @specs Map.new(@schema)
 
-  # Options only one side reads.
-  @clients [:host, :backoff, :connect_timeout]
-  @listeners [:max_peers, :max_handshakes, :handshake_timeout, :backlog]
+  # Names that were options before (docs/upgrading.md): named in the
+  # refusal, so a configuration written for them says what to write now.
+  @renamed %{
+    heartbeat: :heartbeat_ms,
+    dead_after: :dead_after_ms,
+    shutdown_grace: :shutdown_grace_ms,
+    backoff: :backoff_ms,
+    max_frame: :max_frame_bytes,
+    max_hello: :max_hello_bytes,
+    max_send_queue: :max_send_queue_bytes,
+    call_timeout: :call_handler_timeout,
+    cast_timeout: :cast_handler_timeout,
+    unencrypted: :network_encrypts
+  }
 
-  # Bytes of casts held unhandled on one connection, and bytes handed to
-  # its writer and not yet written, when neither is said.
-  @cast_bytes 16 * 1_048_576
-  @send_queue 8 * 1_048_576
+  # `inspect/1` of it never shows a secret or a key.
+  @derive {Inspect, except: [:secret, :identity]}
+  defstruct @keys ++ [link: []]
 
-  @doc """
-  `max_cast_bytes:` as said, or 16 MB, or one `max_frame:` if that is
-  more. Read here by everything that needs it (the handshake announces
-  it, the peer keeps to it), so the two can't differ.
+  @typedoc """
+  The options, checked, with every default resolved. `link` holds the
+  options of a link of your own (`c:Hermetic.Transport.options/0`).
   """
-  @spec max_cast_bytes(keyword()) :: pos_integer()
-  def max_cast_bytes(opts),
-    do: Keyword.get(opts, :max_cast_bytes, at_least_a_frame(@cast_bytes, opts))
+  @type t :: %__MODULE__{}
 
-  @doc "`max_send_queue:` as said, or 8 MB, or one `max_frame:` if that is more."
-  @spec max_send_queue(keyword()) :: pos_integer()
-  def max_send_queue(opts),
-    do: Keyword.get(opts, :max_send_queue, at_least_a_frame(@send_queue, opts))
+  @typedoc "Which end: a client, or a listener."
+  @type side :: :client | :listener
 
-  # With a `max_frame:` bigger than the usual queue or cast window, the
-  # default for each is one frame: or the biggest message allowed could
-  # never be sent, and raising one limit would mean knowing of two more.
-  defp at_least_a_frame(default, opts),
-    do: max(default, Hermetic.Transport.Options.max_frame(opts))
+  # ---- the schema, read ----
 
-  @doc """
-  `opts` as they are read: each key once, the first given (as
-  `Keyword.get/2` reads it). What a child spec holds is then what is in
-  force, and a `secret:` given as a function ahead of a default value
-  leaves no value behind it. Anything but a keyword list is left as it
-  is, for `check!/1` to refuse.
-  """
-  @spec given(term()) :: term()
-  def given(opts) when is_list(opts) do
-    if Enum.all?(opts, &match?({key, _} when is_atom(key), &1)),
-      do: Enum.uniq_by(opts, &elem(&1, 0)),
-      else: opts
+  @doc "The options `side` takes, in the order they are documented."
+  @spec keys(side()) :: [atom()]
+  def keys(side), do: for(key <- @public, @specs[key].side in [side, :both], do: key)
+
+  @doc "The limits in docs/operations.md's table."
+  @spec limits() :: [atom()]
+  def limits, do: for({key, spec} <- @schema, spec[:limit], do: key)
+
+  @doc "What `key` must be and does, as data."
+  @spec spec(atom()) :: map()
+  def spec(key), do: Map.fetch!(@specs, key)
+
+  @doc "The default of `key`, as the docs say it: `1,000`, `16 MB`, `45 s`."
+  @spec default_text(atom()) :: String.t()
+  def default_text(key) do
+    spec = spec(key)
+
+    case spec do
+      %{default_text: text} -> text
+      %{default: value} -> shown(key, value)
+    end
   end
 
-  def given(opts), do: opts
+  defp shown(key, value) when is_integer(value) do
+    cond do
+      String.ends_with?(Atom.to_string(key), "_bytes") -> bytes(value)
+      match?({:ms, _}, spec(key).check) or key == :hibernate_after -> ms(value)
+      true -> count(value)
+    end
+  end
+
+  defp shown(_key, value), do: "`#{inspect(value)}`"
+
+  defp bytes(n) when rem(n, @mb) == 0, do: "#{div(n, @mb)} MB"
+  defp bytes(n) when rem(n, @kb) == 0, do: "#{div(n, @kb)} KB"
+  defp bytes(n), do: "#{count(n)} bytes"
+
+  defp ms(n) when rem(n, 1_000) == 0, do: "#{div(n, 1_000)} s"
+  defp ms(n), do: "#{n} ms"
+
+  defp count(n),
+    do: n |> Integer.to_string() |> String.replace(~r/\B(?=(\d{3})+$)/, ",")
 
   @doc """
-  `opts` with what `secret:` and `identity:` were given as (a function
-  of no arguments, or `{module, function, arguments}`) called, in the
-  process that needs what they give. A value is left as it is. `keys`
-  says which of the two this process needs.
+  The options `side` takes, as a Markdown list: generated from the
+  schema, for the docs of `Hermetic.Client` and `Hermetic.Listener`.
   """
-  @spec resolve(keyword(), [:secret | :identity]) :: keyword()
-  def resolve(opts, keys \\ [:secret, :identity]) do
-    Enum.reduce(keys, opts, fn key, opts ->
-      case Keyword.fetch(opts, key) do
-        {:ok, fun} when is_function(fun, 0) ->
-          Keyword.put(opts, key, fun.())
-
-        {:ok, {m, f, a}} when is_atom(m) and is_atom(f) and is_list(a) ->
-          Keyword.put(opts, key, apply(m, f, a))
-
-        _ ->
-          opts
-      end
+  @spec docs(side()) :: String.t()
+  def docs(side) do
+    side
+    |> keys()
+    |> Enum.chunk_by(&@specs[&1].group)
+    |> Enum.map_join("\n", fn [first | _] = keys ->
+      "### #{@specs[first].group}\n\n" <>
+        Enum.map_join(keys, "", fn key ->
+          "  * `#{key}:` #{@specs[key].doc}#{default_doc(key)}\n"
+        end)
     end)
+  end
+
+  defp default_doc(key) do
+    case spec(key) do
+      %{default_text: text} -> " (default: #{text})"
+      %{default: nil} -> ""
+      %{default: {:derived, :port}} -> ""
+      %{default: value} when value in [%{}, [], false] -> ""
+      %{default: _} -> " (default: #{default_text(key)})"
+    end
   end
 
   @doc "The largest `max_cast_bytes:` a side may say: 2^60."
   @spec max_window_bytes() :: pos_integer()
   def max_window_bytes, do: @max_window_bytes
 
+  # ---- checking ----
+
   @doc """
-  Raise `ArgumentError` for an option that isn't one, or a limit that
-  isn't what it must be. What only the contract, the transport or the
-  secret can say is checked where those are (`Hermetic.Peer.check!/1`,
-  `Hermetic.Transport.private!/4`).
+  `opts` checked for `side`, in the caller, with every default resolved.
+  Raises `ArgumentError` naming the key, what was wrong, and the nearest
+  valid name.
+
+  `secret:` and `identity:` given as a function or `{m, f, a}` are left
+  as given: each process that needs one calls it as it starts
+  (`resolve/2`), and checks what it gives (`check_resolved!/1`).
   """
-  @spec check!(term()) :: :ok
-  def check!(opts) do
-    unless is_list(opts) and Enum.all?(opts, &match?({key, _} when is_atom(key), &1)),
-      do: raise(ArgumentError, "options must be a keyword list")
+  @spec validate!(term(), side()) :: t()
+  def validate!(opts, side) when side in [:client, :listener] do
+    unless keyword?(opts), do: raise(ArgumentError, "options must be a keyword list")
+    opts = given(opts)
 
     # A link of your own may take options of its own, which it lists.
     own = links_own(Keyword.get(opts, :transport))
+    {link, ours} = Enum.split_with(opts, fn {key, _} -> key in own end)
 
-    for {key, value} <- opts, key not in own, do: check!(key, value)
-
-    # A listener's peers are started with its options and `role: :server`.
-    {side, others} =
-      if Keyword.get(opts, :role, :client) == :server or Keyword.has_key?(opts, :listener),
-        do: {"a listener", @clients},
-        else: {"a client", @listeners}
-
-    case Enum.find(Keyword.keys(opts), &(&1 in others)) do
-      nil -> :ok
-      key -> raise ArgumentError, "#{key}: is not an option of #{side}"
+    for {key, value} <- ours do
+      check_key!(key, side)
+      check!(key, @specs[key].check, value)
     end
+
+    role = if side == :listener, do: :server, else: :client
+
+    options =
+      %__MODULE__{}
+      |> Map.merge(Map.new(@schema, fn {key, spec} -> {key, spec.default} end))
+      |> Map.merge(Map.new(ours))
+      |> Map.merge(%{link: link, role: role})
+      |> derive(ours, side)
+
+    check_together!(options, side)
+    options
   end
 
-  @doc "As `check!/1`, for a listener's own options."
-  @spec check_listener!(term()) :: :ok
-  def check_listener!(opts) when is_list(opts), do: check!(Keyword.put_new(opts, :role, :server))
-  def check_listener!(_opts), do: raise(ArgumentError, "options must be a keyword list")
+  @doc """
+  `opts` as they are read: each key once, the first given (as
+  `Keyword.get/2` reads it). What a child spec holds is then what is in
+  force. Anything but a keyword list is left as it is, for `validate!/2`
+  to refuse.
+  """
+  @spec given(term()) :: term()
+  def given(opts) do
+    if keyword?(opts), do: Enum.uniq_by(opts, &elem(&1, 0)), else: opts
+  end
 
-  defp links_own(link) when is_atom(link) and link not in [nil, :ssl, :tcp, :local, :memory] do
+  defp keyword?(opts),
+    do: is_list(opts) and Enum.all?(opts, &match?({key, _} when is_atom(key), &1))
+
+  defp links_own(link) when is_atom(link) and link not in [nil, :tls, :tcp, :local, :memory] do
     if Code.ensure_loaded?(link) and function_exported?(link, :options, 0),
       do: link.options(),
       else: []
@@ -186,77 +554,269 @@ defmodule Hermetic.Options do
 
   defp links_own(_link), do: []
 
-  defp check!(key, value) when key in @positive, do: positive!(key, value)
+  defp check_key!(key, side) do
+    cond do
+      key not in @public ->
+        raise ArgumentError, "unknown option #{key}:" <> suggestion(key)
 
-  defp check!(:max_casts, value) do
-    unless is_integer(value) and value > 0 and value <= @max_window,
-      do: bad!(:max_casts, value, "an integer from 1 to #{@max_window}")
+      @specs[key].side not in [side, :both] ->
+        raise ArgumentError,
+              "#{key}: is not an option of #{if side == :client, do: "a client", else: "a listener"}"
+
+      true ->
+        :ok
+    end
   end
 
-  defp check!(:max_cast_bytes, value) do
-    unless is_integer(value) and value > 0 and value <= @max_window_bytes,
-      do: bad!(:max_cast_bytes, value, "an integer from 1 to 2^60")
+  defp suggestion(key) do
+    case @renamed do
+      %{^key => now} ->
+        " (it is #{now}: now, see docs/upgrading.md)"
+
+      _ ->
+        name = Atom.to_string(key)
+
+        {best, score} =
+          @public
+          |> Enum.map(&{&1, String.jaro_distance(name, Atom.to_string(&1))})
+          |> Enum.max_by(&elem(&1, 1))
+
+        if score >= 0.8, do: " (did you mean #{best}:?)", else: ""
+    end
   end
 
-  defp check!(:shutdown_grace, value) do
-    unless is_integer(value) and value >= 0,
-      do: bad!(:shutdown_grace, value, "an integer of at least 0")
+  # Defaults worked out from the other options, once those are known.
+  defp derive(options, given, side) do
+    options =
+      for {key, %{default: {:derived, name}}} <- @schema,
+          not Keyword.has_key?(given, key),
+          reduce: options,
+          do: (options -> Map.put(options, key, derived(name, &Map.fetch!(options, &1), side)))
+
+    # Never more slots for handshakes than for peers: each is a peer.
+    if side == :listener,
+      do: %{options | max_handshakes: min(options.max_handshakes, options.max_peers)},
+      else: options
   end
 
-  defp check!(:hibernate_after, value) do
+  # With a `max_frame_bytes:` bigger than the usual queue or cast window,
+  # the default for each is one frame: or the biggest message allowed
+  # could never be sent, and raising one limit would mean knowing of two
+  # more.
+  defp derived(:max_cast_bytes, get, _side), do: max(16 * @mb, get.(:max_frame_bytes))
+  defp derived(:max_send_queue_bytes, get, _side), do: max(8 * @mb, get.(:max_frame_bytes))
+  defp derived(:send_timeout, get, _side), do: get.(:dead_after_ms)
+  defp derived(:port, _get, :listener), do: 0
+  defp derived(:port, _get, _side), do: nil
+
+  # What only the options together, the contract, or the link can say.
+  defp check_together!(o, side) do
+    unless o.dead_after_ms > o.heartbeat_ms,
+      do: raise(ArgumentError, "dead_after_ms: must be longer than heartbeat_ms:")
+
+    # A frame that could never be queued would be :busy for ever.
+    if o.max_send_queue_bytes < o.max_frame_bytes,
+      do:
+        raise(
+          ArgumentError,
+          "max_send_queue_bytes: (#{o.max_send_queue_bytes}) must be at least " <>
+            "max_frame_bytes: (#{o.max_frame_bytes}): a frame bigger than the queue " <>
+            "could never be sent"
+        )
+
+    kind = o.transport
+    if side == :listener, do: private!(o)
+    check_contract!(o)
+    unless deferred?(o), do: secrets!(o.secret)
+
+    if side == :client do
+      case kind do
+        :memory -> required!(o, :address)
+        :local -> required!(o, :path)
+        _ -> Enum.each([:host, :port], &required!(o, &1))
+      end
+
+      private!(o)
+    else
+      case kind do
+        :memory -> required!(o, :address)
+        :local -> required!(o, :path)
+        _ -> :ok
+      end
+    end
+
+    :ok
+  end
+
+  # Missing, a key is named alone: never the options, which hold the secret.
+  defp required!(o, key) do
+    if Map.fetch!(o, key) == nil, do: raise(ArgumentError, "missing option #{key}:")
+    :ok
+  end
+
+  # The link's own rules, and the secret's: only on what is known now. A
+  # `secret:` or `identity:` given as a function is checked by the process
+  # that calls it (check_resolved!/1).
+  defp private!(o) do
+    unless deferred?(o), do: Transport.private!(o.transport, where(o), to_list(o), o.role)
+
+    :ok
+  end
+
+  defp where(%{role: :client} = o), do: o.host
+  defp where(o), do: o.ip
+
+  defp secrets!(secret) do
+    unless Hermetic.Handshake.secrets?(secret),
+      do:
+        raise(
+          ArgumentError,
+          "secret: must be at least 32 random bytes, such as :crypto.strong_rand_bytes(32) " <>
+            "(or a list of them, the current one first)"
+        )
+  end
+
+  defp check_contract!(o) do
+    contract = o.contract
+    if contract == nil, do: raise(ArgumentError, "missing option contract:")
+    role = o.role
+
+    case Hermetic.Codec.hello(contract.__hermetic__(:hello)[role], o.hello) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        raise ArgumentError,
+              "hello #{inspect(o.hello)} doesn't fit #{inspect(contract)}'s hello from the " <>
+                "#{role} (#{inspect(reason)}); a contract that describes none takes %{}"
+    end
+
+    router = o.router
+
+    if router do
+      unless router.__hermetic_role__() == role,
+        do: raise(ArgumentError, "#{inspect(router)} is for the #{router.__hermetic_role__()}")
+
+      unless router.__hermetic_contract__() == contract,
+        do:
+          raise(
+            ArgumentError,
+            "#{inspect(router)} routes #{inspect(router.__hermetic_contract__())}, " <>
+              "not #{inspect(contract)}"
+          )
+    end
+
+    :ok
+  end
+
+  # ---- each value ----
+
+  defp check!(_key, :any, _value), do: :ok
+
+  defp check!(key, :contract, value) do
+    unless is_atom(value) and Code.ensure_loaded?(value) and
+             function_exported?(value, :__hermetic__, 1),
+           do: raise(ArgumentError, "#{key}: must be a Hermetic.Contract, got #{inspect(value)}")
+  end
+
+  defp check!(key, :router, value) do
+    unless value == nil or
+             (is_atom(value) and Code.ensure_loaded?(value) and
+                function_exported?(value, :__hermetic_role__, 0)),
+           do: raise(ArgumentError, "#{key}: must be a Hermetic.Router, got #{inspect(value)}")
+  end
+
+  defp check!(key, :map, value) do
+    unless is_map(value), do: bad!(key, value, "a map")
+  end
+
+  defp check!(key, :keyword, value) do
+    unless is_list(value), do: raise(ArgumentError, "#{key}: must be a list of socket options")
+  end
+
+  defp check!(key, :boolean, value) do
+    unless is_boolean(value), do: bad!(key, value, "true or false")
+  end
+
+  defp check!(key, {:count, least, most}, value) do
+    unless is_integer(value) and value >= least and (most == :none or value <= most) do
+      what =
+        case most do
+          :none -> "an integer of at least #{least}"
+          @max_window_bytes -> "an integer from #{least} to 2^60"
+          _ -> "an integer from #{least} to #{most}"
+        end
+
+      bad!(key, value, what)
+    end
+  end
+
+  defp check!(key, {:ms, least}, value) do
+    unless is_integer(value) and value >= least and value <= @max_ms do
+      if value == :infinity,
+        do:
+          raise(
+            ArgumentError,
+            "#{key}: must be milliseconds, not :infinity: nothing Hermetic waits on may " <>
+              "wait for ever"
+          )
+
+      bad!(key, value, "milliseconds, an integer from #{least} to #{@max_ms}")
+    end
+  end
+
+  defp check!(key, :hibernate, value) do
     unless value == :infinity or (is_integer(value) and value > 0),
-      do: bad!(:hibernate_after, value, "milliseconds, at least 1, or :infinity")
+      do: bad!(key, value, "milliseconds, at least 1, or :infinity")
   end
 
-  defp check!(:authenticate_timeout, value) do
-    unless value == :infinity or (is_integer(value) and value > 0),
-      do: bad!(:authenticate_timeout, value, "milliseconds, at least 1, or :infinity")
-  end
-
-  defp check!(:backoff, value) do
+  defp check!(key, :backoff, value) do
     case value do
-      # No more than a timer can wait (2^32 - 1 ms, 49 days).
       {min, max}
-      when is_integer(min) and is_integer(max) and min > 0 and max >= min and
-             max <= 4_294_967_295 ->
+      when is_integer(min) and is_integer(max) and min > 0 and max >= min and max <= @max_ms ->
         :ok
 
       _ ->
         bad!(
-          :backoff,
+          key,
           value,
-          "{min_ms, max_ms}, both at least 1, min no more than max, max no more than 4294967295"
+          "{min, max} in milliseconds, both at least 1, min no more than max, max no " <>
+            "more than #{@max_ms}"
         )
     end
   end
 
-  defp check!(:port, value) do
+  defp check!(key, :port, value) do
     unless value == nil or (is_integer(value) and value >= 0 and value <= 65_535),
-      do: bad!(:port, value, "a port number, 0 to 65535 (0 for any, listening)")
+      do: bad!(key, value, "a port number, 0 to 65535 (0 for any, listening)")
   end
 
-  defp check!(:anyone, value) do
-    unless is_boolean(value), do: bad!(:anyone, value, "true or false")
-  end
-
-  defp check!(:authenticate, value) do
+  defp check!(key, :authenticate, value) do
     unless value == nil or is_function(value, 1) or is_function(value, 2),
-      do: raise(ArgumentError, "authenticate: must be a function of one or two arguments")
+      do: raise(ArgumentError, "#{key}: must be a function of one or two arguments")
   end
 
-  defp check!(:socket, value) do
-    unless is_list(value), do: raise(ArgumentError, "socket: must be a list of socket options")
+  defp check!(_key, :transport, value) do
+    Transport.link!(value)
+    :ok
   end
 
-  defp check!(key, _value) when key in @other, do: :ok
-
-  defp check!(key, _value) do
-    raise ArgumentError, "unknown option #{key}:" <> suggestion(key)
+  defp check!(key, :name, value) do
+    unless value == nil or is_atom(value) or match?({:global, _}, value) or
+             match?({:via, m, _} when is_atom(m), value),
+           do: bad!(key, value, "an atom, {:global, term} or {:via, module, term}")
   end
 
-  defp positive!(key, value) do
-    unless is_integer(value) and value > 0, do: bad!(key, value, "an integer of at least 1")
-  end
+  # What a function gives is checked when it is called.
+  defp check!(_key, check, value)
+       when check in [:secret, :identity] and
+              (is_function(value, 0) or
+                 (is_tuple(value) and tuple_size(value) == 3 and is_atom(elem(value, 0)) and
+                    is_atom(elem(value, 1)) and is_list(elem(value, 2)))),
+       do: :ok
+
+  # A value: checked with the link and the contract (check_together!/2).
+  defp check!(_key, check, _value) when check in [:secret, :identity], do: :ok
 
   # The value of a limit is safe to show: it is a limit, never the secret.
   @spec bad!(atom(), term(), String.t()) :: no_return()
@@ -271,14 +831,94 @@ defmodule Hermetic.Options do
   defp kind(value) when is_map(value), do: "map"
   defp kind(_value), do: "term"
 
-  defp suggestion(key) do
-    name = Atom.to_string(key)
+  # ---- secrets given as functions ----
 
-    {best, score} =
-      @known
-      |> Enum.map(&{&1, String.jaro_distance(name, Atom.to_string(&1))})
-      |> Enum.max_by(&elem(&1, 1))
+  @doc "Whether `secret:` or `identity:` is given as a function, to be called."
+  @spec deferred?(t()) :: boolean()
+  def deferred?(%__MODULE__{secret: secret, identity: identity}),
+    do: callable?(secret) or callable?(identity)
 
-    if score >= 0.8, do: " (did you mean #{best}:?)", else: ""
+  defp callable?(value),
+    do:
+      is_function(value, 0) or
+        match?({m, f, a} when is_atom(m) and is_atom(f) and is_list(a), value)
+
+  @doc """
+  `options` with `secret:` and `identity:` (those of `keys` this process
+  needs) called, where given as a function, in the process that needs
+  what they give. A value is left as it is.
+  """
+  @spec resolve(t(), [:secret | :identity]) :: t()
+  def resolve(%__MODULE__{} = options, keys) do
+    Enum.reduce(keys, options, fn key, options ->
+      case Map.fetch!(options, key) do
+        fun when is_function(fun, 0) ->
+          Map.put(options, key, gave!(key, fun.()))
+
+        {m, f, a} when is_atom(m) and is_atom(f) and is_list(a) ->
+          Map.put(options, key, gave!(key, apply(m, f, a)))
+
+        _value ->
+          options
+      end
+    end)
+  end
+
+  # A function that gives nothing (an environment variable not set) is a
+  # mistake, never "no secret": that once turned authentication off.
+  defp gave!(key, nil),
+    do: raise(ArgumentError, "#{key}: was given as a function, which gave nil")
+
+  defp gave!(_key, value), do: value
+
+  @doc """
+  What `check_together!/2` could not check while `secret:` or `identity:`
+  was a function: called now (`resolve/2`), they are.
+  """
+  @spec check_resolved!(t()) :: :ok
+  def check_resolved!(%__MODULE__{} = o) do
+    Transport.private!(o.transport, where(o), to_list(o), o.role)
+    secrets!(o.secret)
+    :ok
+  end
+
+  # ---- read ----
+
+  @doc """
+  `options` as the keyword list a link takes (`Hermetic.Transport`):
+  every option that has a value, and a link's own options.
+  """
+  @spec to_list(t()) :: keyword()
+  def to_list(%__MODULE__{} = o) do
+    ours =
+      Enum.flat_map(@keys, fn key ->
+        value = Map.fetch!(o, key)
+        if value == nil or callable?(value), do: [], else: [{key, value}]
+      end)
+
+    ours ++ o.link
+  end
+
+  @doc """
+  One option: from `t:t/0`, or from a keyword list (as a test gives
+  `Hermetic.Handshake` one), where a key not given is its default.
+  """
+  @spec get(t() | keyword(), atom()) :: term()
+  def get(%__MODULE__{} = o, key), do: Map.fetch!(o, key)
+
+  def get(opts, key) when is_list(opts) and key in @keys do
+    case Keyword.fetch(opts, key) do
+      {:ok, value} ->
+        value
+
+      :error ->
+        case @specs[key].default do
+          {:derived, name} ->
+            derived(name, &get(opts, &1), :client)
+
+          value ->
+            value
+        end
+    end
   end
 end

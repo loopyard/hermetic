@@ -4,8 +4,8 @@ defmodule Hermetic.FaultsTest do
 
   alias Hermetic.Test.{V1, ServerRouter, ClientRouter, Proxy}
 
-  @timing [heartbeat: 100, dead_after: 600, backoff: {20, 100}]
-  @timing_listener Keyword.delete(@timing, :backoff)
+  @timing [heartbeat_ms: 100, dead_after_ms: 600, backoff_ms: {20, 100}]
+  @timing_listener Keyword.delete(@timing, :backoff_ms)
 
   setup do
     test = self()

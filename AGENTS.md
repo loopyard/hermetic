@@ -48,10 +48,17 @@ proofs, the reaper, the inbox and the writer.
 
 These came out of the audit. Each one fixed a real bug or a real surprise.
 
-- **Refuse, don't guess.** An unknown option raises with a suggestion. An
-  option given to the wrong side (a client option on a listener) raises. A
-  timeout of `:infinity` raises. A `nil` in a list of secrets raises: it once
-  turned authentication off.
+- **Refuse, don't guess.** Options are checked against one schema
+  (`Hermetic.Options`) in the caller, before anything starts: an unknown
+  option raises with a suggestion, and an option given to the wrong side
+  (a client option on a listener) raises. An option that is a timeout
+  refuses `:infinity`; only `call/3` and `sync/2` take it, as
+  `GenServer.call/3` does, since there only the caller waits. A `nil` in a
+  list of secrets raises: it once turned authentication off.
+- **A default lives in one place.** The schema in `Hermetic.Options` (or,
+  for a link used alone, `Hermetic.Transport.Options`). Everything else
+  reads the resolved options; `test/options_test.exs` fails on a
+  `Keyword.get(opts, :key, default)` anywhere else.
 - **Everything that can grow has a named limit.** Peers, handshakes in
   progress, waiting calls, unacknowledged casts, cast bytes, frame size, the
   send queue. A new table or queue ships with its limit, its default in

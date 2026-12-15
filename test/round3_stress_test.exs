@@ -54,8 +54,8 @@ defmodule Hermetic.Round3StressTest do
   alias Hermetic.Transport
   alias Hermetic.Round3.{Contract, ServerRouter, ClientRouter}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {10, 50}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp address, do: {:round3, make_ref()}
 
@@ -311,7 +311,7 @@ defmodule Hermetic.Round3StressTest do
 
           {:ok, listener} =
             Hermetic.Test.Listening.start(
-              server(address: at, transport: :memory, dead_after: 300, heartbeat: 50)
+              server(address: at, transport: :memory, dead_after_ms: 300, heartbeat_ms: 50)
             )
 
           {:ok, c} =
@@ -320,9 +320,9 @@ defmodule Hermetic.Round3StressTest do
               client(
                 address: at,
                 transport: :memory,
-                dead_after: 300,
-                heartbeat: 50,
-                backoff: {5_000, 5_000}
+                dead_after_ms: 300,
+                heartbeat_ms: 50,
+                backoff_ms: {5_000, 5_000}
               )
             )
 
@@ -882,12 +882,12 @@ defmodule Hermetic.Round3StressTest do
       {:ok, listener} =
         Hermetic.Listener.start_link(
           [authenticate: fn h -> {:ok, h.id, %{test: test}} end] ++
-            server(transport: :memory, address: at, max_calls: 5, dead_after: 3_000)
+            server(transport: :memory, address: at, max_calls: 5, dead_after_ms: 3_000)
         )
 
       {:ok, a} =
         Hermetic.Peer.start_link(
-          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after: 3_000)
+          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 3_000)
         )
 
       assert eventually(fn -> up?(a) end)
@@ -903,7 +903,7 @@ defmodule Hermetic.Round3StressTest do
 
       {:ok, b} =
         Hermetic.Peer.start_link(
-          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after: 3_000)
+          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 3_000)
         )
 
       assert eventually(fn -> up?(b) end)

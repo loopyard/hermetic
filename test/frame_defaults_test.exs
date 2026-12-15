@@ -1,6 +1,6 @@
 defmodule Hermetic.FrameDefaultsTest do
   @moduledoc """
-  Raising `max_frame:` is one decision, not three: the send queue and the
+  Raising `max_frame_bytes:` is one decision, not three: the send queue and the
   cast window default to at least one frame, so the biggest message
   allowed can be sent. A limit that is said is kept as said, and one
   that could never pass a frame is refused at start.
@@ -27,7 +27,7 @@ defmodule Hermetic.FrameDefaultsTest do
     do: [transport: :memory, address: {:frame_defaults, make_ref()}, anyone: true] ++ extra
 
   test "a bigger max_frame alone starts, with a queue and a cast window of a frame" do
-    opts = options(max_frame: @big)
+    opts = options(max_frame_bytes: @big)
     {:ok, listener} = Hermetic.listen([contract: Contract] ++ opts)
     {:ok, peer} = Hermetic.connect([contract: Contract] ++ opts)
     :ok = Hermetic.monitor(peer)
@@ -43,7 +43,7 @@ defmodule Hermetic.FrameDefaultsTest do
   test "a cast bigger than the usual window goes, with max_frame alone" do
     test = self()
 
-    opts = options(max_frame: @big)
+    opts = options(max_frame_bytes: @big)
 
     {:ok, listener} =
       Hermetic.listen(
@@ -69,10 +69,10 @@ defmodule Hermetic.FrameDefaultsTest do
 
   test "a send queue said smaller than a frame is refused at start" do
     Process.flag(:trap_exit, true)
-    opts = options(max_frame: @big, max_send_queue: 1_048_576)
+    opts = options(max_frame_bytes: @big, max_send_queue_bytes: 1_048_576)
 
-    assert {:error, {%ArgumentError{message: message}, _}} =
-             Hermetic.connect([contract: Contract] ++ opts)
+    assert %ArgumentError{message: message} =
+             assert_raise(ArgumentError, fn -> Hermetic.connect([contract: Contract] ++ opts) end)
 
     assert message =~ "max_send_queue"
   end

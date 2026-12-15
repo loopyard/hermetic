@@ -77,10 +77,10 @@ defmodule Hermetic.Peer do
   them pile up.
 
   A handler of the other side's call runs until its caller's time is up
-  (`left`), `call_timeout:` (60 s) or a `{:cancel, ref}`, whichever
+  (`left`), `call_handler_timeout:` (60 s) or a `{:cancel, ref}`, whichever
   comes first, and is then stopped (`Hermetic.Running`); only at this
   side's own limit is the caller told `{:fail, ref, :timeout}`. A cast
-  handler that runs past `cast_timeout:` (60 s) ends the connection as
+  handler that runs past `cast_handler_timeout:` (60 s) ends the connection as
   `:stuck`.
 
   ## Its processes
@@ -110,7 +110,7 @@ defmodule Hermetic.Peer do
       handshake that runs it, and goes with it.
 
   On an orderly stop (`:normal`, `:shutdown`, `{:shutdown, _}`) calls
-  being answered are given `shutdown_grace:` (5 s) to finish, and their
+  being answered are given `shutdown_grace_ms:` (5 s) to finish, and their
   answers are sent; then whatever is left is killed. A connection that
   drops kills its handlers at once: their answers have nowhere to go.
 
@@ -118,9 +118,9 @@ defmodule Hermetic.Peer do
   client's `:here` after it) is held to `handshake_timeout:` (10 s) in
   all, counted from when the connection was accepted; past it the
   connection is closed.
-  Each side pings every `heartbeat` (15 s); nothing heard for
-  `dead_after` (45 s) and the connection is dead, noticed at the next
-  heartbeat, so within `dead_after` plus one `heartbeat`. A client that
+  Each side pings every `heartbeat_ms:` (15 s); nothing heard for
+  `dead_after_ms:` (45 s) and the connection is dead, noticed at the next
+  heartbeat, so within `dead_after_ms:` plus one `heartbeat_ms:`. A client that
   loses its connection dials again after a wait (`Hermetic.Backoff`),
   which starts again from the shortest once a connection has stayed up a
   whole heartbeat. A peer idle for `hibernate_after:` (15 s) hibernates,
@@ -132,264 +132,116 @@ defmodule Hermetic.Peer do
   use GenServer
   require Logger
 
-  alias Hermetic.{Codec, Handshake, Router, Running, Transport}
+  alias Hermetic.{Codec, Handshake, Options, Router, Running, Transport}
   alias Hermetic.Peer.Core
 
-  # The window a side is taken to give when it says none.
-  @window 1_000
-
-  @connect_ms 5_000
+  # How long a server's TLS handshake may take once accepted.
   @hello_ms 5_000
-
-  # How long calls being answered may take to finish on an orderly stop.
-  @grace 5_000
-  # Connections a listener holds that are not yet up, and how long each
-  # may take to get there.
-  @handshakes 100
-  @handshake_ms 10_000
   # How long a server replaced under its id waits for the client to read
   # that it was, and close.
   @linger_ms 1_000
-  # How long a peer is idle before it hibernates, and the size of a frame
-  # after which it collects its garbage at once.
-  @hibernate_ms 15_000
+  # The size of a frame after which a peer collects its garbage at once.
   @big_frame 65_536
   # How long a stop waits for the writer to get the last frames out.
   @flush_ms 500
   # How often a writer says how far it has got, in bytes, while it has
   # more to write (it always says so when it runs out).
   @report_bytes 65_536
-  # How long a handler of this side's may run: a call's (as well as no
-  # longer than its caller waits), and a cast's.
-  @call_ms 60_000
-  @cast_ms 60_000
 
   # ---- starting ----
 
   @doc false
+  # A client: its options checked here, in the caller, before anything
+  # is started (Hermetic.Options).
   @spec start_link(keyword()) :: GenServer.on_start()
-  def start_link(opts) when is_list(opts) do
-    opts = Hermetic.Options.given(opts)
-    GenServer.start_link(__MODULE__, opts, Keyword.take(opts, [:name]) ++ hibernate(opts))
+  def start_link(opts) do
+    options = Options.validate!(opts, :client)
+    GenServer.start_link(__MODULE__, options, process(options))
   end
 
-  def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
-
   @doc false
-  # A listener's peer, with the listener's options as the listener was
-  # given them: a `secret:` given as a function or `{m, f, a}` is still
-  # that in the supervisor's child spec, and is called in init/1.
-  @spec start_server(keyword()) :: GenServer.on_start()
-  def start_server(opts) do
-    opts = Keyword.put(opts, :role, :server)
-    GenServer.start_link(__MODULE__, opts, hibernate(opts))
+  # A listener's peer, with the listener's options, checked as it started.
+  # A `secret:` given as a function or `{m, f, a}` is still that here, and
+  # is called in init/1.
+  @spec start_server(Options.t()) :: GenServer.on_start()
+  def start_server(%Options{role: :server} = options),
+    do: GenServer.start_link(__MODULE__, options, hibernate(options))
+
+  defp process(options) do
+    if options.name, do: [name: options.name] ++ hibernate(options), else: hibernate(options)
   end
 
   # An idle peer sheds what it no longer holds (a big frame it handled,
-  # say) after `hibernate_after:`. A bad value is refused by init/1.
-  defp hibernate(opts) do
-    case Keyword.get(opts, :hibernate_after, @hibernate_ms) do
-      ms when (is_integer(ms) and ms > 0) or ms == :infinity -> [hibernate_after: ms]
-      _ -> []
-    end
-  end
+  # say) after `hibernate_after:`.
+  defp hibernate(options), do: [hibernate_after: options.hibernate_after]
 
   @doc false
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
-    opts = Hermetic.Options.given(opts)
+    # Checked now, in whoever builds the supervisor's children; the spec
+    # holds the options as given, and start_link/1 checks them again.
+    options = Options.validate!(opts, :client)
 
     %{
-      id: Keyword.get(opts, :id, __MODULE__),
-      start: {__MODULE__, :start_link, [opts]},
+      id: options.id || __MODULE__,
+      start: {__MODULE__, :start_link, [Options.given(opts)]},
       restart: :transient,
       # Its handlers' grace, and a little for itself.
-      shutdown: shutdown(opts)
+      shutdown: shutdown(options)
     }
   end
 
-  defp shutdown(opts) do
-    case Keyword.get(opts, :shutdown_grace, @grace) do
-      grace when is_integer(grace) and grace >= 0 -> grace + 1_000
-      _ -> @grace + 1_000
-    end
-  end
-
   @doc false
-  # The limits on what a connection holds and how long it takes, checked.
-  # A listener checks them at start, as it does check!/1.
-  @spec limits!(keyword()) :: %{
-          shutdown_grace: non_neg_integer(),
-          max_cast_bytes: pos_integer(),
-          max_handshakes: pos_integer(),
-          handshake_timeout: pos_integer()
-        }
-  def limits!(opts) do
-    limits = %{
-      shutdown_grace: Keyword.get(opts, :shutdown_grace, @grace),
-      max_cast_bytes: Hermetic.Options.max_cast_bytes(opts),
-      max_handshakes: Keyword.get(opts, :max_handshakes, @handshakes),
-      handshake_timeout: Keyword.get(opts, :handshake_timeout, @handshake_ms)
-    }
-
-    for {key, value} <- limits do
-      least = if key == :shutdown_grace, do: 0, else: 1
-
-      unless is_integer(value) and value >= least,
-        do:
-          raise(
-            ArgumentError,
-            "#{key} must be an integer of at least #{least}, got #{inspect(value)}"
-          )
-    end
-
-    # A frame that could never be queued would be :busy for ever.
-    queue = send_queue(opts)
-    frame = Hermetic.Transport.Options.max_frame(opts)
-
-    if queue < frame,
-      do:
-        raise(
-          ArgumentError,
-          "max_send_queue (#{queue}) must be at least max_frame (#{frame}): " <>
-            "a frame bigger than the queue could never be sent"
-        )
-
-    # Never more slots for handshakes than for peers: each is a peer.
-    %{limits | max_handshakes: min(limits.max_handshakes, Keyword.get(opts, :max_peers, 1_000))}
-  end
-
-  defp send_queue(opts), do: Hermetic.Options.max_send_queue(opts)
-
-  @doc false
-  # Everything about `opts` that can be wrong before a connection: a
-  # listener checks its peers' options with this at start, so a mistake
-  # is an error there, not a refusal of every client.
-  @spec check!(keyword()) :: {module(), map(), Hermetic.Contract.role()}
-  def check!(opts) do
-    Hermetic.Options.check!(opts)
-    contract = Transport.option!(opts, :contract)
-
-    unless is_atom(contract) and Code.ensure_loaded?(contract) and
-             function_exported?(contract, :__hermetic__, 1),
-           do:
-             raise(
-               ArgumentError,
-               "contract: must be a Hermetic.Contract, got #{inspect(contract)}"
-             )
-
-    hello = Keyword.get(opts, :hello, %{})
-    role = Keyword.get(opts, :role, :client)
-
-    unless role in [:client, :server],
-      do: raise(ArgumentError, "role: must be :client or :server, got #{inspect(role)}")
-
-    case Codec.hello(contract.__hermetic__(:hello)[role], hello) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        raise ArgumentError,
-              "hello #{inspect(hello)} doesn't fit #{inspect(contract)}'s hello from the " <>
-                "#{role} (#{inspect(reason)}); a contract that describes none takes %{}"
-    end
-
-    limit = Hermetic.Callback.timeout(opts)
-
-    unless limit == :infinity or (is_integer(limit) and limit > 0),
-      do:
-        raise(
-          ArgumentError,
-          "authenticate_timeout must be milliseconds or :infinity, got #{inspect(limit)}"
-        )
-
-    heartbeat = Keyword.get(opts, :heartbeat, 15_000)
-    dead_after = Keyword.get(opts, :dead_after, 45_000)
-
-    unless is_integer(heartbeat) and heartbeat > 0 and is_integer(dead_after) and
-             dead_after > heartbeat,
-           do:
-             raise(
-               ArgumentError,
-               "heartbeat and dead_after must be milliseconds, dead_after the longer"
-             )
-
-    unless Handshake.secrets?(Keyword.get(opts, :secret)),
-      do:
-        raise(
-          ArgumentError,
-          "secret must be at least 32 random bytes, such as :crypto.strong_rand_bytes(32) " <>
-            "(or a list of them, the current one first)"
-        )
-
-    router = Keyword.get(opts, :router)
-
-    if router do
-      unless router.__hermetic_role__() == role,
-        do:
-          raise(
-            ArgumentError,
-            "#{inspect(router)} is for the #{router.__hermetic_role__()}"
-          )
-
-      unless router.__hermetic_contract__() == contract,
-        do:
-          raise(
-            ArgumentError,
-            "#{inspect(router)} routes #{inspect(router.__hermetic_contract__())}, " <>
-              "not #{inspect(contract)}"
-          )
-    end
-
-    {contract, hello, role}
-  end
+  # How long a supervisor gives a peer to stop: its handlers' grace, and
+  # a little for itself.
+  @spec shutdown(Options.t()) :: pos_integer()
+  def shutdown(options), do: options.shutdown_grace_ms + 1_000
 
   @impl true
-  def init(opts) do
-    Hermetic.Options.check!(opts)
+  # Started by GenServer.start/3 itself, with options not yet checked:
+  # checked here, and a mistake is the start's error.
+  def init(opts) when is_list(opts), do: init(Options.validate!(opts, :client))
 
+  def init(%Options{} = options) do
     # What `secret:` and `identity:` were given as is called here, in the
-    # process that proves with them. A listener's peer shows no
-    # certificate itself: its listener does.
-    needs = if Keyword.get(opts, :role) == :server, do: [:secret], else: [:secret, :identity]
-    opts = Hermetic.Options.resolve(opts, needs)
-    {contract, hello, role} = check!(opts)
-    limits = limits!(opts)
+    # process that proves with them, and what it gives is checked. A
+    # listener's peer shows no certificate itself: its listener does.
+    needs = if options.role == :server, do: [:secret], else: [:secret, :identity]
 
-    if role == :client do
-      kind = Transport.kind(opts)
-
-      case kind do
-        :memory -> Transport.option!(opts, :address)
-        :local -> Transport.option!(opts, :path)
-        _ -> Transport.option!(opts, :host) && Transport.option!(opts, :port)
+    opts =
+      if Options.deferred?(options) do
+        resolved = Options.resolve(options, needs)
+        if options.role == :client, do: Options.check_resolved!(resolved)
+        resolved
+      else
+        options
       end
 
-      Hermetic.Transport.private!(kind, opts[:host], opts, :client)
-    end
+    contract = opts.contract
+    role = opts.role
 
     core =
       Core.new(%{
         role: role,
         name: contract.__hermetic__(:name),
         contract: contract,
-        router: Keyword.get(opts, :router),
-        assigns: Keyword.get(opts, :assigns, %{}),
+        router: opts.router,
+        assigns: opts.assigns,
         now: now(),
         # The dice for the wait before a redial (Hermetic.Backoff).
         rand: :rand.seed_s(:exsss),
-        max_waiting: Keyword.get(opts, :max_waiting, 10_000),
-        max_calls: Keyword.get(opts, :max_calls, 100),
-        max_casts: Keyword.get(opts, :max_casts, @window),
-        max_cast_bytes: limits.max_cast_bytes,
-        max_send_queue: send_queue(opts),
-        call_timeout: Keyword.get(opts, :call_timeout, @call_ms),
-        cast_timeout: Keyword.get(opts, :cast_timeout, @cast_ms),
-        heartbeat: Keyword.get(opts, :heartbeat, 15_000),
-        dead_after: Keyword.get(opts, :dead_after, 45_000),
-        backoff: Keyword.get(opts, :backoff, {100, 30_000}),
-        shutdown_grace: limits.shutdown_grace,
-        handshake_timeout: limits.handshake_timeout,
+        max_waiting: opts.max_waiting,
+        max_calls: opts.max_calls,
+        max_casts: opts.max_casts,
+        max_cast_bytes: opts.max_cast_bytes,
+        max_send_queue: opts.max_send_queue_bytes,
+        call_timeout: opts.call_handler_timeout,
+        cast_timeout: opts.cast_handler_timeout,
+        heartbeat: opts.heartbeat_ms,
+        dead_after: opts.dead_after_ms,
+        backoff: opts.backoff_ms,
+        shutdown_grace: opts.shutdown_grace_ms,
+        handshake_timeout: opts.handshake_timeout,
         linger: @linger_ms,
         flush: @flush_ms,
         big_frame: @big_frame
@@ -408,7 +260,7 @@ defmodule Hermetic.Peer do
       core: core,
       opts: opts,
       contract: contract,
-      hello: hello,
+      hello: opts.hello,
       # What this connection's handshake covered, for the one frame after
       # it that is proven: :replaced. And which secret it was proven with:
       # its place in `secret:` (a list may hold several), never the secret
@@ -567,7 +419,7 @@ defmodule Hermetic.Peer do
   # The link is this peer's: told the handshake is over, and asked for
   # its first frame.
   defp effect(:arm, state) do
-    with :ok <- Transport.handshaken(state.transport, state.opts),
+    with :ok <- Transport.handshaken(state.transport, state.opts.max_frame_bytes),
          :ok <- Transport.next(state.transport) do
       follow(state, {:armed, now()})
     else
@@ -604,7 +456,7 @@ defmodule Hermetic.Peer do
   # (handle_info/2), so a peer whose listener is busy, or going, still
   # hears everything else, its own stop included.
   defp effect(:register, state) do
-    case Keyword.get(state.opts, :listener) do
+    case state.opts.listener do
       nil ->
         follow(state, {:registered, :ok, now()})
 
@@ -789,12 +641,14 @@ defmodule Hermetic.Peer do
   # The client's side: dial, then the handshake, which closes the socket
   # whenever it fails.
   defp handshake(opts, contract, hello, instance) do
-    kind = Transport.kind(opts)
-    timeout = Keyword.get(opts, :connect_timeout, @connect_ms)
-    host = Keyword.get(opts, :host)
-    port = Keyword.get(opts, :port)
-
-    with {:ok, t} <- Transport.connect(kind, host, port, opts, timeout),
+    with {:ok, t} <-
+           Transport.connect(
+             opts.transport,
+             opts.host,
+             opts.port,
+             Options.to_list(opts),
+             opts.connect_timeout
+           ),
          {:ok, done} <- Handshake.client(t, opts, contract, hello, instance),
          do: {:ok, t, done}
   end
@@ -803,9 +657,9 @@ defmodule Hermetic.Peer do
   # nothing stops if the process that waits on it is killed. Linked to
   # that one, it goes with it.
   defp bound(opts, owner) do
-    case Keyword.get(opts, :authenticate) do
+    case opts.authenticate do
       nil -> opts
-      fun -> Keyword.put(opts, :authenticate, bound_fun(fun, owner))
+      fun -> %{opts | authenticate: bound_fun(fun, owner)}
     end
   end
 
@@ -857,7 +711,7 @@ defmodule Hermetic.Peer do
 
   defp shake(peer, t, opts, contract, hello) do
     with {:ok, t} <- Transport.handshake(t, @hello_ms),
-         :ok <- Transport.handshaking(t, opts) do
+         :ok <- Transport.handshaking(t, opts.max_hello_bytes) do
       callbacks = %{
         authenticate: &authenticate(bound(opts, self()), t, &1),
         admit: &admit(opts, peer, &1, &2)
@@ -894,7 +748,7 @@ defmodule Hermetic.Peer do
   # refuses the client, and is stopped, instead of holding this slot. One
   # that raises refuses the client too; it doesn't crash this.
   defp authenticate(opts, t, hello) do
-    case Keyword.get(opts, :authenticate) do
+    case opts.authenticate do
       nil ->
         {:ok, {:ok, make_ref()}}
 
@@ -917,7 +771,7 @@ defmodule Hermetic.Peer do
   defp admit(opts, peer, id, instance), do: ask(opts, {:check, id, peer, instance})
 
   defp ask(opts, request) do
-    case Keyword.get(opts, :listener) do
+    case opts.listener do
       nil ->
         :ok
 
@@ -936,7 +790,7 @@ defmodule Hermetic.Peer do
   def handle_call({:monitor, pid}, from, state), do: done(step(state, {:watch, from, pid}))
 
   def handle_call(:info, _from, state) do
-    info = Map.put(Core.info(state.core, now()), :link, Transport.kind(state.opts))
+    info = Map.put(Core.info(state.core, now()), :link, state.opts.transport)
     {:reply, info, state}
   end
 
@@ -955,7 +809,7 @@ defmodule Hermetic.Peer do
   def format_status(status) do
     hidden =
       case status do
-        %{state: %{opts: opts}} when is_list(opts) -> hidden(opts)
+        %{state: %{opts: opts}} when is_list(opts) or is_struct(opts, Options) -> hidden(opts)
         _ -> []
       end
 
@@ -970,13 +824,13 @@ defmodule Hermetic.Peer do
 
   defp hidden(opts) do
     secrets =
-      case Keyword.get(opts, :secret) do
+      case Options.get(opts, :secret) do
         list when is_list(list) -> list
         secret -> [secret]
       end
 
     key =
-      case Keyword.get(opts, :identity) do
+      case Options.get(opts, :identity) do
         %{key: key} -> [key]
         _ -> []
       end

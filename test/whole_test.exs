@@ -29,11 +29,11 @@ defmodule Hermetic.WholeTest do
   @length String.to_integer(System.get_env("WHOLE_LENGTH", "25"))
 
   @timing [
-    heartbeat: 50,
-    dead_after: 300,
-    call_timeout: 250,
-    cast_timeout: 300,
-    shutdown_grace: 200,
+    heartbeat_ms: 50,
+    dead_after_ms: 300,
+    call_handler_timeout: 250,
+    cast_handler_timeout: 300,
+    shutdown_grace_ms: 200,
     max_calls: 4,
     max_casts: 3
   ]
@@ -365,7 +365,7 @@ defmodule Hermetic.WholeTest do
         anyone: true,
         hello: %{id: @id},
         assigns: %{tab: state.tab},
-        backoff: {5, 30},
+        backoff_ms: {5, 30},
         connect_timeout: 500
       ] ++ link ++ @timing
 

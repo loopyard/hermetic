@@ -67,8 +67,8 @@ defmodule Hermetic.Round2StressTest do
   alias Hermetic.Transport
   alias Hermetic.Round2.{Contract, ServerRouter, ClientRouter}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {10, 50}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp address, do: {:round2, make_ref()}
 
@@ -541,7 +541,7 @@ defmodule Hermetic.Round2StressTest do
     test "F1 holds anyway: a peer whose other side stops reading is down within dead_after" do
       at = address()
       listener = listen(address: at)
-      client = dial(address: at, dead_after: 400, heartbeat: 100)
+      client = dial(address: at, dead_after_ms: 400, heartbeat_ms: 100)
       assert eventually(fn -> up?(client) end)
       [{_, server}] = Hermetic.Test.Listening.peers(listener)
       Hermetic.monitor(client)
@@ -873,7 +873,7 @@ defmodule Hermetic.Round2StressTest do
       # No heartbeat in the time this takes: one landing while the client
       # is suspended is held by its end of the link, which then waits to
       # be read before it says the other end has gone.
-      quiet = [heartbeat: 60_000, dead_after: 180_000]
+      quiet = [heartbeat_ms: 60_000, dead_after_ms: 180_000]
       listener = listen([address: at] ++ quiet)
       client = dial([address: at] ++ quiet)
       assert eventually(fn -> up?(client) end)

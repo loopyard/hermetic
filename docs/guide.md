@@ -87,7 +87,7 @@ where `:sys.get_status/1` and a supervisor's report can print it.
 only. That network encrypts between machines already, and Hermetic encrypts
 anyway: with no `transport:` the link is TLS 1.3, proven by the secret, so a
 mistake in the network's setup doesn't put anything on the wire in the clear.
-(`transport: :tcp, unencrypted: :network_encrypts` turns that off, for a
+(`transport: :tcp, network_encrypts: true` turns that off, for a
 network you trust to encrypt.) `authenticate:` runs after the secret is proven and the hello
 checked; the id it gives names the connection, and it may also give
 assigns (`{:ok, id, %{tier: :paid}}`) that handlers routed with `peer: true`

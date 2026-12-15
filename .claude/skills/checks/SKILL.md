@@ -58,7 +58,7 @@ machine.
 - Listeners in tests are usually `transport: :tcp, anyone: true`, so the
   test is about the thing under test and not about TLS. Tests of TLS and
   identity say so in their names.
-- Options belong to a side. `backoff:`, `host:` and `connect_timeout:` are
+- Options belong to a side. `backoff_ms:`, `host:` and `connect_timeout:` are
   the client's; `max_peers:`, `max_handshakes:`, `handshake_timeout:` and
   `backlog:` are the listener's. Giving one to the wrong side raises, so a
   shared options list in a test has to be split.

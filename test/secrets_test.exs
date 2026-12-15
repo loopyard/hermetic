@@ -144,7 +144,7 @@ defmodule Hermetic.SecretsTest do
         Hermetic.connect(
           client(Hermetic.port(listener),
             secret: fn -> String.duplicate("x", 40) end,
-            backoff: {20, 20}
+            backoff_ms: {20, 20}
           )
         )
 
@@ -211,8 +211,8 @@ defmodule Hermetic.SecretsTest do
 
       ends =
         both(
-          [transport: :ssl, identity: fn -> Agent.get(__MODULE__.Keys, & &1.hq) end],
-          transport: :ssl,
+          [transport: :tls, identity: fn -> Agent.get(__MODULE__.Keys, & &1.hq) end],
+          transport: :tls,
           host: "localhost",
           identity: {Agent, :get, [__MODULE__.Keys, &__MODULE__.shop/1]}
         )

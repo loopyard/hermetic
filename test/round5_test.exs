@@ -43,8 +43,8 @@ defmodule Hermetic.Round5Test do
   alias Hermetic.Round5.{Contract, ClientRouter}
 
   @secret "round5-secret-0123456789-abcdefghijklmnop"
-  @fast [heartbeat: 100, dead_after: 1_000, backoff: {10, 50}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 1_000, backoff_ms: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp address, do: {:round5, make_ref()}
 
@@ -162,7 +162,7 @@ defmodule Hermetic.Round5Test do
 
       {:ok, listener} =
         Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after: 300, heartbeat: 100)
+          server(transport: :memory, address: at, dead_after_ms: 300, heartbeat_ms: 100)
         )
 
       for i <- 1..50 do
@@ -254,7 +254,7 @@ defmodule Hermetic.Round5Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff: {300, 300}))
+        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {300, 300}))
 
       assert eventually(fn -> up?(c) end)
       :ok = Hermetic.monitor(c)
@@ -343,7 +343,7 @@ defmodule Hermetic.Round5Test do
       # A long outage first, so attempt climbs; then a long healthy stretch.
       {:ok, c} =
         Hermetic.Peer.start_link(
-          client(transport: :memory, address: {:round5, :nowhere}, backoff: {10, 200})
+          client(transport: :memory, address: {:round5, :nowhere}, backoff_ms: {10, 200})
         )
 
       Process.sleep(600)
@@ -351,7 +351,7 @@ defmodule Hermetic.Round5Test do
       GenServer.stop(c)
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff: {50, 5_000}))
+        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {50, 5_000}))
 
       assert eventually(fn -> up?(c) end)
       Process.sleep(500)

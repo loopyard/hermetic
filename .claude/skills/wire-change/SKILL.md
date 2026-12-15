@@ -48,9 +48,12 @@ the transcript.
 
 ## An option or a default
 
-- New options are validated in `lib/hermetic/options.ex`: type, range, and
-  which side may give it. Unknown keys raise with the nearest known name.
-- A new limit has a default in the limits table in `docs/operations.md`.
+- A new option is one entry in the schema in `lib/hermetic/options.ex`:
+  what the value must be, its default, which side takes it, and its doc
+  (the option docs are generated from it). Unknown keys raise with the
+  nearest known name.
+- A new limit has a default in the limits table in `docs/operations.md`;
+  `test/options_test.exs` holds the table and the schema to each other.
 - A default should be the safe choice, and the unsafe choice should have to
   be typed out (`transport: :tcp`, `anyone: true`).
 - An option that would let a caller wait forever is refused.

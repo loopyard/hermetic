@@ -10,8 +10,8 @@ defmodule Hermetic.LocalTest do
 
   alias Hermetic.Test.{Greeting, GreetingRouter}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @secret :crypto.strong_rand_bytes(32)
 
   defp private_dir do
@@ -122,7 +122,7 @@ defmodule Hermetic.LocalTest do
     end
 
     test "is allowed off loopback only when the network says it encrypts" do
-      assert {:ok, _, _} = client(host: "loopyard.internal", unencrypted: :network_encrypts)
+      assert {:ok, _, _} = client(host: "loopyard.internal", network_encrypts: true)
     end
 
     test "listens on loopback unless told otherwise, and not openly without the claim" do
@@ -131,17 +131,19 @@ defmodule Hermetic.LocalTest do
       assert {:ok, {{127, 0, 0, 1}, _}} =
                :inet.sockname(Hermetic.Test.Listening.state(listener).listen.socket)
 
-      assert {:error, {{%ArgumentError{message: message}, _}, _}} = listen(port: 0, ip: "0.0.0.0")
+      assert %ArgumentError{message: message} =
+               assert_raise(ArgumentError, fn -> listen(port: 0, ip: "0.0.0.0") end)
+
       assert message =~ "unencrypted"
 
-      assert {:ok, _} = listen(port: 0, ip: "0.0.0.0", unencrypted: :network_encrypts)
+      assert {:ok, _} = listen(port: 0, ip: "0.0.0.0", network_encrypts: true)
     end
   end
 
   describe "TLS" do
     test "may go anywhere" do
       assert {:ok, _, _} =
-               client(host: "10.0.1.77", transport: :ssl, secret: String.duplicate("s", 32))
+               client(host: "10.0.1.77", transport: :tls, secret: String.duplicate("s", 32))
     end
   end
 end

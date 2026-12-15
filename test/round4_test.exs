@@ -61,8 +61,8 @@ defmodule Hermetic.Round4Test do
   alias Hermetic.Round4.{Contract, ClientRouter}
 
   @secret "round4-secret-0123456789-abcdefghijklmnop"
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {10, 50}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp address, do: {:round4, make_ref()}
 
@@ -269,12 +269,12 @@ defmodule Hermetic.Round4Test do
       {:ok, listener} =
         Hermetic.Listener.start_link(
           [authenticate: fn h -> {:ok, h.id, %{test: test}} end] ++
-            server(transport: :memory, address: at, dead_after: 10_000)
+            server(transport: :memory, address: at, dead_after_ms: 10_000)
         )
 
       {:ok, a} =
         Hermetic.Peer.start_link(
-          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after: 10_000)
+          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 10_000)
         )
 
       assert eventually(fn -> up?(a) end)
@@ -289,7 +289,7 @@ defmodule Hermetic.Round4Test do
 
       {:ok, b} =
         Hermetic.Peer.start_link(
-          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after: 10_000)
+          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 10_000)
         )
 
       assert eventually(fn -> up?(b) end)
@@ -336,12 +336,12 @@ defmodule Hermetic.Round4Test do
       {:ok, listener} =
         Hermetic.Listener.start_link(
           [authenticate: fn h -> {:ok, h.id, %{test: test}} end] ++
-            server(transport: :memory, address: at, dead_after: 1_500)
+            server(transport: :memory, address: at, dead_after_ms: 1_500)
         )
 
       {:ok, a} =
         Hermetic.Peer.start_link(
-          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after: 1_500)
+          client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 1_500)
         )
 
       assert eventually(fn -> up?(a) end)
@@ -426,9 +426,9 @@ defmodule Hermetic.Round4Test do
           anyone: true,
           host: "127.0.0.1",
           port: port,
-          heartbeat: 100,
-          dead_after: 2_000,
-          backoff: {50, 5_000}
+          heartbeat_ms: 100,
+          dead_after_ms: 2_000,
+          backoff_ms: {50, 5_000}
         )
 
       Process.sleep(2_500)
@@ -476,16 +476,23 @@ defmodule Hermetic.Round4Test do
           # Options are checked at start now: this one is refused there
           # (Hermetic.Options), which is the fix suggested above. Either
           # way, the secret must be nowhere.
+          started =
+            try do
+              Hermetic.listen([
+                {"region", "sjc"},
+                contract: V1,
+                transport: :tcp,
+                anyone: true,
+                router: ServerRouter,
+                port: 0,
+                secret: @secret
+              ])
+            rescue
+              error in ArgumentError -> {:error, error}
+            end
+
           reason =
-            case Hermetic.listen([
-                   {"region", "sjc"},
-                   contract: V1,
-                   transport: :tcp,
-                   anyone: true,
-                   router: ServerRouter,
-                   port: 0,
-                   secret: @secret
-                 ]) do
+            case started do
               {:ok, l} ->
                 port = Hermetic.port(l)
 
@@ -518,7 +525,7 @@ defmodule Hermetic.Round4Test do
       Process.flag(:trap_exit, true)
 
       bad = [
-        [contract: V1, router: ServerRouter, port: 0, heartbeat: :often],
+        [contract: V1, router: ServerRouter, port: 0, heartbeat_ms: :often],
         [contract: V1, router: ServerRouter, port: 0, ip: 12],
         [contract: V1, router: ServerRouter, port: -1],
         [contract: V1, router: ServerRouter, port: 0, max_peers: -5],
@@ -553,7 +560,7 @@ defmodule Hermetic.Round4Test do
             [host: "127.0.0.1", port: "4000"],
             [host: "10.0.0.1", port: 1],
             [transport: :memory],
-            [host: "127.0.0.1", port: 1, backoff: :never]
+            [host: "127.0.0.1", port: 1, backoff_ms: :never]
           ] do
         log =
           capture_log(fn ->

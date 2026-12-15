@@ -142,8 +142,8 @@ defmodule Hermetic.Round2DocsTest do
 
   alias Hermetic.Test.{V1, V2, ServerRouter, ClientRouter, Greeting, GreetingRouter, Wire}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @secret :crypto.strong_rand_bytes(32)
   @tls Path.expand("support/tls", __DIR__)
 
@@ -242,7 +242,7 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Coffee.Shop,
           host: "hq.example",
           port: 4100,
-          transport: :ssl,
+          transport: :tls,
           socket: [cacertfile: "ca.pem"],
           secret: @secret,
           hello: %{shop: "Main Street"}
@@ -266,7 +266,7 @@ defmodule Hermetic.Round2DocsTest do
           router: Round2Docs.Moduledoc.RelayRouter,
           host: "mothership.example",
           port: 4100,
-          transport: :ssl,
+          transport: :tls,
           socket: [cacertfile: "ca.pem"],
           secret: @secret,
           hello: %{region: "sjc"}
@@ -289,7 +289,7 @@ defmodule Hermetic.Round2DocsTest do
           port: 4900,
           transport: :tcp,
           anyone: true,
-          unencrypted: :network_encrypts,
+          network_encrypts: true,
           secret: @secret,
           hello: %{node: "machine-1", region: "sjc"}
         )
@@ -311,7 +311,7 @@ defmodule Hermetic.Round2DocsTest do
           ip: "fly-local-6pn",
           transport: :tcp,
           anyone: true,
-          unencrypted: :network_encrypts,
+          network_encrypts: true,
           secret: @secret,
           authenticate: fn hello -> {:ok, hello.node} end
         )
@@ -434,7 +434,7 @@ defmodule Hermetic.Round2DocsTest do
     # Also peer.ex:52-53: "nothing heard for dead_after (45 s) and the
     # connection is dead". The check runs on the heartbeat tick and asks
     # for strictly more than dead_after of silence (peer.ex:723), so down
-    # comes after dead_after, up to dead_after + heartbeat: 45 to 60 s
+    # comes after dead_after, up to dead_after + heartbeat_ms: 45 to 60 s
     # with the defaults.
     test "F1: a silent server is declared down within dead_after plus a heartbeat" do
       {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
@@ -458,9 +458,9 @@ defmodule Hermetic.Round2DocsTest do
            anyone: true,
            host: "127.0.0.1",
            port: port,
-           heartbeat: 1_000,
-           dead_after: dead_after,
-           backoff: {5_000, 5_000}},
+           heartbeat_ms: 1_000,
+           dead_after_ms: dead_after,
+           backoff_ms: {5_000, 5_000}},
           id: make_ref()
         )
 
@@ -556,7 +556,7 @@ defmodule Hermetic.Round2DocsTest do
     # README.md:126
     #   "Plain :tcp: loopback only, which is where a TCP listener binds
     #    unless told otherwise. Off loopback it's refused unless you say
-    #    unencrypted: :network_encrypts ... Nobody ends up sending
+    #    network_encrypts: true ... Nobody ends up sending
     #    plaintext across a network by accident."
     # docs/security.md:43, docs/spec.md:27 (S5) say the same.
     # The rule checks ip: only. socket: options are appended after the
@@ -683,7 +683,7 @@ defmodule Hermetic.Round2DocsTest do
         fake(s, [:timeout, :disconnected, :not_shared, {:invalid, :x}, :raised])
       end)
 
-      client = dial(port, router: ClientRouter, backoff: {5_000, 5_000})
+      client = dial(port, router: ClientRouter, backoff_ms: {5_000, 5_000})
       assert eventually(fn -> up?(client) end)
 
       results = for _ <- 1..5, do: Hermetic.call(client, {:grant, "a"}, 2_000)
@@ -706,8 +706,8 @@ defmodule Hermetic.Round2DocsTest do
           router: GreetingRouter,
           hello: %{site: "here"},
           authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end,
-          transport: :ssl,
-          max_frame: 1_000,
+          transport: :tls,
+          max_frame_bytes: 1_000,
           socket: [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"]
         )
 
@@ -716,9 +716,9 @@ defmodule Hermetic.Round2DocsTest do
           contract: Greeting,
           host: "localhost",
           hello: %{id: "honest"},
-          transport: :ssl,
+          transport: :tls,
           socket: [verify: :verify_peer, cacertfile: ~c"#{@tls}/ca.pem"],
-          backoff: {5_000, 5_000}
+          backoff_ms: {5_000, 5_000}
         )
 
       assert eventually(fn -> up?(client) end)

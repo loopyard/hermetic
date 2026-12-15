@@ -15,7 +15,7 @@ defmodule Hermetic.ArrivingTest do
 
   @moduletag :capture_log
 
-  @fast [heartbeat: 100, dead_after: 2_000]
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000]
 
   # The first `authenticate:` of this listener takes `slow` ms, and says
   # when it starts; the rest take none.
@@ -53,7 +53,7 @@ defmodule Hermetic.ArrivingTest do
   defp tcp, do: [transport: :tcp, anyone: true, port: 0]
 
   defp dial(opts) do
-    defaults = [contract: Greeting, hello: %{id: "runner"}, backoff: {20, 50}]
+    defaults = [contract: Greeting, hello: %{id: "runner"}, backoff_ms: {20, 50}]
     c = start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
     :ok = Hermetic.monitor(c)
     c

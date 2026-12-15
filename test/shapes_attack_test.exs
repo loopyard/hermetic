@@ -105,8 +105,8 @@ defmodule Hermetic.ShapesAttackTest do
   @moduletag timeout: 300_000
 
   @secret :crypto.strong_rand_bytes(32)
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @runs String.to_integer(System.get_env("FUZZ_RUNS", "100"))
 
   defp listen(opts) do
@@ -152,7 +152,7 @@ defmodule Hermetic.ShapesAttackTest do
   # ------------------------------------------------------------------
 
   describe "a large contract" do
-    test "its shape fits in max_hello: a digest for each message" do
+    test "its shape fits in max_hello_bytes: a digest for each message" do
       # Was over 64 KB when a shape carried every definition in full.
       assert byte_size(:erlang.term_to_binary(Big.__hermetic__(:shape))) < 48_000
       # Two builds of it that differ by one message share all the rest.
@@ -443,7 +443,7 @@ defmodule Hermetic.ShapesAttackTest do
   describe "hostile :ready at the client" do
     test "malformed or mismatched shapes are refused and the client lives" do
       {fake, port} = fake_server()
-      client = dial(port, contract: V1, backoff: {5, 10})
+      client = dial(port, contract: V1, backoff_ms: {5, 10})
       shape = V1.__hermetic__(:shape)
 
       readies = [
@@ -613,7 +613,7 @@ defmodule Hermetic.ShapesAttackTest do
         dial(port,
           contract: Greeting,
           hello: %{id: "c"},
-          backoff: {1, 5},
+          backoff_ms: {1, 5},
           connect_timeout: 500
         )
 
