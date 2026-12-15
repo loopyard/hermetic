@@ -93,9 +93,14 @@ defmodule Hermetic.HandbackTest do
     :ok = :sys.suspend(client)
     message = {:big, Enum.to_list(1..@items)}
     caller = Task.async(fn -> Hermetic.cast(client, message) end)
-    until(fn -> Process.info(client, :message_queue_len) == {:message_queue_len, 1} end)
+    # Other messages can be waiting too (its writer saying how far it got).
+    waiting = fn ->
+      {:messages, messages} = Process.info(client, :messages)
+      Enum.find_value(messages, fn m -> match?({:"$gen_call", _, {:cast, _, _}}, m) && m end)
+    end
 
-    {:messages, [{:"$gen_call", _from, {:cast, _, by}}]} = Process.info(client, :messages)
+    until(fn -> waiting.() != nil end)
+    {:"$gen_call", _from, {:cast, _, by}} = waiting.()
 
     # Let go a little before `by`: the client reads its clock before the
     # deadline, and starts checking a big cast. Held still again there,
