@@ -362,14 +362,20 @@ defmodule Hermetic.Round6TypesTest do
       handler = :"Elixir.Hermetic.Round6TypesTest.H#{System.unique_integer([:positive])}"
       Code.compile_string("defmodule #{inspect(handler)} do\n def s(_n), do: :ok\nend")
 
-      assert_raise CompileError, ~r/s\/2, which does not exist/, fn ->
-        Code.compile_string("""
-        defmodule Hermetic.Round6TypesTest.R#{System.unique_integer([:positive])} do
-          use Hermetic.Router, contract: #{inspect(c)}, role: :server
-          cast :s, #{inspect(handler)}, :s, peer: true
-        end
-        """)
-      end
+      # A warning at the route's line, once the handler is compiled.
+      {{_, [warning]}, _} =
+        ExUnit.CaptureIO.with_io(:stderr, fn ->
+          Code.with_diagnostics(fn ->
+            Code.compile_string("""
+            defmodule Hermetic.Round6TypesTest.R#{System.unique_integer([:positive])} do
+              use Hermetic.Router, contract: #{inspect(c)}, role: :server
+              cast :s, #{inspect(handler)}, :s, peer: true
+            end
+            """)
+          end)
+        end)
+
+      assert warning.message =~ ~r/s\/2, which does not exist/
     end
 
     test "a message named by a string or an atom it doesn't know is refused before dispatch" do

@@ -508,15 +508,24 @@ defmodule HermeticTest do
       end
     end
 
+    # A warning, once the handler is compiled: the router does not depend
+    # on its handlers at compile time (see test/router_test.exs).
     test "a route to a function that does not exist" do
-      assert_raise CompileError, ~r/revoke_all\/1, which does not exist/, fn ->
-        Code.compile_string("""
-        defmodule HermeticTest.NoFunction do
-          use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
-          cast :revoke, Hermetic.Test.Client, :revoke_all
-        end
-        """)
-      end
+      {_, [warning]} =
+        ExUnit.CaptureIO.with_io(:stderr, fn ->
+          Code.with_diagnostics(fn ->
+            Code.compile_string("""
+            defmodule HermeticTest.NoFunction do
+              use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
+              cast :revoke, Hermetic.Test.Client, :revoke_all
+            end
+            """)
+          end)
+        end)
+        |> elem(0)
+
+      assert warning.message =~ ~r/revoke_all\/1, which does not exist/
+      assert warning.position == 3
     end
 
     test "a contract with a type Hermetic does not know, or a call with no replies" do

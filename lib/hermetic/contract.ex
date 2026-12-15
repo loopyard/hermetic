@@ -22,6 +22,11 @@ defmodule Hermetic.Contract do
   `{:grant, host, key}`, or the bare name when it has none. Replies are
   the same: `{:granted, grant}` or `:refused`.
 
+  Each contract module gets a type for its messages, `message/0`, and one
+  for each call's replies, `<call>_reply/0` (`Relay.Protocol.grant_reply()`
+  is `{:granted, binary()} | :refused`), for a handler's `@spec`.
+  `name/1`, `messages/1`, `shape/1` and `fingerprint/1` read a contract.
+
   ## Field types
 
     * `:string`: UTF-8 text (`max:` bytes, default 65,536)
@@ -155,52 +160,72 @@ defmodule Hermetic.Contract do
         }
 
   defmacro __using__(opts) do
+    at = [file: __CALLER__.file, line: __CALLER__.line]
+
     quote do
       if Module.has_attribute?(__MODULE__, :hermetic_opts),
         do:
-          raise(CompileError,
-            description: "#{inspect(__MODULE__)}: use Hermetic.Contract once per module"
+          raise(
+            CompileError,
+            [description: "#{inspect(__MODULE__)}: use Hermetic.Contract once per module"] ++
+              unquote(at)
           )
 
       import Hermetic.Contract, only: [call: 2, call: 3, cast: 2, cast: 3, hello: 2]
       Module.register_attribute(__MODULE__, :hermetic_messages, accumulate: true)
       Module.register_attribute(__MODULE__, :hermetic_hellos, accumulate: true)
       @hermetic_opts unquote(opts)
+      @hermetic_at unquote(at)
       @before_compile Hermetic.Contract
     end
   end
 
   @doc "A message that is answered: `reply:` lists what may come back."
   defmacro call(name, fields, opts \\ []) do
+    at = [file: __CALLER__.file, line: __CALLER__.line]
+
     quote do
-      @hermetic_messages {:call, unquote(name), unquote(fields), unquote(opts)}
+      @hermetic_messages {{:call, unquote(name), unquote(fields), unquote(opts)}, unquote(at)}
     end
   end
 
   @doc "A message that is not answered."
   defmacro cast(name, fields, opts \\ []) do
+    at = [file: __CALLER__.file, line: __CALLER__.line]
+
     quote do
-      @hermetic_messages {:cast, unquote(name), unquote(fields), unquote(opts)}
+      @hermetic_messages {{:cast, unquote(name), unquote(fields), unquote(opts)}, unquote(at)}
     end
   end
 
   @doc "What one side says when it connects: `from: :client` or `from: :server`."
   defmacro hello(fields, opts) do
+    at = [file: __CALLER__.file, line: __CALLER__.line]
+
     case Keyword.keys(opts) -- [:from] do
       [] ->
         :ok
 
       extra ->
-        raise CompileError,
-          description: "hello takes only from:, not #{inspect(extra)}"
+        raise CompileError, [description: "hello takes only from:, not #{inspect(extra)}"] ++ at
     end
 
+    unless Keyword.has_key?(opts, :from),
+      do: raise(CompileError, [description: "hello needs from: :client or from: :server"] ++ at)
+
     quote do
-      @hermetic_hellos {unquote(Keyword.fetch!(opts, :from)), unquote(fields)}
+      @hermetic_hellos {unquote(Keyword.fetch!(opts, :from)), unquote(fields), unquote(at)}
     end
   end
 
   defmacro __before_compile__(env) do
+    at = Module.get_attribute(env.module, :hermetic_at)
+    # Whatever is wrong with the contract as a whole is reported at its
+    # `use Hermetic.Contract`, and with no stack trace into this module.
+    at!(at, fn -> compile(env) end)
+  end
+
+  defp compile(env) do
     opts = Module.get_attribute(env.module, :hermetic_opts)
 
     if Keyword.has_key?(opts, :version),
@@ -243,19 +268,24 @@ defmodule Hermetic.Contract do
           description: "#{inspect(env.module)}: pins must be plain data, got #{inspect(pins)}"
         )
 
+    declared = env.module |> Module.get_attribute(:hermetic_messages) |> Enum.reverse()
+
+    # Each message's own mistakes are reported at its own line.
     messages =
-      env.module
-      |> Module.get_attribute(:hermetic_messages)
-      |> Enum.reverse()
-      |> Enum.map(&message!(env.module, &1))
+      Enum.map(declared, fn {decl, at} -> at!(at, fn -> message!(env.module, decl) end) end)
 
-    duplicate = messages |> Enum.frequencies_by(& &1.name) |> Enum.find(fn {_, n} -> n > 1 end)
+    Enum.reduce(Enum.zip(messages, declared), %{}, fn {%{name: name}, {_, at}}, seen ->
+      case seen do
+        %{^name => first} ->
+          description =
+            "#{inspect(env.module)}: #{name} is declared twice (first on line #{first})"
 
-    if duplicate,
-      do:
-        raise(CompileError,
-          description: "#{inspect(env.module)}: #{elem(duplicate, 0)} is declared twice"
-        )
+          reraise CompileError, [description: description] ++ at, []
+
+        _ ->
+          Map.put(seen, name, at[:line])
+      end
+    end)
 
     by_name = Map.new(messages, &{&1.name, &1})
     hellos = hellos!(env.module, Module.get_attribute(env.module, :hermetic_hellos))
@@ -284,6 +314,8 @@ defmodule Hermetic.Contract do
         )
 
     quote do
+      unquote(types(messages))
+
       @doc false
       def __hermetic__(:name), do: unquote(name)
       def __hermetic__(:pins), do: unquote(Macro.escape(pins))
@@ -293,6 +325,80 @@ defmodule Hermetic.Contract do
       def __hermetic__(:hello), do: unquote(Macro.escape(hellos))
     end
   end
+
+  # Types for the contract's own docs and for Dialyzer: `message`, every
+  # message as the caller writes it, and `<call>_reply` for each call.
+  # Typespecs can't take an atom as a parameter, so there is no
+  # `reply(name)`: each call gets a type of its own instead. Types only:
+  # nothing here reaches the shape or the wire.
+  defp types(messages) do
+    message =
+      union(
+        for(%{name: name, fields: fields} <- messages, do: tuple(name, fields)),
+        quote(do: none())
+      )
+
+    replies =
+      for %{kind: :call, name: name, replies: replies} <- messages do
+        type = {:"#{name}_reply", [], []}
+        spec = union(for({reply, fields} <- Enum.sort(replies), do: tuple(reply, fields)), nil)
+
+        quote do
+          @typedoc unquote("What a `#{inspect(name)}` call may be answered with.")
+          @type unquote(type) :: unquote(spec)
+        end
+      end
+
+    quote do
+      @typedoc """
+      A message of this contract, as you send it: a tuple of its name and
+      its fields in order, or the bare name when it has none.
+      """
+      @type message :: unquote(message)
+      unquote_splicing(replies)
+    end
+  end
+
+  defp tuple(name, []), do: name
+  defp tuple(name, fields), do: {:{}, [], [name | for({_, type} <- fields, do: typespec(type))]}
+
+  defp union([], empty), do: empty
+
+  defp union(specs, _empty),
+    do: specs |> Enum.uniq() |> Enum.reverse() |> Enum.reduce(&{:|, [], [&1, &2]})
+
+  defp typespec({:string, _}), do: quote(do: String.t())
+  defp typespec({:binary, _}), do: quote(do: binary())
+  defp typespec({:float, _}), do: quote(do: float())
+  defp typespec({:boolean, _}), do: quote(do: boolean())
+  defp typespec({:plain, _}), do: quote(do: term())
+
+  defp typespec({:integer, opts}) do
+    case {Keyword.get(opts, :min), Keyword.get(opts, :max)} do
+      {min, max} when is_integer(min) and is_integer(max) and min >= 0 -> {:.., [], [min, max]}
+      _ -> quote(do: integer())
+    end
+  end
+
+  defp typespec({:one_of, values}) do
+    values
+    |> Enum.map(fn
+      v when is_atom(v) or (is_integer(v) and v >= 0) -> v
+      v when is_integer(v) -> quote(do: integer())
+      v when is_binary(v) -> quote(do: String.t())
+      _ -> quote(do: term())
+    end)
+    |> union(nil)
+  end
+
+  defp typespec({:list, type, _}), do: [typespec(type)]
+  defp typespec({:map, fields}), do: {:%{}, [], for({k, t} <- fields, do: {k, typespec(t)})}
+
+  defp typespec({:map_of, key, value, _}),
+    do: quote(do: %{optional(unquote(typespec(key))) => unquote(typespec(value))})
+
+  defp typespec({:tuple, types}), do: {:{}, [], Enum.map(types, &typespec/1)}
+  defp typespec({:optional, type}), do: quote(do: unquote(typespec(type)) | nil)
 
   # Keyword lists are sorted wherever they are (in a map, a tuple or a
   # list too). A key given twice is refused: sorted, `[a: 1, a: 2]` and
@@ -338,20 +444,81 @@ defmodule Hermetic.Contract do
   end
 
   defp hellos!(module, declared) do
-    for {from, _} <- declared, from not in @roles do
+    declared = Enum.reverse(declared)
+
+    for {from, _, at} <- declared, from not in @roles do
       raise CompileError,
-        description: "#{inspect(module)}: hello needs from: :client or from: :server"
+            [description: "#{inspect(module)}: hello needs from: :client or from: :server"] ++ at
     end
 
     for role <- @roles, into: %{} do
-      case for({^role, fields} <- declared, do: fields) do
-        [] -> {role, nil}
+      case for({^role, fields, at} <- declared, do: {fields, at}) do
+        [] ->
+          {role, nil}
+
         # A hello is a map: its fields' order means nothing.
-        [fields] -> {role, module |> fields!(:hello, fields) |> Enum.sort()}
-        _ -> raise CompileError, description: "#{inspect(module)}: two hellos from #{role}"
+        [{fields, at}] ->
+          {role, at!(at, fn -> module |> fields!(:hello, fields) |> Enum.sort() end)}
+
+        [_, {_, at} | _] ->
+          raise CompileError, [description: "#{inspect(module)}: two hellos from #{role}"] ++ at
       end
     end
   end
+
+  # Runs `fun`, and puts a compile error it raises at `at`, the line of
+  # the declaration it is about. Raised with no stack trace: what is
+  # wrong is in the contract, not in Hermetic.
+  defp at!(at, fun) do
+    fun.()
+  rescue
+    error in CompileError ->
+      error = if error.file, do: error, else: %{error | file: at[:file], line: at[:line]}
+      reraise error, []
+  end
+
+  @typedoc """
+  A message as `messages/1` gives it: its kind, its name, which side sends
+  it (`:client`, `:server`, or `:either` for a cast both send), its fields
+  in order, and for a call the replies it may get, each with its fields
+  (`nil` for a cast).
+  """
+  @type message_info :: %{
+          kind: :call | :cast,
+          name: atom(),
+          from: role() | :either,
+          fields: fields(),
+          replies: %{atom() => fields()} | nil
+        }
+
+  @doc """
+  The contract's name, as peers know it: the module's, or `name:`.
+
+      Hermetic.Contract.name(Relay.Protocol)
+      #=> "Relay.Protocol"
+  """
+  @spec name(module()) :: String.t()
+  def name(contract), do: contract.__hermetic__(:name)
+
+  @doc """
+  Every message `contract` describes, by name: its kind, which side sends
+  it, its fields in order, and a call's replies. Field types are as
+  `type!/3` leaves them, with their options sorted and defaults left out.
+
+      %{grant: %{kind: :call, name: :grant, from: :client,
+                 fields: [host: {:string, [max: 253]}, key: {:binary, [max: 64]}],
+                 replies: %{granted: [grant: {:binary, [max: 4096]}], refused: []}}}
+  """
+  @spec messages(module()) :: %{atom() => message_info()}
+  def messages(contract), do: contract.__hermetic__(:messages)
+
+  @doc """
+  What `contract` is, as a peer is sent it (see `shape/4`): what `diff/2`
+  and `shared/2` compare. Keep the shape of a contract that is in
+  production, and a test can `diff/2` a change against it.
+  """
+  @spec shape(module()) :: shape()
+  def shape(contract), do: contract.__hermetic__(:shape)
 
   @doc """
   What a contract is, as a peer is sent it: its name, and a digest of its
@@ -375,8 +542,7 @@ defmodule Hermetic.Contract do
     do: :crypto.hash(:sha256, Hermetic.Canonical.encode(term)) |> binary_part(0, 16)
 
   @doc """
-  How two contracts (modules, or shapes as `__hermetic__(:shape)` gives
-  them) compare, by message name: `:shared` alike in both, `:changed` in
+  How two contracts (modules, or shapes as `shape/1` gives them) compare, by message name: `:shared` alike in both, `:changed` in
   both but described differently, and `:only_left` and `:only_right`.
   `:same?` is whether the names, pins and hellos match: without the first
   two they share nothing, and a changed hello can refuse peers built
@@ -402,10 +568,13 @@ defmodule Hermetic.Contract do
   end
 
   @doc """
-  A short hash of a contract's shape. Peers send it when they connect:
-  the same fingerprint is the same contract.
+  A short hash of a contract's shape, given the contract module or its
+  shape. Peers send it when they connect: the same fingerprint is the
+  same contract.
   """
-  @spec fingerprint(shape()) :: String.t()
+  @spec fingerprint(module() | shape()) :: String.t()
+  def fingerprint(contract) when is_atom(contract), do: contract.__hermetic__(:fingerprint)
+
   def fingerprint(shape) do
     :crypto.hash(:sha256, Hermetic.Canonical.encode(shape))
     |> binary_part(0, 12)
@@ -564,7 +733,6 @@ defmodule Hermetic.Contract do
   def type!(module, name, {type, opts}) when type in @scalars and is_list(opts),
     do: {type, options!(module, name, type, opts)}
 
-  # A set of values: their order, or one written twice, means nothing.
   # A set: its order, or a value written twice, means nothing. Sorted by
   # its canonical bytes, an order in which no two values tie (term order
   # has 1 == 1.0, which would leave them as written).
