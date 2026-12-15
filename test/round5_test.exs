@@ -346,7 +346,7 @@ defmodule Hermetic.Round5Test do
         )
 
       Process.sleep(600)
-      assert :sys.get_state(c).attempt > 3
+      assert :sys.get_state(c).core.attempt > 3
       GenServer.stop(c)
 
       {:ok, c} =
@@ -354,7 +354,7 @@ defmodule Hermetic.Round5Test do
 
       assert eventually(fn -> up?(c) end)
       Process.sleep(500)
-      assert :sys.get_state(c).attempt == 0
+      assert :sys.get_state(c).core.attempt == 0
 
       [{"c", s}] = Hermetic.peers(listener)
       started = System.monotonic_time(:millisecond)

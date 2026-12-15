@@ -129,8 +129,8 @@ defmodule Hermetic.GapsTest do
           [server] = server_peers(l)
           # Something that makes each side crash handling the message that
           # says it is up: what a bug there would look like.
-          :sys.replace_state(server, &%{&1 | watchers: :not_a_map})
-          :sys.replace_state(c, &%{&1 | watchers: :not_a_map})
+          :sys.replace_state(server, &put_in(&1.core.watchers, :not_a_map))
+          :sys.replace_state(c, &put_in(&1.core.watchers, :not_a_map))
           ref_s = Process.monitor(server)
           ref_c = Process.monitor(c)
           send(callback, :go)
@@ -464,7 +464,7 @@ defmodule Hermetic.GapsTest do
       tasks = for _ <- 1..50, do: Task.async(fn -> Hermetic.sync(c, 50) end)
       assert Enum.all?(Task.await_many(tasks), &(&1 == {:error, :timeout}))
 
-      assert Enum.count(:sys.get_state(c).syncs) == 0
+      assert Enum.count(:sys.get_state(c).core.syncs) == 0
       assert :ok = Hermetic.sync(c, 5_000)
     end
   end
@@ -476,13 +476,13 @@ defmodule Hermetic.GapsTest do
       l = listen()
       c = connect(l, heartbeat: 10_000, dead_after: 30_000)
       assert up(c)
-      :sys.replace_state(c, &%{&1 | attempt: 7})
+      :sys.replace_state(c, &put_in(&1.core.attempt, 7))
       send(c, :heartbeat)
-      assert :sys.get_state(c).attempt == 7
+      assert :sys.get_state(c).core.attempt == 7
 
-      :sys.replace_state(c, &%{&1 | up_at: &1.up_at - 10_000})
+      :sys.replace_state(c, &put_in(&1.core.up_at, &1.core.up_at - 10_000))
       send(c, :heartbeat)
-      assert :sys.get_state(c).attempt == 0
+      assert :sys.get_state(c).core.attempt == 0
     end
 
     test "wait: full jitter between the floor and the cap" do

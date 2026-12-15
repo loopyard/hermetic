@@ -136,7 +136,7 @@ defmodule Hermetic.Listener.Registry do
   """
   @spec forget(t(), term(), term()) :: t()
   def forget(reg, id, mark) do
-    if not is_map_key(reg.ids, id) and Map.get(reg.away, id) == mark,
+    if not is_map_key(reg.ids, id) and Map.fetch(reg.away, id) === {:ok, mark},
       do: %{reg | retired: Map.delete(reg.retired, id), away: Map.delete(reg.away, id)},
       else: reg
   end

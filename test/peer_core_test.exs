@@ -1,0 +1,881 @@
+defmodule Hermetic.PeerCoreTest do
+  @moduledoc """
+  `Hermetic.Peer.Core` as plain data: an event in, the connection and its
+  effects out. No process, no socket, no clock: pids, callers and links
+  here are atoms.
+  """
+  use ExUnit.Case, async: true
+
+  alias Hermetic.Codec
+  alias Hermetic.Peer.Core
+  alias Hermetic.Test.V1
+
+  @done %{shared: :all, their_hello: %{}, window: {1_000, 1_000_000}, id: :shop, assigns: %{}}
+
+  defp config(role, over) do
+    Map.merge(
+      %{
+        role: role,
+        name: :demo,
+        contract: V1,
+        router: :a_router,
+        assigns: %{},
+        now: 0,
+        rand: :rand.seed_s(:exsss, {1, 2, 3}),
+        max_waiting: 10,
+        max_calls: 2,
+        max_casts: 4,
+        max_cast_bytes: 10_000,
+        max_send_queue: 10_000,
+        call_timeout: 5_000,
+        cast_timeout: 7_000,
+        heartbeat: 100,
+        dead_after: 300,
+        backoff: {100, 1_000},
+        shutdown_grace: 5_000,
+        handshake_timeout: 10_000,
+        linger: 1_000,
+        flush: 500,
+        big_frame: 65_536
+      },
+      Map.new(over)
+    )
+  end
+
+  # Every event in turn; the connection, and everything it said to do.
+  defp go(core, events) do
+    Enum.reduce(events, {core, []}, fn event, {core, done} ->
+      {core, effects} = Core.handle(core, event)
+      {core, done ++ effects}
+    end)
+  end
+
+  defp new(role, over \\ []), do: Core.new(config(role, over))
+
+  defp up(role, over \\ [])
+
+  defp up(:client, over),
+    do: new(:client, over) |> go([:start, {:connected, @done}, {:armed, 0}]) |> elem(0)
+
+  defp up(:server, over) do
+    new(:server, over)
+    |> go([:start, {:accepted, :socket}, {:handshaken, {:ok, @done}}, {:armed, 0}])
+    |> elem(0)
+  end
+
+  defp data(envelope, now \\ 0), do: {:data, Codec.encode(envelope), now}
+
+  defp call(who, message, by \\ 1_000, now \\ 0),
+    do: {:request, {who, :tag}, {:call, message, by}, now}
+
+  defp cast(who, message, by \\ 1_000, now \\ 0),
+    do: {:request, {who, :tag}, {:cast, message, by}, now}
+
+  defp sync(who, by, now \\ 0), do: {:request, {who, :tag}, {:sync, by}, now}
+
+  defp sent(effects), do: for({:send, envelope, _bytes} <- effects, do: envelope)
+  defp replies(effects), do: for({:reply, {who, :tag}, answer} <- effects, do: {who, answer})
+  # How the connection ended, if it did: what :telemetry is told.
+  defp ended(effects),
+    do: for({:telemetry, :connection, _meta, [status, reason]} <- effects, do: {status, reason})
+
+  defp no_logs(effects), do: Enum.reject(effects, &(elem_or(&1) in [:log, :telemetry]))
+  defp elem_or(effect) when is_tuple(effect), do: elem(effect, 0)
+  defp elem_or(effect), do: effect
+
+  describe "coming up" do
+    test "a client starts its heartbeat and dials" do
+      {core, effects} = Core.handle(new(:client), :start)
+      assert effects == [{:start_timer, :heartbeat, 100}, :dial]
+      assert Core.phase(core) == :connecting
+      assert core.status == :down
+    end
+
+    test "a client that connected arms its link, and is up once it is armed" do
+      {core, _} = Core.handle(new(:client), :start)
+      {core, effects} = Core.handle(core, {:connected, @done})
+      assert effects == [:arm]
+      assert core.status == :down
+
+      {core, effects} = Core.handle(core, {:armed, 7})
+
+      assert [:open, {:tell, [], :up}, {:telemetry, :connection, meta, [:up, nil]}] = effects
+      assert meta == %{name: :demo, role: :client, id: nil, shared: :all}
+      assert Core.phase(core) == :up
+      assert core.up_at == 7
+      assert core.conn == 1
+    end
+
+    test "a link that fails before it is armed was never up: closed, and dialed again" do
+      {core, _} = go(new(:client), [:start, {:connected, @done}])
+      {core, effects} = Core.handle(core, {:link_down, :einval})
+      assert [:close, {:start_timer, :connect, wait}] = effects
+      assert wait in 100..1_000
+      assert Core.phase(core) == :backing_off
+    end
+
+    test "a dial that failed is tried again after a wait that grows" do
+      {core, _} = Core.handle(new(:client), :start)
+      {core, effects} = Core.handle(core, {:not_connected, :econnrefused})
+
+      assert [{:log, :debug, "hermetic: demo: could not connect: :econnrefused"}, timer] = effects
+      assert {:start_timer, :connect, 100} = timer
+      assert core.attempt == 1
+      assert Core.phase(core) == :backing_off
+
+      {core, effects} = Core.handle(core, :connect)
+      assert effects == [:dial]
+      assert Core.phase(core) == :connecting
+      # Already dialing: the timer of an older wait does nothing.
+      assert {^core, []} = Core.handle(core, :connect)
+
+      {core, [_, {:start_timer, :connect, wait}]} = Core.handle(core, {:not_connected, :nxdomain})
+      assert wait in 100..200
+      assert core.attempt == 2
+    end
+
+    test "a client turned away as replaced stops dialing, and its watchers hear" do
+      {core, _} = go(new(:client), [:start, {:watch, {:w, :tag}, :w}])
+      {core, effects} = Core.handle(core, {:not_connected, {:refused, :replaced}})
+
+      assert [{:tell, [:w], :replaced}, {:telemetry, :connection, _, [:replaced, :replaced]}] =
+               effects
+
+      assert Core.phase(core) == :replaced
+      assert {^core, []} = Core.handle(core, :connect)
+    end
+
+    test "a server waits for its socket, shakes hands, and is up" do
+      {core, effects} = Core.handle(new(:server), :start)
+
+      assert effects == [
+               {:start_timer, :heartbeat, 100},
+               {:start_timer, :handshake_timeout, 10_000}
+             ]
+
+      assert Core.phase(core) == :waiting
+
+      {core, effects} = Core.handle(core, {:accepted, :socket})
+      assert effects == [{:handshake, :socket}]
+      assert Core.phase(core) == :handshaking
+      # A second socket is not taken.
+      assert {^core, []} = Core.handle(core, {:accepted, :another})
+
+      {core, effects} = Core.handle(core, {:handshaken, {:ok, %{@done | assigns: %{a: 1}}}})
+      assert effects == [:arm]
+      assert {core.id, core.assigns} == {:shop, %{a: 1}}
+
+      {core, [:open | _]} = Core.handle(core, {:armed, 0})
+      assert Core.phase(core) == :up
+      # Up before the deadline: its timer does nothing.
+      assert {^core, []} = Core.handle(core, :handshake_timeout)
+    end
+
+    test "a server whose handshake refuses, fails, dies or is too slow stops" do
+      {core, _} = go(new(:server), [:start, {:accepted, :socket}])
+
+      assert {_, [{:telemetry, :refused, _, [:hello, :bad_proof]}, {:stop, :normal}]} =
+               Core.handle(core, {:handshaken, {:refused, :bad_proof}})
+
+      assert {_, [{:stop, :normal}]} = Core.handle(core, {:handshaken, {:error, :closed}})
+      assert {_, [{:stop, :normal}]} = Core.handle(core, :handshaker_down)
+      assert {_, [{:log, :debug, _}, {:stop, :normal}]} = Core.handle(core, :handshake_timeout)
+    end
+  end
+
+  describe "a call this side makes" do
+    test "is not sent while there is no connection" do
+      {core, _} = Core.handle(new(:client), :start)
+
+      for request <- [call(:a, {:grant, "h"}), cast(:a, {:note, "x"}), sync(:a, 100)] do
+        assert {^core, [{:reply, {:a, :tag}, {:error, :disconnected}}]} =
+                 Core.handle(core, request)
+      end
+    end
+
+    test "is sent with what is left of its caller's time, timed and its caller watched" do
+      {core, effects} = Core.handle(up(:client), call(:a, {:grant, "h"}, 1_000, 400))
+
+      assert [
+               {:send, {:call, 0, {:grant, "h"}, 600}, bytes},
+               {:start_timer, {:call_timeout, 0}, 600},
+               {:monitor, {:call, 0}, :a}
+             ] = effects
+
+      assert bytes == Codec.encode({:call, 0, {:grant, "h"}, 600})
+      assert Core.info(core, 400).pending == 1
+
+      # One that waits forever has no timer, and says so on the wire.
+      {_, effects} = Core.handle(core, call(:b, {:grant, "h"}, :infinity))
+      assert [{:send, {:call, 1, {:grant, "h"}, nil}, _}, {:monitor, {:call, 1}, :b}] = effects
+    end
+
+    test "is never sent when it is late, not allowed, not shared, or there is no room" do
+      core = up(:client)
+      never = fn core, request -> Core.handle(core, request) |> elem(1) end
+
+      assert never.(core, call(:a, {:grant, "h"}, 100, 101)) ==
+               [{:reply, {:a, :tag}, {:error, :timeout}}]
+
+      assert [{:reply, _, {:error, {:invalid, _}}}] = never.(core, call(:a, {:grant, 1}))
+      assert [{:reply, _, {:error, {:invalid, _}}}] = never.(core, call(:a, {:revoke, "h"}))
+
+      {some, _} =
+        go(new(:client), [
+          :start,
+          {:connected, %{@done | shared: MapSet.new([:slow])}},
+          {:armed, 0}
+        ])
+
+      assert never.(some, call(:a, {:grant, "h"})) == [
+               {:reply, {:a, :tag}, {:error, :not_shared}}
+             ]
+
+      {full, _} = go(up(:client, max_waiting: 1), [call(:a, {:grant, "h"})])
+      assert never.(full, call(:b, {:grant, "h"})) == [{:reply, {:b, :tag}, {:error, :busy}}]
+
+      {queued, _} = go(up(:client, max_send_queue: 10), [call(:a, {:grant, "h"})])
+      assert never.(queued, call(:b, {:grant, "h"})) == [{:reply, {:b, :tag}, {:error, :busy}}]
+    end
+
+    test "is answered once: its timer and monitor go, and a second answer finds nothing" do
+      {core, _} = go(up(:client), [call(:a, {:grant, "h"})])
+      {core, effects} = Core.handle(core, data({:reply, 0, {:granted, 9}}))
+
+      assert [
+               {:cancel_timer, {:call_timeout, 0}},
+               {:demonitor, {:call, 0}},
+               {:reply, {:a, :tag}, {:ok, {:granted, 9}}},
+               {:telemetry, :call, _, [:grant, 0, {:ok, {:granted, 9}}]},
+               {:read_next, false}
+             ] = effects
+
+      assert {_, [{:read_next, false}]} = Core.handle(core, data({:reply, 0, {:granted, 9}}))
+      assert {_, []} = Core.handle(core, {:call_timeout, 0})
+    end
+
+    test "is told only the reasons Hermetic gives" do
+      answer = fn frame ->
+        {core, _} = go(up(:client), [call(:a, {:grant, "h"})])
+        {_, effects} = Core.handle(core, data(frame))
+        replies(effects)
+      end
+
+      assert answer.({:fail, 0, :busy}) == [a: {:error, :busy}]
+      assert answer.({:fail, 0, :timeout}) == [a: {:error, :timeout}]
+      assert answer.({:fail, 0, :disconnected}) == [a: {:error, :failed}]
+      assert answer.({:reply, 0, {:nonsense, 1}}) == [a: {:error, :bad_reply}]
+    end
+
+    test "that times out is told so, and the other side is told to stop" do
+      {core, _} = go(up(:client), [call(:a, {:grant, "h"})])
+      {core, effects} = Core.handle(core, {:call_timeout, 0})
+
+      assert [
+               {:demonitor, {:call, 0}},
+               {:reply, {:a, :tag}, {:error, :timeout}},
+               {:telemetry, :call, _, [:grant, 0, {:error, :timeout}]},
+               {:send, {:cancel, 0}, _}
+             ] = effects
+
+      assert Core.info(core, 0).pending == 0
+    end
+
+    test "whose caller goes is forgotten, with no answer, and the other side told to stop" do
+      {core, _} = go(up(:client), [call(:a, {:grant, "h"})])
+      {core, effects} = Core.handle(core, {:gone, {:call, 0}})
+      assert [{:cancel_timer, {:call_timeout, 0}}, {:send, {:cancel, 0}, _}] = effects
+      assert Core.info(core, 0).pending == 0
+    end
+  end
+
+  describe "a call the other side makes" do
+    test "runs in a handler, no longer than its caller waits or call_timeout" do
+      {core, effects} = Core.handle(up(:server), data({:call, 0, {:grant, "h"}, 300}))
+
+      assert [
+               {:start_handler, 0, 0, %{name: :grant}, {:grant, "h"}},
+               {:start_timer, {:handler_timeout, 0}, 300},
+               {:read_next, false}
+             ] = effects
+
+      {core, effects} = Core.handle(core, data({:call, 1, {:grant, "h"}, nil}))
+
+      assert [{:start_handler, 1, 1, _, _}, {:start_timer, {:handler_timeout, 1}, 5_000}, _] =
+               effects
+
+      assert Core.info(core, 0).running == 2
+
+      # At max_calls: busy, and nothing is started.
+      {_, effects} = Core.handle(core, data({:call, 2, {:grant, "h"}, nil}))
+      assert [{:send, {:fail, 2, :busy}, _}, {:read_next, false}] = effects
+    end
+
+    test "is answered when its handler answers: once" do
+      {core, _} = go(up(:server), [data({:call, 0, {:grant, "h"}, 300})])
+      {core, effects} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+
+      assert [{:cancel_timer, {:handler_timeout, 0}}, {:send, {:reply, 0, {:granted, 1}}, _}] =
+               effects
+
+      assert {^core, []} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+      assert {^core, []} = Core.handle(core, {:handler_down, 0})
+      assert {^core, []} = Core.handle(core, {:handler_timeout, 0})
+    end
+
+    test "is told :raised when its handler dies without answering" do
+      {core, _} = go(up(:server), [data({:call, 0, {:grant, "h"}, 300})])
+
+      assert {_, [{:cancel_timer, {:handler_timeout, 0}}, {:send, {:fail, 0, :raised}, _}]} =
+               Core.handle(core, {:handler_down, 0})
+    end
+
+    test "has its handler stopped at the deadline; its caller is told only at this side's" do
+      {core, _} =
+        go(up(:server), [
+          data({:call, 0, {:grant, "h"}, 300}),
+          data({:call, 1, {:grant, "h"}, nil})
+        ])
+
+      # The caller's own deadline: it has stopped waiting, and is told nothing.
+      {core, effects} = Core.handle(core, {:handler_timeout, 0})
+      assert [{:kill_handler, 0}] = no_logs(effects)
+      # This side's: told :timeout.
+      {core, effects} = Core.handle(core, {:handler_timeout, 1})
+      assert [{:kill_handler, 1}, {:send, {:fail, 1, :timeout}, _}] = no_logs(effects)
+      assert Core.info(core, 0).running == 0
+    end
+
+    test "has its handler stopped when its caller cancels, and then nothing more is said of it" do
+      {core, _} = go(up(:server), [data({:call, 0, {:grant, "h"}, 300})])
+      {core, effects} = Core.handle(core, data({:cancel, 0}))
+
+      assert effects == [
+               {:cancel_timer, {:handler_timeout, 0}},
+               {:kill_handler, 0},
+               {:read_next, false}
+             ]
+
+      assert {^core, []} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+      assert {^core, []} = Core.handle(core, {:handler_down, 0})
+      # One that is not running is nothing to do.
+      assert {_, [{:read_next, false}]} = Core.handle(core, data({:cancel, 0}))
+    end
+
+    test "is refused when its number was said before, or the contract does not allow it" do
+      {core, _} = go(up(:server), [data({:call, 3, {:grant, "h"}, nil})])
+      {core, effects} = Core.handle(core, data({:call, 3, {:grant, "h"}, nil}))
+
+      assert [
+               {:send, {:fail, 3, :refused}, _},
+               {:log, :warning, _},
+               {:telemetry, :refused, _, _},
+               _
+             ] =
+               effects
+
+      # Only the first refusal on a connection is logged.
+      {_, effects} = Core.handle(core, data({:call, 4, {:revoke, "h"}, nil}))
+
+      assert [{:send, {:fail, 4, :refused}, _}, {:telemetry, :refused, _, [:call, _]}, _] =
+               effects
+    end
+
+    test "is told :no_route when this side has no router" do
+      {_, effects} = Core.handle(up(:server, router: nil), data({:call, 0, {:grant, "h"}, nil}))
+      assert [{:send, {:fail, 0, :no_route}, _}, {:read_next, false}] = effects
+    end
+
+    test "a handler that failed is logged once, and counted every time" do
+      complaint = {:call, :grant, :bad_reply, :no_such_reply}
+
+      {core, _} =
+        go(up(:server), [
+          data({:call, 0, {:grant, "h"}, nil}),
+          data({:call, 1, {:grant, "h"}, nil})
+        ])
+
+      {core, effects} = Core.handle(core, {:answer, 0, {:fail, 0, :bad_reply}, complaint})
+
+      assert [_, _, {:log, :error, text}, {:telemetry, :failed, _, [:call, :grant, :bad_reply]}] =
+               effects
+
+      assert text =~ "grant gave a reply the contract does not allow"
+      {_, effects} = Core.handle(core, {:answer, 1, {:fail, 1, :bad_reply}, complaint})
+      assert [_, _, {:telemetry, :failed, _, _}] = effects
+    end
+  end
+
+  describe "casts" do
+    test "are numbered and sent, and a sync waits until they are acknowledged" do
+      {core, effects} = Core.handle(up(:client), cast(:a, {:note, "one"}))
+      assert [{:send, {:cast, 1, {:note, "one"}}, _}, {:reply, {:a, :tag}, :ok}] = effects
+
+      {core, effects} = Core.handle(core, sync(:s, 500))
+      assert effects == [{:monitor, {:sync, 0}, :s}, {:start_timer, {:sync_timeout, 0}, 500}]
+
+      {core, effects} = Core.handle(core, data({:ack, 1}))
+
+      assert effects == [
+               {:cancel_timer, {:sync_timeout, 0}},
+               {:demonitor, {:sync, 0}},
+               {:reply, {:s, :tag}, :ok},
+               {:read_next, false}
+             ]
+
+      assert Core.info(core, 0).unacknowledged == 0
+      # Nothing to wait for now.
+      assert {_, [{:reply, {:s, :tag}, :ok}]} = Core.handle(core, sync(:s, 500))
+    end
+
+    test "a sync is told :timeout at its time, forgotten if its caller goes, and bounded" do
+      {core, _} = go(up(:client, max_waiting: 1), [cast(:a, {:note, "one"}), sync(:s, 500)])
+
+      assert {_, [{:demonitor, {:sync, 0}}, {:reply, {:s, :tag}, {:error, :timeout}}]} =
+               Core.handle(core, {:sync_timeout, 0})
+
+      assert {gone, [{:cancel_timer, {:sync_timeout, 0}}]} =
+               Core.handle(core, {:gone, {:sync, 0}})
+
+      assert gone.syncs == %{}
+      assert {_, [{:reply, _, {:error, :busy}}]} = Core.handle(core, sync(:t, 500))
+      assert {_, [{:reply, _, {:error, :timeout}}]} = Core.handle(gone, sync(:t, 0))
+    end
+
+    test "are refused past the window, and one too big for it could never be sent" do
+      {core, _} = go(up(:client, max_casts: 1), [cast(:a, {:note, "one"})])
+      assert {_, [{:reply, _, {:error, :busy}}]} = Core.handle(core, cast(:a, {:note, "two"}))
+
+      assert {_, [{:reply, _, {:error, {:invalid, :too_big}}}]} =
+               Core.handle(up(:client, max_cast_bytes: 10), cast(:a, {:note, "one"}))
+
+      assert {_, [{:reply, _, {:error, :timeout}}]} =
+               Core.handle(up(:client), cast(:a, {:note, "one"}, 5, 6))
+    end
+
+    test "that arrive go to the inbox in order, timed, and are acknowledged when handled" do
+      {core, effects} = Core.handle(up(:server), data({:cast, 1, {:note, "one"}}))
+
+      assert effects == [
+               {:start_timer, {:cast_timeout, 0}, 7_000},
+               {:inbox, {:cast, 1, {:note, "one"}}},
+               {:read_next, false}
+             ]
+
+      # The second waits its turn: its clock starts when the first is done.
+      {core, effects} = Core.handle(core, data({:cast, 2, {:note, "two"}}))
+      assert effects == [{:inbox, {:cast, 2, {:note, "two"}}}, {:read_next, false}]
+
+      {core, effects} = Core.handle(core, {:handled, 1, nil})
+
+      assert effects == [
+               {:cancel_timer, {:cast_timeout, 0}},
+               {:start_timer, {:cast_timeout, 1}, 7_000}
+             ]
+
+      {_, effects} = Core.handle(core, {:handled, 2, nil})
+      assert [{:cancel_timer, {:cast_timeout, 1}}, {:send, {:ack, 2}, _}] = effects
+    end
+
+    test "one the contract does not allow still takes its number and its turn" do
+      {_, effects} = Core.handle(up(:server), data({:cast, 1, {:revoke, "h"}}))
+      assert [{:start_timer, _, _}, {:inbox, {:skip, 1}}, {:log, :warning, _}, _, _] = effects
+    end
+
+    test "a gap, or more than the window, ends the connection" do
+      {core, effects} = Core.handle(up(:server), data({:cast, 2, {:note, "two"}}))
+      assert [{:log, :warning, _}, :close, :kill_inbox, :kill_writer | _] = effects
+      assert ended(effects) == [down: :gap]
+      assert Core.phase(core) == :stopping
+
+      {core, _} = go(up(:server, max_casts: 1), [data({:cast, 1, {:note, "one"}})])
+      {_, effects} = Core.handle(core, data({:cast, 2, {:note, "two"}}))
+      assert ended(effects) == [down: :overloaded]
+    end
+
+    test "a handler that runs past cast_timeout ends the connection as :stuck" do
+      {core, _} = go(up(:server), [data({:cast, 1, {:note, "one"}})])
+      # The clock of a cast already handled does nothing.
+      assert {^core, []} = Core.handle(core, {:cast_timeout, 7, :note})
+
+      {core, effects} = Core.handle(core, {:cast_timeout, 0, :note})
+      assert [{:telemetry, :timeout, _, [:cast, :note]}, {:log, :warning, text} | _] = effects
+      assert text =~ "closed as :stuck"
+      assert ended(effects) == [down: :stuck]
+      assert core.status == :down
+    end
+  end
+
+  describe "liveness" do
+    test "each heartbeat is timed again and pings with what was sent and handled" do
+      {core, _} = go(up(:client), [cast(:a, {:note, "one"})])
+      {_, effects} = Core.handle(core, {:heartbeat, 100})
+      assert [{:start_timer, :heartbeat, 100}, {:send, {:ping, 1, 0}, _}] = effects
+
+      # Before it is up there is only the timer.
+      {core, _} = Core.handle(new(:client), :start)
+      assert {_, [{:start_timer, :heartbeat, 100}]} = Core.handle(core, {:heartbeat, 100})
+    end
+
+    test "a ping is answered, and a count that does not match is a gap" do
+      {core, effects} = Core.handle(up(:server), data({:ping, 0, 0}))
+      assert [{:send, {:pong, 0, 0}, _}, {:read_next, false}] = effects
+
+      {_, effects} = Core.handle(core, data({:ping, 1, 0}))
+      assert ended(effects) == [down: :gap]
+
+      {_, effects} = Core.handle(core, data({:pong, 0, 5}))
+      assert ended(effects) == [down: :bad_ack]
+    end
+
+    test "nothing heard for dead_after: the connection is down, noticed at a heartbeat" do
+      {core, _} = Core.handle(up(:client), data({:pong, 0, 0}, 50))
+      assert {%{status: :up}, _} = Core.handle(core, {:heartbeat, 350})
+      {core, effects} = Core.handle(core, {:heartbeat, 351})
+      assert [{:start_timer, :heartbeat, 100}, :close | _] = effects
+      assert ended(effects) == [down: :silent]
+      assert Core.phase(core) == :backing_off
+    end
+
+    test "the backoff starts again only after a whole heartbeat up" do
+      {core, _} =
+        go(new(:client), [
+          :start,
+          {:not_connected, :x},
+          :connect,
+          {:connected, @done},
+          {:armed, 1_000}
+        ])
+
+      assert core.attempt == 1
+      assert {%{attempt: 1}, _} = Core.handle(core, {:heartbeat, 1_099})
+      assert {%{attempt: 0}, _} = Core.handle(core, {:heartbeat, 1_100})
+    end
+
+    test "a frame that is not a term, or not an envelope, ends the connection" do
+      for {bytes, reason} <- [
+            {<<1, 2, 3>>, :not_a_term},
+            {Codec.encode(:hello), :not_an_envelope},
+            {Codec.encode({:call, :x, {:grant, "h"}, nil}), :not_an_envelope},
+            {Codec.encode({:call, 0, {:grant, "h"}, -1}), :not_an_envelope}
+          ] do
+        {core, effects} = Core.handle(up(:server), {:data, bytes, 0})
+        assert ended(effects) == [down: reason]
+        assert List.last(effects) == :stop_soon
+        assert core.status == :down
+      end
+    end
+
+    test "a big frame is collected after it is handled" do
+      big = String.duplicate("x", 70_000)
+
+      {_, effects} =
+        Core.handle(up(:server, max_cast_bytes: 100_000), data({:cast, 1, {:note, big}}))
+
+      assert List.last(effects) == {:read_next, true}
+    end
+  end
+
+  describe "the connection ending" do
+    test "a client: every waiting caller is told once, casts are handed back oldest first, then :down" do
+      {core, _} =
+        go(up(:client), [
+          {:watch, {:w, :tag}, :w},
+          call(:a, {:grant, "h"}, 1_000),
+          call(:b, {:grant, "h"}, :infinity),
+          cast(:c, {:note, "one"}),
+          cast(:c, {:note, "two"}),
+          sync(:s, 500)
+        ])
+
+      {core, effects} = Core.handle(core, {:link_down, :closed})
+
+      assert [
+               :close,
+               :kill_inbox,
+               :kill_writer,
+               {:cancel_timer, {:call_timeout, 0}},
+               {:demonitor, {:call, 0}},
+               {:reply, {:a, :tag}, {:error, :interrupted}},
+               {:telemetry, :call, _, [:grant, 0, {:error, :interrupted}]},
+               {:demonitor, {:call, 1}},
+               {:reply, {:b, :tag}, {:error, :interrupted}},
+               {:telemetry, :call, _, [:grant, 0, {:error, :interrupted}]},
+               {:log, :debug, "hermetic: demo: connection ended: :closed"},
+               {:cancel_timer, {:sync_timeout, 0}},
+               {:demonitor, {:sync, 0}},
+               {:reply, {:s, :tag}, {:error, :interrupted}},
+               {:tell, [:w], {:unacknowledged, [{:note, "one"}, {:note, "two"}]}},
+               {:telemetry, :unacknowledged, _, [2]},
+               {:tell, [:w], :down},
+               {:telemetry, :connection, %{shared: :all}, [:down, :closed]},
+               {:start_timer, :connect, _}
+             ] = effects
+
+      assert replies(effects) |> Enum.sort() ==
+               [a: {:error, :interrupted}, b: {:error, :interrupted}, s: {:error, :interrupted}]
+
+      assert Core.phase(core) == :backing_off
+
+      assert Core.info(core, 0) |> Map.take([:pending, :unacknowledged, :send_queue, :shared]) ==
+               %{pending: 0, unacknowledged: 0, send_queue: 0, shared: nil}
+
+      assert core.syncs == %{}
+      # Numbers go on: an answer to an old call can't be taken for a new one's.
+      assert core.calls.next == 2
+      # What comes late from the connection that ended finds nothing.
+      assert {^core, []} = Core.handle(core, {:call_timeout, 0})
+      assert {^core, []} = Core.handle(core, data({:reply, 0, {:granted, 1}}))
+      assert {^core, []} = Core.handle(core, {:written, 10})
+      assert {^core, []} = Core.handle(core, {:link_down, :closed})
+    end
+
+    test "a server: its handlers are stopped and forgotten, and it stops" do
+      {core, _} =
+        go(up(:server), [
+          data({:call, 0, {:grant, "h"}, nil}),
+          data({:call, 1, {:grant, "h"}, 100}),
+          data({:cast, 1, {:note, "one"}})
+        ])
+
+      {core, effects} = Core.handle(core, {:send_failed, :timeout})
+
+      assert [
+               :close,
+               :kill_inbox,
+               :kill_writer,
+               {:cancel_timer, {:handler_timeout, 0}},
+               {:kill_handler, 0},
+               {:cancel_timer, {:handler_timeout, 1}},
+               {:kill_handler, 1},
+               {:log, :debug, _},
+               {:tell, [], :down},
+               {:telemetry, :connection, _, [:down, {:send, :timeout}]},
+               {:cancel_timer, {:cast_timeout, 0}},
+               :stop_soon
+             ] = effects
+
+      assert Core.phase(core) == :stopping
+      assert Core.info(core, 0).running == 0
+      # An answer that slips out of a handler already stopped is dropped.
+      assert {^core, []} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+      assert {^core, []} = Core.handle(core, {:handler_down, 1})
+      assert {^core, []} = Core.handle(core, {:handler_timeout, 1})
+      assert {_, [{:stop, :normal}]} = Core.handle(core, :stop)
+    end
+
+    test "for any reason the peer hears of" do
+      for {event, reason} <- [
+            {{:link_down, :closed}, :closed},
+            {{:send_failed, :closed}, {:send, :closed}},
+            {{:writer_exit, :boom}, {:writer, :boom}},
+            {{:inbox_exit, :boom}, {:inbox, :boom}},
+            {:outbox_over, :overloaded}
+          ] do
+        {core, effects} = Core.handle(up(:client), event)
+        assert ended(effects) == [down: reason]
+        assert core.status == :down
+      end
+    end
+
+    test "what must be sent anyway, past twice the send queue, ends it" do
+      {core, effects} = Core.handle(up(:server, max_send_queue: 5), data({:ping, 0, 0}))
+      assert [{:send, {:pong, 0, 0}, _}, :outbox_over, {:read_next, false}] = effects
+      assert core.status == :up
+      {core, _} = Core.handle(core, {:written, 5})
+      assert Core.info(core, 0).send_queue > 0
+      assert {%{status: :down}, [{:log, :warning, _} | _]} = Core.handle(core, :outbox_over)
+    end
+  end
+
+  describe "replaced" do
+    test "a server says so under proof, keeps its link and writer to get it out, and lingers" do
+      {core, _} =
+        go(up(:server), [{:watch, {:w, :tag}, :w}, data({:call, 0, {:grant, "h"}, nil})])
+
+      {core, effects} = Core.handle(core, :replaced)
+      assert [{:log, :debug, _}, :prove_replaced] = effects
+      assert core.status == :up
+
+      {core, effects} = Core.handle(core, {:replaced_proof, {:replaced, "proof"}})
+
+      assert [
+               {:send, {:replaced, "proof"}, _},
+               :kill_inbox,
+               {:cancel_timer, {:handler_timeout, 0}},
+               {:kill_handler, 0},
+               {:log, :debug, _},
+               {:tell, [:w], :down},
+               {:telemetry, :connection, _, [:down, :replaced]},
+               {:start_timer, :stop, 1_000}
+             ] = effects
+
+      assert Core.phase(core) == :lingering
+      assert core.status == :down
+      # What the client sends meanwhile is dropped unread; told again, nothing.
+      assert {^core, [{:read_next, false}]} = Core.handle(core, data({:ping, 0, 0}))
+      assert {^core, []} = Core.handle(core, :replaced)
+      assert {^core, []} = Core.handle(core, {:inbox_exit, {:shutdown, :replaced}})
+      # The client closed, or the linger is over: it stops.
+      assert {_, [{:stop, :normal}]} = Core.handle(core, {:link_down, :closed})
+      assert {_, [{:stop, :normal}]} = Core.handle(core, :stop)
+
+      # Stopped in order while it lingers: the writer is flushed, then all of it goes.
+      {core, effects} = Core.handle(core, {:terminate, :normal})
+      assert effects == [{:flush, 500}, :close, :kill_writer]
+      assert Core.phase(core) == :stopped
+    end
+
+    test "a server hears it first from its inbox, stopped by the reaper" do
+      assert {_, [{:log, :debug, _}, :prove_replaced]} =
+               Core.handle(up(:server), {:inbox_exit, {:shutdown, :replaced}})
+    end
+
+    test "a proof no one asked for is nothing" do
+      core = up(:server)
+      assert {^core, []} = Core.handle(core, {:replaced_proof, {:replaced, "proof"}})
+      client = up(:client)
+      assert {^client, []} = Core.handle(client, {:replaced_verified, true})
+    end
+
+    test "a client believes it only under the server's proof, and then dials no more" do
+      {core, effects} = Core.handle(up(:client), data({:replaced, "mac"}))
+      # Nothing more is read until the peer has checked the proof.
+      assert effects == [{:verify_replaced, "mac"}]
+
+      {proven, effects} = Core.handle(core, {:replaced_verified, true})
+      assert {:telemetry, :connection, _, [:replaced, :replaced]} = List.last(effects)
+      assert {:tell, [], :replaced} = Enum.at(effects, -2)
+      assert Core.phase(proven) == :replaced
+      assert {^proven, []} = Core.handle(proven, :connect)
+
+      {bare, effects} = Core.handle(core, {:replaced_verified, false})
+      assert ended(effects) == [down: :not_an_envelope]
+      assert {:start_timer, :connect, _} = List.last(effects)
+      assert Core.phase(bare) == :backing_off
+    end
+
+    test "a server takes :replaced from no one" do
+      {core, effects} = Core.handle(up(:server), data({:replaced, "mac"}))
+      assert ended(effects) == [down: :not_an_envelope]
+      assert core.status == :down
+    end
+  end
+
+  describe "stopping" do
+    test "in order: handlers get shutdown_grace, their answers go, then everything else does" do
+      {core, _} =
+        go(up(:server), [
+          {:watch, {:w, :tag}, :w},
+          data({:call, 0, {:grant, "h"}, nil}),
+          data({:call, 1, {:grant, "h"}, nil})
+        ])
+
+      {core, effects} = Core.handle(core, {:terminate, :shutdown})
+      assert effects == [{:drain, 5_000}]
+      assert Core.phase(core) == :draining
+
+      {core, effects} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+
+      assert [{:cancel_timer, {:handler_timeout, 0}}, {:send, {:reply, 0, {:granted, 1}}, _}] =
+               effects
+
+      {core, effects} = Core.handle(core, :drained)
+
+      assert [
+               {:flush, 500},
+               {:tell, [:w], :down},
+               {:telemetry, :connection, _, [:down, :shutdown]},
+               :kill_inbox,
+               {:cancel_timer, {:handler_timeout, 1}},
+               {:kill_handler, 1},
+               :close,
+               :kill_writer
+             ] = effects
+
+      assert Core.phase(core) == :stopped
+      # Stopped: nothing more is taken.
+      assert {^core, []} = Core.handle(core, {:answer, 1, {:reply, 1, {:granted, 1}}, nil})
+      assert {^core, []} = Core.handle(core, call(:a, {:grant, "h"}))
+    end
+
+    test "with nothing running there is no grace to wait" do
+      assert {_, [{:flush, 500}, {:tell, [], :down}, _, :kill_inbox, :close, :kill_writer]} =
+               Core.handle(up(:client), {:terminate, {:shutdown, :bye}})
+    end
+
+    test "not in order: no grace and no flush, and casts not acknowledged are still handed back" do
+      {core, _} =
+        go(up(:client), [{:watch, {:w, :tag}, :w}, cast(:a, {:note, "one"}), sync(:s, 500)])
+
+      {core, effects} = Core.handle(core, {:terminate, :boom})
+
+      assert [
+               {:cancel_timer, {:sync_timeout, 0}},
+               {:demonitor, {:sync, 0}},
+               {:reply, {:s, :tag}, {:error, :interrupted}},
+               {:tell, [:w], {:unacknowledged, [{:note, "one"}]}},
+               {:telemetry, :unacknowledged, _, [1]},
+               {:tell, [:w], :down},
+               {:telemetry, :connection, _, [:down, :boom]},
+               :kill_inbox,
+               :close,
+               :kill_writer
+             ] = effects
+
+      assert Core.phase(core) == :stopped
+    end
+
+    test "before it was ever up there is nothing to say or stop" do
+      {core, _} = Core.handle(new(:client), :start)
+      assert {%{stopped: true}, []} = Core.handle(core, {:terminate, :shutdown})
+    end
+
+    test "a reaper that is gone stops the peer" do
+      assert {_, [{:stop, {:reaper_down, :killed}}]} =
+               Core.handle(up(:client), {:reaper_down, :killed})
+    end
+  end
+
+  describe "watchers and info" do
+    test "a watcher is monitored once, told where the connection is, and forgotten when it goes" do
+      {core, effects} = Core.handle(up(:client), {:watch, {:x, :tag}, :w})
+
+      assert effects == [
+               {:monitor, {:watcher, :w}, :w},
+               {:tell, [:w], :up},
+               {:reply, {:x, :tag}, :ok}
+             ]
+
+      {core, effects} = Core.handle(core, {:watch, {:x, :tag}, :w})
+      assert effects == [{:tell, [:w], :up}, {:reply, {:x, :tag}, :ok}]
+
+      {core, []} = Core.handle(core, {:gone, {:watcher, :w}})
+      {_, effects} = Core.handle(core, {:link_down, :closed})
+      assert {:tell, [], :down} in effects
+    end
+
+    test "info says where it is" do
+      {core, _} = go(up(:client), [call(:a, {:grant, "h"}), cast(:a, {:note, "one"})])
+
+      assert %{
+               status: :up,
+               role: :client,
+               id: nil,
+               contract: V1,
+               shared: :all,
+               hello: %{},
+               pending: 1,
+               running: 0,
+               unacknowledged: 1,
+               send_queue: queue,
+               quiet_ms: 40
+             } = Core.info(core, 40)
+
+      assert queue > 0
+      {core, _} = Core.handle(core, {:written, queue})
+      assert Core.info(core, 40).send_queue == 0
+      assert sent([]) == []
+    end
+  end
+end

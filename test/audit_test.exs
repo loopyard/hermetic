@@ -193,7 +193,7 @@ defmodule Hermetic.AuditTest do
           host: "127.0.0.1",
           heartbeat: 5_000,
           dead_after: 20_000,
-          max_send_queue: 1_000_000,
+          max_send_queue: 1_048_576,
           socket: [sndbuf: 4_096]
         )
 

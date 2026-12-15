@@ -19,8 +19,10 @@ defmodule Hermetic.OutboxTest do
 
   test "has room for a call or cast that fits under the limit, or when nothing waits" do
     o = Outbox.new(100)
-    # A frame bigger than the limit still goes, alone.
-    assert Outbox.room?(o, 500)
+    # A frame bigger than the limit still goes, alone; not one that would
+    # put it over at once (twice the limit).
+    assert Outbox.room?(o, 200)
+    refute Outbox.room?(o, 201)
     o = Outbox.queued(o, 60)
     assert Outbox.room?(o, 40)
     refute Outbox.room?(o, 41)

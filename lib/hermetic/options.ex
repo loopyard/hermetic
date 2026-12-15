@@ -152,8 +152,18 @@ defmodule Hermetic.Options do
 
   defp check!(:backoff, value) do
     case value do
-      {min, max} when is_integer(min) and is_integer(max) and min > 0 and max >= min -> :ok
-      _ -> bad!(:backoff, value, "{min_ms, max_ms}, both at least 1 and min no more than max")
+      # No more than a timer can wait (2^32 - 1 ms, 49 days).
+      {min, max}
+      when is_integer(min) and is_integer(max) and min > 0 and max >= min and
+             max <= 4_294_967_295 ->
+        :ok
+
+      _ ->
+        bad!(
+          :backoff,
+          value,
+          "{min_ms, max_ms}, both at least 1, min no more than max, max no more than 4294967295"
+        )
     end
   end
 

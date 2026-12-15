@@ -294,8 +294,8 @@ Each connection is run by one Erlang process, which reads, checks and writes eve
 | Check | What it covers | Tied to the code by |
 |---|---|---|
 | Tests and property tests | Every guarantee in [docs/spec.md](docs/spec.md), against real sockets and a proxy that drops, delays and cuts | They run the code |
-| Lean proofs | The encoding, the type check, the cast rules and the table of waiting calls, for every input | Lean reads the Elixir functions themselves |
-| TLA+ models | Calls and casts under loss, reconnects and crashes: every ordering of a small model | The model's traces are replayed, step by step, through the real cast and call rules |
+| Lean proofs | The encoding, the checks on what arrives (types, replies, hellos), and the rules a connection runs by: casts, waiting calls, handlers running, the send queue, the listener's registry, the backoff. Each for every input its law names. Not yet: the frame reader's atom fields, or what two contracts share | Lean reads the Elixir functions themselves |
+| TLA+ models | Calls and casts under loss, reconnects and crashes: every ordering of a small model | The model's traces are replayed, step by step, through the real cast and call rules and through the pure core of the peer that decides what a connection does |
 | Broken copies | Deliberately wrong versions of those rules | The replay has to catch each one |
 | Tamarin model | The handshake, against an attacker who controls the network: with a secret, while a secret is being changed, and with certificates alone | Fixed test vectors, and a test that fails when the model and the code disagree on what a proof covers |
 | Dialyzer | The types | It reads the code |

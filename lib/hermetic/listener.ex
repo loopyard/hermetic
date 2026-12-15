@@ -11,7 +11,7 @@ defmodule Hermetic.Listener do
 
     * the registrar (`Hermetic.Listener.Registrar`), which holds the
       listening socket and carries out what `Hermetic.Listener.Registry`'s
-      rules say to do;
+      and `Hermetic.Listener.Admission`'s rules say to do;
     * a `DynamicSupervisor` of the server peers;
     * the acceptor (`Hermetic.Listener.Acceptor`), which takes each
       connection and asks the registrar for a peer to hand it to.
@@ -146,7 +146,7 @@ defmodule Hermetic.Listener.Registrar do
   require Logger
 
   alias Hermetic.{Peer, Transport}
-  alias Hermetic.Listener.Registry
+  alias Hermetic.Listener.{Admission, Registry}
 
   @spec start_link({Hermetic.Sealed.t(), pid()}) :: GenServer.on_start()
   def start_link({sealed, sup}), do: GenServer.start_link(__MODULE__, {sealed, sup})
@@ -187,9 +187,9 @@ defmodule Hermetic.Listener.Registrar do
           # A peer is given this long to stop: its handlers' grace, and
           # a little for itself.
           peer_shutdown: limits.shutdown_grace + 1_000,
-          max_handshakes: limits.max_handshakes,
-          # Peers started and not yet registered: still in their handshake.
-          handshaking: MapSet.new(),
+          # Peers started and not yet registered: still in their
+          # handshake, and held to max_handshakes (Admission).
+          admission: Admission.new(limits.max_handshakes),
           watched: MapSet.new(),
           stopping: false
         }
@@ -252,25 +252,30 @@ defmodule Hermetic.Listener.Registrar do
   # The acceptor has a connection: a peer for it, unless as many as
   # max_handshakes are still in theirs. Those have proven nothing yet, so
   # they are held to a number of their own, apart from max_peers.
+  # Whether it may is a rule, as data (Admission.admit/1). Past max_peers
+  # it is the supervisor that refuses to start it (`max_children`): that
+  # count is the supervisor's own, of the processes it holds.
   def handle_call({:admit, peers}, _from, state) do
-    if MapSet.size(state.handshaking) >= state.max_handshakes do
-      {:reply, {:error, :too_many_handshakes}, state}
-    else
-      spec = %{
-        id: Peer,
-        start: {Peer, :start_server, [state.peer]},
-        restart: :temporary,
-        shutdown: state.peer_shutdown
-      }
+    case Admission.admit(state.admission) do
+      {:error, _} = error ->
+        {:reply, error, state}
 
-      case start_peer(peers, spec) do
-        {:ok, pid} ->
-          state = watch(state, pid)
-          {:reply, {:ok, pid}, %{state | handshaking: MapSet.put(state.handshaking, pid)}}
+      :ok ->
+        spec = %{
+          id: Peer,
+          start: {Peer, :start_server, [state.peer]},
+          restart: :temporary,
+          shutdown: state.peer_shutdown
+        }
 
-        {:error, _} = error ->
-          {:reply, error, state}
-      end
+        case start_peer(peers, spec) do
+          {:ok, pid} ->
+            state = watch(state, pid)
+            {:reply, {:ok, pid}, %{state | admission: Admission.admitted(state.admission, pid)}}
+
+          {:error, _} = error ->
+            {:reply, error, state}
+        end
     end
   end
 
@@ -278,7 +283,7 @@ defmodule Hermetic.Listener.Registrar do
   # replaced is turned away: that client missed being told (it was stuck,
   # or the frame was lost) and would otherwise evict its replacement.
   def handle_call({:register, id, pid, reaper, instance}, _from, state) do
-    state = %{state | handshaking: MapSet.delete(state.handshaking, pid)}
+    state = %{state | admission: Admission.settled(state.admission, pid)}
 
     case Registry.register(registry(state), id, pid, reaper, instance) do
       {:ok, reg, effects} -> {:reply, :ok, apply_effects(put_registry(state, reg), effects)}
@@ -291,7 +296,7 @@ defmodule Hermetic.Listener.Registrar do
     state = %{
       state
       | watched: MapSet.delete(state.watched, pid),
-        handshaking: MapSet.delete(state.handshaking, pid)
+        admission: Admission.settled(state.admission, pid)
     }
 
     {reg, effects} = Registry.down(registry(state), pid)

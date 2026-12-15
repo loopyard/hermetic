@@ -21,13 +21,16 @@ defmodule Hermetic.Running do
 
   @type ref :: non_neg_integer()
 
+  @typedoc "What stands for a handler: its pid, or a number the peer keeps for it."
+  @type handler :: term()
+
   @typedoc """
   `handlers`: each handler's call number and what the peer keeps for it;
   `refs`: each running number's handler; `highest`: the highest number seen.
   """
   @type t :: %{
-          handlers: %{optional(pid()) => {ref(), term()}},
-          refs: %{optional(ref()) => pid()},
+          handlers: %{optional(handler()) => {ref(), term()}},
+          refs: %{optional(ref()) => handler()},
           highest: integer(),
           limit: pos_integer()
         }
@@ -56,14 +59,15 @@ defmodule Hermetic.Running do
   Call `ref` (just `seen/2`) runs in `handler`, with `kept` for the peer.
   Only below the limit, and only for a number seen last and not running.
   """
-  @spec start(t(), ref(), pid(), term()) :: t()
+  @spec start(t(), ref(), handler(), term()) :: t()
   def start(
         %{handlers: handlers, refs: refs, highest: ref, limit: limit} = running,
         ref,
         handler,
         kept
       )
-      when map_size(handlers) < limit and not is_map_key(refs, ref) and
+      when is_integer(ref) and ref >= 0 and map_size(handlers) < limit and
+             not is_map_key(refs, ref) and
              not is_map_key(handlers, handler),
       do: %{
         running
@@ -75,7 +79,7 @@ defmodule Hermetic.Running do
   `handler` has ended: its answer came, or it died. Its number and what
   was kept, or nil if it runs no more (cancelled, expired, finished).
   """
-  @spec finish(t(), pid()) :: {{ref(), term()} | nil, t()}
+  @spec finish(t(), handler()) :: {{ref(), term()} | nil, t()}
   def finish(%{handlers: handlers, refs: refs} = running, handler) do
     case handlers do
       %{^handler => {ref, _kept} = taken} ->
@@ -87,7 +91,7 @@ defmodule Hermetic.Running do
   end
 
   @doc "`handler`'s time ran out: taken out as by `finish/2`, for the peer to stop it."
-  @spec expire(t(), pid()) :: {{ref(), term()} | nil, t()}
+  @spec expire(t(), handler()) :: {{ref(), term()} | nil, t()}
   def expire(running, handler), do: finish(running, handler)
 
   @doc """
@@ -96,7 +100,7 @@ defmodule Hermetic.Running do
   (never seen, or ended already: `ref` may be anything the other side
   sent).
   """
-  @spec cancel(t(), term()) :: {{pid(), term()} | nil, t()}
+  @spec cancel(t(), term()) :: {{handler(), term()} | nil, t()}
   def cancel(%{refs: refs} = running, ref) do
     case refs do
       %{^ref => handler} ->
@@ -109,11 +113,11 @@ defmodule Hermetic.Running do
   end
 
   @doc "Whether `handler` runs a call."
-  @spec running?(t(), pid()) :: boolean()
+  @spec running?(t(), handler()) :: boolean()
   def running?(%{handlers: handlers}, handler), do: is_map_key(handlers, handler)
 
   @doc "Every handler running, with its number and what was kept."
-  @spec handlers(t()) :: [{pid(), {ref(), term()}}]
+  @spec handlers(t()) :: [{handler(), {ref(), term()}}]
   def handlers(%{handlers: handlers}), do: Map.to_list(handlers)
 
   @doc "How many run."

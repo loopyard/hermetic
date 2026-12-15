@@ -12,8 +12,8 @@ defmodule Hermetic.Conformance.Calls do
       table.waiting = pending[p]   (ref => {call, call}: the call is both
                                     who waits and what is kept)
 
-  The rest of Peer.tla (connections, handlers, timers, callers) has no
-  pure code to replay against yet; see formal/tla/README.md.
+  The rest of Peer.tla (connections, handlers, timers, callers) is
+  replayed through `Hermetic.Peer.Core` by `Hermetic.Conformance.Core`.
   """
 
   import Hermetic.Conformance, only: [walk: 3, same: 4, at: 2]
