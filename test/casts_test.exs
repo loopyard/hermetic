@@ -50,7 +50,7 @@ defmodule Hermetic.CastsTest do
             host: "127.0.0.1",
             port: Hermetic.port(listener),
             hello: %{id: "runner"},
-            backoff: {5_000, 5_000}
+            backoff_ms: {5_000, 5_000}
           ]
       )
 
@@ -209,7 +209,7 @@ defmodule Hermetic.CastsTest do
 
     test "the next connection starts again from one" do
       listener = listen(0)
-      peer = dial(listener, backoff: {10, 20})
+      peer = dial(listener, backoff_ms: {10, 20})
       :ok = Hermetic.cast(peer, {:shout, "before"})
       :ok = Hermetic.sync(peer)
 

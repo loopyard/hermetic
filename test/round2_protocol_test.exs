@@ -17,8 +17,8 @@ defmodule Hermetic.Round2ProtocolTest do
   alias Hermetic.Test.{Greeting, GreetingRouter, V1, ServerRouter, Wire}
 
   @secret :crypto.strong_rand_bytes(32)
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @tls Path.expand("support/tls", __DIR__)
 
   defp listen(opts) do
@@ -265,7 +265,7 @@ defmodule Hermetic.Round2ProtocolTest do
         listen(
           contract: Greeting,
           router: GreetingRouter,
-          transport: :ssl,
+          transport: :tls,
           socket: server_tls,
           secret: @secret,
           hello: %{site: "here"},
@@ -294,7 +294,7 @@ defmodule Hermetic.Round2ProtocolTest do
     test "a client asking for TLS 1.2 is refused at start, with a reason" do
       assert_raise ArgumentError, ~r/TLS 1.3 only/, fn ->
         Hermetic.Transport.private!(
-          :ssl,
+          :tls,
           "example.com",
           [socket: [verify: :verify_none, versions: [:"tlsv1.2"]]],
           :client
@@ -303,7 +303,7 @@ defmodule Hermetic.Round2ProtocolTest do
 
       assert :ok =
                Hermetic.Transport.private!(
-                 :ssl,
+                 :tls,
                  "example.com",
                  [secret: String.duplicate("s", 32), socket: [versions: [:"tlsv1.3"]]],
                  :client

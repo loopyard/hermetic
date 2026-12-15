@@ -63,8 +63,8 @@ defmodule Hermetic.LifecycleTest do
   alias Hermetic.Lifecycle.{Contract, ServerRouter, ClientRouter}
   alias Hermetic.Test.{V1, Proxy}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {10, 30}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 30}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp listen(opts \\ []) do
     test = self()
@@ -213,7 +213,7 @@ defmodule Hermetic.LifecycleTest do
 
   test "a peer whose writes block on a reader that stopped reading is still declared dead after dead_after" do
     port = deaf_server()
-    client = connect(port, dead_after: 400, heartbeat: 100)
+    client = connect(port, dead_after_ms: 400, heartbeat_ms: 100)
     Hermetic.monitor(client)
     assert_receive {:hermetic, ^client, :up}
 
@@ -225,7 +225,7 @@ defmodule Hermetic.LifecycleTest do
 
   test "info/1 and monitor/1 keep their return types when the peer is slow to answer" do
     port = deaf_server()
-    client = connect(port, dead_after: 60_000)
+    client = connect(port, dead_after_ms: 60_000)
     flood(client)
     Process.sleep(500)
 
@@ -281,7 +281,7 @@ defmodule Hermetic.LifecycleTest do
       listen(
         contract: V1,
         router: Hermetic.Test.ServerRouter,
-        transport: :ssl,
+        transport: :tls,
         socket: server_tls
       )
 
@@ -294,7 +294,7 @@ defmodule Hermetic.LifecycleTest do
       router: Hermetic.Test.ClientRouter,
       host: "127.0.0.1",
       port: port,
-      transport: :ssl,
+      transport: :tls,
       # It checks no certificate (verify_none): what this is about is the
       # idle connection, not who answers.
       anyone: true,

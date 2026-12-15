@@ -12,8 +12,8 @@ defmodule Hermetic.SecurityTest do
   alias Hermetic.Test.{Greeting, GreetingRouter, V1, V2, ServerRouter, Wire}
 
   @secret "correct horse battery staple 42!"
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @tcp [:binary, packet: 4, active: false]
   @tls Path.expand("support/tls", __DIR__)
 
@@ -197,7 +197,7 @@ defmodule Hermetic.SecurityTest do
         listen(
           contract: Greeting,
           router: GreetingRouter,
-          transport: :ssl,
+          transport: :tls,
           socket: server_tls,
           secret: @secret,
           hello: %{site: "here"},
@@ -238,7 +238,7 @@ defmodule Hermetic.SecurityTest do
       client =
         dial(port,
           contract: Greeting,
-          transport: :ssl,
+          transport: :tls,
           host: "127.0.0.1",
           socket: [verify: :verify_none],
           secret: @secret,

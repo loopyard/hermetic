@@ -1,7 +1,7 @@
 defmodule Hermetic.OutboxTest do
   @moduledoc """
   `Hermetic.Outbox`: what a connection has handed its writer and not yet
-  seen written, counted against `max_send_queue:`.
+  seen written, counted against `max_send_queue_bytes:`.
   """
   use ExUnit.Case, async: true
   use ExUnitProperties

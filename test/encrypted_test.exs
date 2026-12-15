@@ -15,7 +15,7 @@ defmodule Hermetic.EncryptedTest do
       [
         contract: Greeting,
         router: GreetingRouter,
-        transport: :ssl,
+        transport: :tls,
         ip: "127.0.0.1",
         port: 0,
         hello: %{site: "here"},
@@ -28,7 +28,7 @@ defmodule Hermetic.EncryptedTest do
     Hermetic.connect(
       [
         contract: Greeting,
-        transport: :ssl,
+        transport: :tls,
         host: "127.0.0.1",
         port: Hermetic.port(listener),
         hello: %{id: "runner"}
@@ -52,7 +52,7 @@ defmodule Hermetic.EncryptedTest do
     {:ok, peer} = connect(listener, secret: @secret)
     assert up(peer) == :up
     assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
-    assert %{link: :ssl} = Hermetic.info(peer)
+    assert %{link: :tls} = Hermetic.info(peer)
   end
 
   test "what goes over the wire is TLS 1.3, not the frames" do
@@ -104,21 +104,23 @@ defmodule Hermetic.EncryptedTest do
   test "with neither a secret nor a certificate to check, a client is refused at start" do
     Process.flag(:trap_exit, true)
 
-    assert {:error, {%ArgumentError{message: message}, _}} =
-             Hermetic.connect(
-               contract: Greeting,
-               transport: :ssl,
-               host: "127.0.0.1",
-               port: 1,
-               hello: %{id: "runner"}
-             )
+    assert %ArgumentError{message: message} =
+             assert_raise(ArgumentError, fn ->
+               Hermetic.connect(
+                 contract: Greeting,
+                 transport: :tls,
+                 host: "127.0.0.1",
+                 port: 1,
+                 hello: %{id: "runner"}
+               )
+             end)
 
     assert message =~ "secret:"
   end
 
   test "with neither, a listener is refused at start" do
     Process.flag(:trap_exit, true)
-    assert {:error, {%ArgumentError{message: message}, _}} = listen([])
+    assert %ArgumentError{message: message} = assert_raise(ArgumentError, fn -> listen([]) end)
     assert message =~ "secret:"
   end
 
@@ -145,25 +147,29 @@ defmodule Hermetic.EncryptedTest do
         )
 
       assert up(peer) == :up
-      assert Hermetic.info(peer).link == :ssl
+      assert Hermetic.info(peer).link == :tls
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
     end
 
     test "with no secret either, starting is refused, naming secret:" do
       Process.flag(:trap_exit, true)
 
-      assert {:error, {%ArgumentError{message: message}, _}} =
-               Hermetic.listen(contract: Greeting, router: GreetingRouter, port: 0)
+      assert %ArgumentError{message: message} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.listen(contract: Greeting, router: GreetingRouter, port: 0)
+               end)
 
       assert message =~ "secret:"
 
-      assert {:error, {%ArgumentError{message: message}, _}} =
-               Hermetic.connect(
-                 contract: Greeting,
-                 host: "127.0.0.1",
-                 port: 1,
-                 hello: %{id: "runner"}
-               )
+      assert %ArgumentError{message: message} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.connect(
+                   contract: Greeting,
+                   host: "127.0.0.1",
+                   port: 1,
+                   hello: %{id: "runner"}
+                 )
+               end)
 
       assert message =~ "secret:"
     end
@@ -201,8 +207,8 @@ defmodule Hermetic.EncryptedTest do
       {:ok, old} = connect(listener, secret: @old)
       refute up(old) == :up
 
-      assert {:error, {%ArgumentError{}, _}} =
-               listen(secret: [@new, "short"])
+      assert %ArgumentError{} =
+               assert_raise(ArgumentError, fn -> listen(secret: [@new, "short"]) end)
     end
 
     # Found in review: a nil first in a list made a server prove nothing
@@ -211,16 +217,18 @@ defmodule Hermetic.EncryptedTest do
       Process.flag(:trap_exit, true)
 
       for bad <- [[nil], [nil, @new], [@new, nil], []] do
-        assert {:error, {%ArgumentError{}, _}} = listen(secret: bad)
+        assert %ArgumentError{} = assert_raise(ArgumentError, fn -> listen(secret: bad) end)
 
-        assert {:error, {%ArgumentError{}, _}} =
-                 Hermetic.connect(
-                   contract: Greeting,
-                   host: "127.0.0.1",
-                   port: 1,
-                   hello: %{id: "runner"},
-                   secret: bad
-                 )
+        assert %ArgumentError{} =
+                 assert_raise(ArgumentError, fn ->
+                   Hermetic.connect(
+                     contract: Greeting,
+                     host: "127.0.0.1",
+                     port: 1,
+                     hello: %{id: "runner"},
+                     secret: bad
+                   )
+                 end)
       end
     end
 

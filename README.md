@@ -2,6 +2,18 @@
 
 **Erlang's messaging, for applications that don't trust each other.**
 
+## Install
+
+It is not on Hex yet. Until it is, take it from GitHub, in both applications:
+
+```elixir
+def deps do
+  [{:hermetic, github: "loopyard/hermetic", ref: "<commit>"}]
+end
+```
+
+Pin the same commit at both ends: two peers on different handshake revisions refuse each other. It needs OTP 27 or later.
+
 Two Elixir applications need to talk, and one of them runs somewhere you don't control: a customer's machine, an edge box, a partner's server. Distributed Erlang is out, because connecting two nodes gives each full control of the other. What's left is usually HTTP and JSON, with the retries, the heartbeats and the validation written by hand.
 
 Hermetic is a library for that gap. The two applications share one TCP or TLS socket and a contract that lists every message either side may send. Anything else is refused before your code sees it. On your side of the socket it feels like OTP: a call with a timeout, a cast, a monitor. When the network fails, it tells you what it knows: this call never left, this one may have run, these casts were never acknowledged.
@@ -48,9 +60,9 @@ defmodule Coffee.Protocol do
 end
 ```
 
-### 2. Headquarters listens
+### 2. Headquarters listens, under its supervisor
 
-Its router says which function answers each message a shop may send. A shop can ask for `:charge` and nothing else, because no other function has a route.
+Its router says which function answers each message a shop may send. A shop can ask for `:charge` and nothing else, because no other function has a route. The listener is one more child in headquarters' supervision tree.
 
 ```elixir
 defmodule Coffee.Headquarters do
@@ -59,22 +71,31 @@ defmodule Coffee.Headquarters do
   call :charge, GiftCards, :charge     # GiftCards.charge(card, cents)
 end
 
-{:ok, headquarters} =
-  Hermetic.listen(contract: Coffee.Protocol, router: Coffee.Headquarters, port: 4100,
-    secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
+# In headquarters' application:
+children = [
+  {Hermetic.Listener,
+   name: Coffee.Shops,
+   contract: Coffee.Protocol,
+   router: Coffee.Headquarters,
+   port: 4100,
+   secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
+   authenticate: fn hello -> {:ok, hello.shop} end}
+]
 ```
+
+The secret is given as `{module, function, arguments}`, so the child spec holds that and not the secret; the listener calls it when it starts.
 
 ### 3. Headquarters tells every shop
 
 When a price changes, one line reaches every shop that is connected.
 
 ```elixir
-Hermetic.broadcast(headquarters, {:price, "latte", 525})
+Hermetic.broadcast(Coffee.Shops, {:price, "latte", 525})
 ```
 
-### 4. Each shop dials in, and calls
+### 4. Each shop dials in, under its supervisor, and calls
 
-A shop has a router too, for the one message headquarters may send it. Then it dials headquarters and gets back a process it can call like any other.
+A shop has a router too, for the one message headquarters may send it. Its client is a child in the shop's supervision tree: it dials headquarters, stays connected, and is a process the shop calls like any other, by name.
 
 ```elixir
 defmodule Coffee.Shop do
@@ -83,12 +104,20 @@ defmodule Coffee.Shop do
   cast :price, Menu, :price     # Menu.price(item, cents)
 end
 
-{:ok, hq} =
-  Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
-    host: "hq.example", port: 4100, secret: secret,
-    hello: %{shop: "Main Street"})
+# In each shop's application:
+children = [
+  {Hermetic.Client,
+   name: Coffee.HQ,
+   contract: Coffee.Protocol,
+   router: Coffee.Shop,
+   host: "hq.example",
+   port: 4100,
+   secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
+   hello: %{shop: "Main Street"}}
+]
 
-case Hermetic.call(hq, {:charge, card, 450}) do
+# Anywhere in the shop's code:
+case Hermetic.call(Coffee.HQ, {:charge, card, 450}) do
   {:ok, {:approved, balance}} -> receipt(balance)
   {:ok, {:declined, reason}} -> decline(reason)
   {:error, _} -> take_cash()
@@ -97,9 +126,9 @@ end
 
 ### 5. The Wi-Fi drops, and nothing breaks
 
-The call returns an error and the shop takes cash. The connection comes back on its own, and `Hermetic.monitor(hq)` tells the shop when it does.
+The call returns an error and the shop takes cash. The connection comes back on its own, and `Hermetic.monitor(Coffee.HQ)` tells the shop when it does. If the client process itself dies, the shop's supervisor starts it again, like any other child.
 
-The connection is encrypted without being asked, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides in one script.
+The connection is encrypted without being asked, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides, each under its own supervisor, in one script.
 
 ## This is not distributed Erlang
 
@@ -151,21 +180,21 @@ Each frame is decoded with `[:safe]`, so a peer can't create atoms, then checked
 
 ```elixir
 # The contract says: cents: {:integer, min: 1, max: 50_000}
-Hermetic.call(hq, {:charge, card, 450})        # sent
-Hermetic.call(hq, {:charge, card, 9_999_999})  # {:error, {:invalid, _}}, never sent
-Hermetic.call(hq, {:charge, card, self()})     # {:error, {:invalid, _}}, never sent
+Hermetic.call(Coffee.HQ, {:charge, card, 450})        # sent
+Hermetic.call(Coffee.HQ, {:charge, card, 9_999_999})  # {:error, {:invalid, _}}, never sent
+Hermetic.call(Coffee.HQ, {:charge, card, self()})     # {:error, {:invalid, _}}, never sent
 # A peer that sends either one anyway, with its own client, is answered {:error, :refused}.
 ```
 
 ### Routes are checked when you compile
 
-Which function answers which message, checked when it compiles. A message with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error.
+Which function answers which message, checked when it compiles. A message with no route, a route for a message this side sends, or the same message routed twice is a compile error at that route's line. A route to a function that doesn't exist is a warning at its line once the handler compiles, so `mix compile --warnings-as-errors` fails on it. The router doesn't depend on its handlers at compile time, so editing a handler never recompiles it.
 
 ```elixir
 defmodule Coffee.Headquarters do
   use Hermetic.Router, contract: Coffee.Protocol, role: :server
 
-  call :charge, GiftCards, :charge   # GiftCards.charge/2 must exist
+  call :charge, GiftCards, :charge   # warning unless GiftCards.charge/2 exists
   call :refund, GiftCards, :refund   # compile error: the contract has no :refund
 end
 ```
@@ -209,10 +238,10 @@ The contract, the checks and `call`, `cast` and `monitor` are the same whatever 
 
 | Between | `transport:` | What keeps it private |
 |---|---|---|
-| Two machines, LAN included | `:ssl`, the default | TLS 1.3, always |
+| Two machines, LAN included | `:tls`, the default | TLS 1.3, always |
 | Two programs on one machine | `:local` | A Unix socket in a folder only its owner can open |
 | One machine, over a port | `:tcp` | Nothing, so it only binds loopback, and still needs a secret |
-| A network that already encrypts | `:tcp` with `unencrypted: :network_encrypts` | The network (WireGuard, Fly's private network); you are saying so |
+| A network that already encrypts | `:tcp` with `network_encrypts: true` | The network (WireGuard, Fly's private network); you are saying so |
 | One BEAM, for tests | `:memory` | Nothing: it trusts the BEAM |
 
 Plain TCP off loopback is refused unless you make that claim, so nobody sends plaintext across a network by accident. A transport is a behaviour, so you can write your own and pass the module as `transport:`. [docs/stack.md](docs/stack.md) has the layers.
@@ -249,8 +278,10 @@ authority = Hermetic.Authority.new("coffee")                 # once; keep its ke
 hq = Hermetic.Authority.issue(authority, "hq", :server)
 shop = Hermetic.Authority.issue(authority, "main-street")    # one per machine
 
-Hermetic.listen(identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...)
-Hermetic.connect(identity: shop, ...)
+# headquarters' child
+{Hermetic.Listener, identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...}
+# each shop's child
+{Hermetic.Client, identity: shop, ...}
 ```
 
 Each end shows its certificate, and the other accepts it only if the same root signed it. `authenticate:` is given the name in the certificate, which the machine can't change. A certificate issued to a client is refused as a server's, so one shop can't pose as headquarters to another.
@@ -413,7 +444,7 @@ They were tied to platforms that died (SNA, the transputer). They hid the networ
 
 ## Status
 
-Early. An earlier version runs between two of Loopyard's applications; the wire has changed since, and this version has not been in production yet. Not yet published to Hex.
+Early. This version, at handshake revision 4, runs in production between Loopyard's server and the agents that dial it. It is not on Hex yet. No one outside the project has reviewed its security, and `Hermetic.Authority`, the certificate authority of its own, is experimental. What changed, release by release, is in the [changelog](CHANGELOG.md).
 
 Working on it? Start with [AGENTS.md](https://github.com/loopyard/hermetic/blob/main/AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.
 

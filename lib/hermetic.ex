@@ -23,22 +23,28 @@ defmodule Hermetic do
         cast :revoke, [host: :string], from: :server
       end
 
-      # the side that listens
+      # the side that listens: in the mothership's supervision tree
       defmodule Mothership.Router do
         use Hermetic.Router, contract: Relay.Protocol, role: :server
         call :grant, Grants, :issue
       end
 
-      Hermetic.listen(contract: Relay.Protocol, router: Mothership.Router, port: 4100,
-        transport: :ssl, socket: [certfile: "cert.pem", keyfile: "key.pem"],
-        secret: secret, authenticate: fn hello -> {:ok, hello.region} end)
+      children = [
+        {Hermetic.Listener,
+         name: Mothership.Relays, contract: Relay.Protocol, router: Mothership.Router,
+         port: 4100, secret: {System, :fetch_env!, ["RELAY_SECRET"]},
+         authenticate: fn hello -> {:ok, hello.region} end}
+      ]
 
-      # the side that dials
-      {:ok, mothership} = Hermetic.connect(contract: Relay.Protocol, router: Relay.Router,
-        host: "mothership.example", port: 4100, transport: :ssl,
-        socket: [cacertfile: "ca.pem"], secret: secret, hello: %{region: "sjc"})
+      # the side that dials: in each relay's supervision tree
+      children = [
+        {Hermetic.Client,
+         name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
+         host: "mothership.example", port: 4100,
+         secret: {System, :fetch_env!, ["RELAY_SECRET"]}, hello: %{region: "sjc"}}
+      ]
 
-      {:ok, {:granted, until}} = Hermetic.call(mothership, {:grant, "a.example"})
+      {:ok, {:granted, until}} = Hermetic.call(Relay.Mothership, {:grant, "a.example"})
 
   The network does what networks do. A call answers `{:ok, reply}`,
   `{:error, reason}` (refused, busy, raised, a reply the contract does not
@@ -63,7 +69,7 @@ defmodule Hermetic do
       harmless, or ask the other side what it did.
   """
 
-  alias Hermetic.{Listener, Peer}
+  alias Hermetic.{Client, Listener}
 
   # How long a cast waits for a busy peer to get to it.
   @cast_ms 5_000
@@ -71,10 +77,10 @@ defmodule Hermetic do
   # How many peers a broadcast tells at a time.
   @broadcast_at_once 64
 
-  @typedoc "A peer: one end of one connection."
-  @type peer :: pid()
-  @typedoc "A listener, which accepts peers."
-  @type listener :: pid()
+  @typedoc "A peer: one end of one connection (a `Hermetic.Client`, or one a listener started), by pid or name."
+  @type peer :: GenServer.server()
+  @typedoc "A listener (`Hermetic.Listener`), by pid or name."
+  @type listener :: GenServer.server()
   @typedoc "A message or reply: its name, or a tuple of its name and fields in contract order."
   @type message :: atom() | tuple()
   @typedoc """
@@ -83,7 +89,7 @@ defmodule Hermetic do
   full window, call table or send queue). It was answered, and did not
   run: `:refused`, `:busy`, `:no_route`. It was answered, and may have
   run part way: `:raised`, `:bad_reply`, `:failed`. It may have
-  happened: `:timeout` (here, or the other side's `call_timeout:`),
+  happened: `:timeout` (here, or the other side's `call_handler_timeout:`),
   `:interrupted`.
   """
   @type reason ::
@@ -117,131 +123,19 @@ defmodule Hermetic do
           | %{status: :down | :unresponsive}
 
   @doc """
-  Dial a server and stay connected. Gives the peer to talk to.
-
-  Options:
-
-    * `contract:` the contract this side speaks. When the other side's
-      differs, the two speak what both describe alike, and a message the
-      other side doesn't share is `{:error, :not_shared}`, never sent
-      (see `Hermetic.Contract`)
-    * `transport:` `:ssl` (the default) between machines, which needs
-      `secret:`, `identity:`, or a certificate authority to check the
-      server's certificate against (see `Hermetic.Transport.TLS`);
-      `:local` between programs on one machine, with `path:` the socket
-      file; `:memory` between peers in one BEAM, with `address:` any term;
-      `:tcp` on loopback, or elsewhere with `unencrypted:
-      :network_encrypts` (a network that encrypts already), and with a
-      `secret:`, since any user on the machine can open a port on
-      loopback. See `Hermetic.Transport`.
-    * `anyone: true` to talk to whoever answers: without it, a client
-      that has no way to know the server (no `secret:`, no `identity:`,
-      no certificate it checks) is refused at start. Say it only when
-      that is what you mean (a public server, a test)
-    * `host:`, `port:`, `socket:` (options for the transport, such as TLS
-      verification; TLS is 1.3 only), `ip:` the local address to dial from
-    * `router:` for the messages the server sends
-    * `hello:` what the server sees, as the contract describes it
-      (`%{}`, the default, if it describes none)
-    * `secret:` a shared secret (32 random bytes or more) both sides prove they
-      hold; with it, a server that cannot prove it is never sent this
-      side's hello or shape
-    * `authenticate:` `fn server_hello -> :ok | {:error, reason} end`,
-      to make sure this is the server meant: it sees the server's hello
-      once the server has proven the secret, and before this side sends
-      its own. Anything but `:ok` (or raising, or taking longer than
-      `authenticate_timeout:`, 5 s) closes the connection with nothing
-      more said, and the dial counts as failed: the client dials again
-      after its backoff. Everyone with the secret can prove it, so
-      without this any server holding it can answer (see
-      docs/security.md)
-    * `assigns:` anything, kept on this side and given to handlers routed
-      with `peer: true` (`peer.assigns`)
-    * `heartbeat:` (15 s), `dead_after:` (45 s, and longer than
-      `heartbeat:`), `backoff: {min_ms, max_ms}`
-    * `send_timeout:` how long a write may wait on a peer that is not
-      reading before the connection is closed (`dead_after:`). Writes
-      are made by a process of the connection's own (its writer), so
-      the peer goes on reading and answering meanwhile
-    * `max_send_queue:` (8 MB) how many bytes may wait for the writer;
-      past it, a call or cast is `{:error, :busy}` and nothing is queued.
-      Replies, acknowledgements and heartbeats are queued anyway; past
-      twice it, the connection is closed as `:overloaded`
-    * `max_calls:`, `max_casts:`, `max_frame:`, and `max_hello:` (frames
-      before the handshake is done, 64 KB)
-    * `max_cast_bytes:` (16 MB, at most 2^60) how many bytes of casts, as
-      they come on the wire, this side holds waiting to be handled. Both
-      it and `max_casts:` are told the other side in the handshake, and
-      each side's casts keep to the smaller of the two sides' (`cast/2`
-      is `:busy`); a peer that sends more is closed as `:overloaded`
-    * `call_timeout:` (60 s) how long a handler of the other side's call
-      may run here; it is stopped then, or when the caller's own time is
-      up if sooner (a call carries it), or when the caller cancels (it
-      timed out or exited). Its caller is told `{:error, :timeout}` if it
-      may still be waiting
-    * `cast_timeout:` (60 s) how long a cast handler may run here; past
-      it the connection is closed as `:stuck`, and the other side is
-      given back the casts it has not had acknowledged
-    * `shutdown_grace:` (5 s) how long calls being answered on this side
-      may take to finish when the peer is stopped in order (their answers
-      are sent); then they are killed. A connection that drops kills them
-      at once
-    * `max_waiting:` (10,000) how many calls, and how many `sync/2`s, may
-      wait for answers at once; past it, `{:error, :busy}`
-    * `connect_timeout:` (5 s) how long a dial and each step of the
-      handshake may take
-    * `hibernate_after:` (15 s) how long a peer is idle before it
-      hibernates, letting go of what it no longer needs (a big frame it
-      handled, say); `:infinity` for never
-    * `name:` to register the peer under, as for a `GenServer`
-
-  Every option is checked at start: one that isn't one of these (a
-  misspelling, say) is an `ArgumentError` naming it, and so is a limit
-  that isn't a positive integer. A link of your own lists any options of
-  its own (`c:Hermetic.Transport.options/0`).
+  `Hermetic.Client.start_link/1`, for a script or a shell. In an
+  application, start a client under its supervisor with `{Hermetic.Client,
+  opts}` instead; the options are the same.
   """
   @spec connect(keyword()) :: GenServer.on_start()
-  def connect(opts), do: Peer.start_link(opts)
+  def connect(opts), do: Client.start_link(opts)
 
   @doc """
-  Listen for clients.
-
-  Options: `contract:`, `router:`, `port:` (0 for any), `ip:` (where to
-  listen; never in `socket:`), `hello:`,
-  `secret:` (see `connect/1`), `authenticate:`, `authenticate_timeout:`,
-  `anyone: true` (this listener serves anyone who connects: without it,
-  one with no way to know its clients, no `secret:`, no `identity:` and
-  no client certificates it checks, is refused at start),
-  `max_peers:`, `backlog:`
-  (connections the kernel queues before they are accepted, 1,024),
-  `max_handshakes:` (100, and never more than `max_peers:`) how many
-  connections may be in their handshake at once, having proven nothing
-  yet or not yet claimed their id (one past it is closed as it is
-  accepted), `handshake_timeout:` (10 s) how long each has, TLS, hello,
-  proof, `authenticate:` and the client's `:here` all told, before it is
-  closed, and the timing and limit options of `connect/1`.
-
-  The listener is a supervisor (see `Hermetic.Listener`): stopping it
-  returns once its peers, and everything they started, have stopped.
-
-  `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
-  {:error, reason} end`, called once the hello passed the contract and
-  the client proved the secret. It runs in a process of its own: if it
-  raises, or takes longer than `authenticate_timeout:` (5 s), the client
-  is refused `:not_allowed`, and one that is too slow is killed and
-  logged. The id names the peer, and a newer connection under the same id
-  replaces the older. The assigns are given to handlers routed with
-  `peer: true`.
-
-  An `authenticate:` that takes two, here or in `connect/1`, is also
-  given who the link says the other end is: `fn hello, identity`, with
-  `identity.certificate` the certificate it presented over TLS (DER, and
-  already checked by TLS against your authority when you ask for one with
-  `socket: [verify: :verify_peer, fail_if_no_peer_cert: true]`), or nil.
-  An id taken from the certificate is one a client cannot claim by saying
-  so, which a shared secret alone can't give you.
+  `Hermetic.Listener.start_link/1`, for a script or a shell. In an
+  application, start a listener under its supervisor with
+  `{Hermetic.Listener, opts}` instead; the options are the same.
   """
-  @spec listen(keyword()) :: GenServer.on_start()
+  @spec listen(keyword()) :: Supervisor.on_start()
   def listen(opts), do: Listener.start_link(opts)
 
   @doc """
@@ -254,7 +148,7 @@ defmodule Hermetic do
   runs out; a caller that times out or exits first tells the other side
   to stop it at once. `{:error, :busy}` says it was not sent: the other
   side runs `max_calls:` already, or this side waits on `max_waiting:`
-  calls, or holds `max_send_queue:` bytes not yet written.
+  calls, or holds `max_send_queue_bytes:` bytes not yet written.
   """
   @spec call(peer(), message(), timeout()) :: {:ok, message()} | {:error, reason()}
   def call(peer, message, timeout \\ 5_000)
@@ -288,7 +182,7 @@ defmodule Hermetic do
       if twice is harmless, or ask what it has. Nothing is resent for you.
     * `{:error, :busy}` says a whole window of casts is waiting to be
       handled there, by count or by bytes (the smaller of the two sides'
-      `max_casts:` and `max_cast_bytes:`), or that `max_send_queue:`
+      `max_casts:` and `max_cast_bytes:`), or that `max_send_queue_bytes:`
       bytes wait to be written. It was not sent; try again when it has
       caught up.
     * `{:error, {:invalid, :too_big}}` says it is bigger, on the wire,
@@ -357,7 +251,7 @@ defmodule Hermetic do
 
   @doc """
   Stop a peer or a listener, in order, and return once it has stopped:
-  a peer's calls being answered get `shutdown_grace:` to finish (their
+  a peer's calls being answered get `shutdown_grace_ms:` to finish (their
   answers are sent), and a listener stops its peers so first. `:ok`, and
   `:ok` too for one that is not running. Never exits.
 
@@ -403,7 +297,7 @@ defmodule Hermetic do
   @doc """
   What a peer knows of itself: status, id, its contract and `shared:`
   (`:all`, or the messages both sides share; nil while not connected), their hello, calls waiting, and `link:`, what carries it (`:memory`, `:local`, `:tcp`,
-  `:ssl`), so an application can show which peers share its BEAM, its
+  `:tls`), so an application can show which peers share its BEAM, its
   machine, or neither. A peer that is not running is `%{status: :down}`; one too busy
   to answer within 5 seconds is `%{status: :unresponsive}`.
   """

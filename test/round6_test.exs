@@ -25,8 +25,8 @@ end
 
 defmodule Hermetic.Round6Test do
   @moduledoc """
-  Round six: the round-five changes (ae77341) attacked. `Hermetic.Sealed`
-  encrypted under a per-BEAM key, the listener's `retired` map (not
+  Round six: the round-five changes (ae77341) attacked. Child specs
+  encrypted under a per-BEAM key (since removed), the listener's `retired` map (not
   retiring a run's own stale connection, forgotten with the id's
   connection), and a client refused `:replaced` while redialing telling
   its watchers. Plus one more look at the handshake's refusals.
@@ -40,8 +40,8 @@ defmodule Hermetic.Round6Test do
   alias Hermetic.Round6.{Contract, ClientRouter}
 
   @secret "round6-secret-0123456789-abcdefghijklmnop"
-  @fast [heartbeat: 100, dead_after: 1_500, backoff: {10, 50}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 1_500, backoff_ms: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp address, do: {:round6, make_ref()}
 
@@ -284,7 +284,7 @@ defmodule Hermetic.Round6Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff: {300, 300}))
+        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {300, 300}))
 
       assert eventually(fn -> up?(c) end)
       :ok = Hermetic.monitor(c)
@@ -318,10 +318,10 @@ defmodule Hermetic.Round6Test do
   end
 
   # =====================================================================
-  # Hermetic.Sealed under a per-BEAM key
+  # A listener's child spec across a restart of :hermetic
   # =====================================================================
 
-  describe "sealed options" do
+  describe "a listener's child spec" do
     # Scenario: Hermetic.Application.start/2 calls Sealed.start/0, which
     # puts a fresh random key in :persistent_term every time. A child
     # spec sealed before a restart of :hermetic (an operator's
@@ -344,7 +344,9 @@ defmodule Hermetic.Round6Test do
     # nil) || put`). Specs crossing nodes can't be helped by any key
     # local to a BEAM; say so in the docs, or fail with a clear error
     # ("sealed in another BEAM") instead of ArgumentError.
-    test "a listener sealed before :hermetic restarts can still be restarted by its supervisor" do
+    # Now (#34): there is no key. A child spec holds the options as
+    # given, which start the same after any restart, on any node.
+    test "a listener started before :hermetic restarts can still be restarted by its supervisor" do
       Process.flag(:trap_exit, true)
 
       {:ok, sup} =
@@ -372,16 +374,6 @@ defmodule Hermetic.Round6Test do
       assert restarted,
              "after :hermetic restarted, the supervisor couldn't start the listener again " <>
                "(supervisor alive: #{Process.alive?(sup)})"
-    end
-
-    test "each seal of the same options differs, and opens to them" do
-      opts = [secret: @secret, port: 1]
-      a = Hermetic.Sealed.seal(opts)
-      b = Hermetic.Sealed.seal(opts)
-      assert a != b
-      assert Hermetic.Sealed.open(a) == opts
-      refute :erlang.term_to_binary(a) =~ @secret
-      refute IO.chardata_to_string(:io_lib.format(~c"~p", [a])) =~ @secret
     end
   end
 end

@@ -27,9 +27,10 @@ defmodule Hermetic.Round5Test do
   @moduledoc """
   Round five: the round-four changes (3b95736) attacked. The client
   instance token and the listener's `retired` map, the cast inbox reaped
-  with the handlers, backoff reset on a heartbeat, `Hermetic.Sealed`,
-  :local held by the socket file's own identity, and the memory Listen
-  registry holding its owner.
+  with the handlers, backoff reset on a heartbeat, the encrypted child
+  specs of round four (removed since: a secret is now given as a
+  function), :local held by the socket file's own identity, and the
+  memory Listen registry holding its owner.
 
   Four of these failed at 3b95736; each says the scenario, the impact,
   a severity and the fix, and now holds it. The rest are attacks that failed, kept so
@@ -42,8 +43,8 @@ defmodule Hermetic.Round5Test do
   alias Hermetic.Round5.{Contract, ClientRouter}
 
   @secret "round5-secret-0123456789-abcdefghijklmnop"
-  @fast [heartbeat: 100, dead_after: 1_000, backoff: {10, 50}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 1_000, backoff_ms: {10, 50}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp address, do: {:round5, make_ref()}
 
@@ -161,7 +162,7 @@ defmodule Hermetic.Round5Test do
 
       {:ok, listener} =
         Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after: 300, heartbeat: 100)
+          server(transport: :memory, address: at, dead_after_ms: 300, heartbeat_ms: 100)
         )
 
       for i <- 1..50 do
@@ -253,7 +254,7 @@ defmodule Hermetic.Round5Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff: {300, 300}))
+        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {300, 300}))
 
       assert eventually(fn -> up?(c) end)
       :ok = Hermetic.monitor(c)
@@ -342,7 +343,7 @@ defmodule Hermetic.Round5Test do
       # A long outage first, so attempt climbs; then a long healthy stretch.
       {:ok, c} =
         Hermetic.Peer.start_link(
-          client(transport: :memory, address: {:round5, :nowhere}, backoff: {10, 200})
+          client(transport: :memory, address: {:round5, :nowhere}, backoff_ms: {10, 200})
         )
 
       Process.sleep(600)
@@ -350,7 +351,7 @@ defmodule Hermetic.Round5Test do
       GenServer.stop(c)
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff: {50, 5_000}))
+        Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {50, 5_000}))
 
       assert eventually(fn -> up?(c) end)
       Process.sleep(500)
@@ -366,15 +367,19 @@ defmodule Hermetic.Round5Test do
   end
 
   # =====================================================================
-  # Hermetic.Sealed, printed by Erlang
+  # A secret given as a function, printed by Erlang
   # =====================================================================
 
-  describe "sealed options" do
+  describe "a secret given as a function" do
     test "Elixir's inspect, child specs and which_children show no secret" do
       at = address()
 
       {:ok, sup} =
-        Supervisor.start_link([{Hermetic.Listener, server(transport: :memory, address: at)}],
+        Supervisor.start_link(
+          [
+            {Hermetic.Listener,
+             server(transport: :memory, address: at, secret: fn -> @secret end)}
+          ],
           strategy: :one_for_one
         )
 
@@ -386,36 +391,34 @@ defmodule Hermetic.Round5Test do
       Supervisor.stop(sup)
     end
 
-    # Scenario: Hermetic.Sealed hides the options from Elixir's inspect,
-    # and Elixir's Logger translates every OTP report before any handler
-    # sees it. But a struct is a map: anything that prints with Erlang's
-    # ~p prints its fields. The supervisor above a listener or a client
-    # holds the sealed options in its child spec, so `sys:get_status/1`
-    # (or `sys:get_state/1`) of that supervisor, printed from an Erlang
-    # shell, a remote console with `:io.format/2`, observer's state tab,
-    # recon, or an Erlang application's own logger formatter, shows
-    # `#{'__struct__' => 'Elixir.Hermetic.Sealed', opts => [... {secret,
-    # <<"...">>} ...]}`. Round 3's `fn -> opts end` printed as #Fun<...>
-    # under ~p; round 4 traded that away for hot-upgrade safety.
+    # Scenario: Elixir's Logger translates every OTP report before any
+    # handler sees it, but anything that prints with Erlang's ~p (an
+    # Erlang shell, a remote console with `:io.format/2`, observer's
+    # state tab, recon, an Erlang application's own logger formatter)
+    # prints a term as it is. The supervisor above a listener or a client
+    # holds its options in its child spec, so `sys:get_status/1` of that
+    # supervisor, printed so, shows whatever the options hold.
     # Impact: the shared secret in operator tooling output and in any
     # non-Elixir formatted report or dump of the supervisor's state. Not
     # the logs of a plain Elixir app (its translator runs first).
     # (erl_crash.dump holds every process's heap and can't be helped.)
     # Severity: low.
-    # Fix: keep the secret out of the term: a Sealed holding a reference
-    # into a table owned by Hermetic.Application (`:ets` keyed by a ref,
-    # protected, removed when nothing holds it), or holding the secret
-    # inside an external fun (`&Hermetic.Sealed.secret/1` style closures
-    # capture data; a `{M, F, [ref]}` lookup doesn't), so that ~p of the
-    # child spec prints only a ref.
+    # Then: round four encrypted the options under a key the BEAM kept
+    # (`Hermetic.Sealed`), and ~p printed the ciphertext's struct.
+    # Now (#34): nothing is encrypted. A `secret:` given as a function or
+    # `{m, f, a}` is what the child spec holds, ~p prints that, and the
+    # process that needs the secret calls it in its init/1.
     test "an Erlang-printed sys:get_status of the supervisor shows no secret" do
       at = address()
 
       {:ok, sup} =
         Supervisor.start_link(
           [
-            {Hermetic.Listener, server(transport: :memory, address: at)},
-            Hermetic.Peer.child_spec(client(transport: :memory, address: at, id: :client))
+            {Hermetic.Listener,
+             server(transport: :memory, address: at, secret: fn -> @secret end)},
+            Hermetic.Peer.child_spec(
+              client(transport: :memory, address: at, id: :client, secret: fn -> @secret end)
+            )
           ],
           strategy: :one_for_one
         )

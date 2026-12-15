@@ -72,7 +72,7 @@ defmodule Hermetic.WireTest do
 
   @moduletag :capture_log
 
-  @fast [heartbeat: 200, dead_after: 5_000]
+  @fast [heartbeat_ms: 200, dead_after_ms: 5_000]
 
   defp server(opts) do
     test = self()
@@ -98,7 +98,7 @@ defmodule Hermetic.WireTest do
       host: "127.0.0.1",
       port: port,
       hello: %{id: "c"},
-      backoff: {10, 30},
+      backoff_ms: {10, 30},
       assigns: %{test: self()}
     ]
     |> Keyword.merge(@fast)
@@ -334,7 +334,7 @@ defmodule Hermetic.WireTest do
 
   describe "a writer per connection" do
     test "two sides streaming big casts at each other over small buffers both keep answering, and neither goes down" do
-      small = [socket: [sndbuf: 65_536, recbuf: 65_536], max_frame: 2_100_000]
+      small = [socket: [sndbuf: 65_536, recbuf: 65_536], max_frame_bytes: 2_100_000]
       test = self()
 
       {l, port} =
@@ -342,7 +342,7 @@ defmodule Hermetic.WireTest do
           small ++
             [
               send_timeout: 4_000,
-              max_send_queue: 4_000_000,
+              max_send_queue_bytes: 4_000_000,
               authenticate: fn h -> {:ok, h.id, %{test: test, hold: false}} end
             ]
         )
@@ -351,7 +351,11 @@ defmodule Hermetic.WireTest do
         connect(
           port,
           small ++
-            [send_timeout: 4_000, max_send_queue: 4_000_000, assigns: %{test: test, hold: false}]
+            [
+              send_timeout: 4_000,
+              max_send_queue_bytes: 4_000_000,
+              assigns: %{test: test, hold: false}
+            ]
         )
 
       [{_, s}] = Listening.peers(l)
@@ -412,11 +416,11 @@ defmodule Hermetic.WireTest do
         connect(port,
           router: nil,
           socket: [sndbuf: 8_192],
-          max_frame: 2_100_000,
+          max_frame_bytes: 2_100_000,
           send_timeout: 1_500,
-          max_send_queue: 5 * frame,
-          heartbeat: 60_000,
-          dead_after: 120_000
+          max_send_queue_bytes: 5 * frame,
+          heartbeat_ms: 60_000,
+          dead_after_ms: 120_000
         )
 
       assert_receive {:deaf, _socket}, 2_000
@@ -508,7 +512,7 @@ defmodule Hermetic.WireTest do
 
     test "a handler past call_timeout is stopped, its caller told :timeout at once, and it is a telemetry event" do
       telemetry([[:hermetic, :handler, :timeout]])
-      {l, port} = listen(call_timeout: 200)
+      {l, port} = listen(call_handler_timeout: 200)
       c = connect(port)
 
       {ms, answer} = timed(fn -> Hermetic.call(c, {:slow, 60_000}, :infinity) end)
@@ -671,7 +675,7 @@ defmodule Hermetic.WireTest do
 
     test "a cast handler past cast_timeout ends the connection as :stuck, and the sender gets its casts back" do
       telemetry([[:hermetic, :handler, :timeout], [:hermetic, :connection, :down]])
-      {_l, port} = listen(cast_timeout: 300)
+      {_l, port} = listen(cast_handler_timeout: 300)
       c = connect(port)
 
       assert :ok = Hermetic.cast(c, :stuck)

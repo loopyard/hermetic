@@ -27,7 +27,7 @@ when a module has no layer: a new module is given one there.
 | Rules: what must happen | `Casts`, `Calls`, `Running`, `Outbox`, `Backoff`, `Listener.Registry`, `Listener.Admission`, `Frame` | nothing of ours at all |
 | Core: what a connection decides | `Peer.Core` | the rules, and `Codec` to ask what may be said |
 | Link: what carries frames | `Transport.*`, `Authority` | nothing of the others |
-| Connection: what joins them | `Hermetic`, `Peer`, `Listener` (and its `Acceptor` and `Registrar`), `Handshake`, `Callback`, `Options`, `Sealed`, `Telemetry`, `Application` | all four |
+| Connection: what joins them | `Hermetic`, `Client`, `Peer`, `Listener` (and its `Acceptor` and `Registrar`), `Handshake`, `Callback`, `Options`, `Telemetry`, `Application` | all four |
 
 The rules and the core are pure functions: data in, data out, no process,
 no clock, no socket, no log, no dice. The same test holds them to it, by
@@ -48,10 +48,17 @@ proofs, the reaper, the inbox and the writer.
 
 These came out of the audit. Each one fixed a real bug or a real surprise.
 
-- **Refuse, don't guess.** An unknown option raises with a suggestion. An
-  option given to the wrong side (a client option on a listener) raises. A
-  timeout of `:infinity` raises. A `nil` in a list of secrets raises: it once
-  turned authentication off.
+- **Refuse, don't guess.** Options are checked against one schema
+  (`Hermetic.Options`) in the caller, before anything starts: an unknown
+  option raises with a suggestion, and an option given to the wrong side
+  (a client option on a listener) raises. An option that is a timeout
+  refuses `:infinity`; only `call/3` and `sync/2` take it, as
+  `GenServer.call/3` does, since there only the caller waits. A `nil` in a
+  list of secrets raises: it once turned authentication off.
+- **A default lives in one place.** The schema in `Hermetic.Options` (or,
+  for a link used alone, `Hermetic.Transport.Options`). Everything else
+  reads the resolved options; `test/options_test.exs` fails on a
+  `Keyword.get(opts, :key, default)` anywhere else.
 - **Everything that can grow has a named limit.** Peers, handshakes in
   progress, waiting calls, unacknowledged casts, cast bytes, frame size, the
   send queue. A new table or queue ships with its limit, its default in
@@ -67,6 +74,9 @@ These came out of the audit. Each one fixed a real bug or a real surprise.
   hibernate, and the peer sets `hibernate_after`.
 - **Secrets stay out of sight.** `format_status` scrubs secrets and keys.
   Never put one in a log line, an error reason or an exception message.
+  `secret:` and `identity:` may be a function or `{m, f, a}`, called in
+  `init/1` of the process that needs them, so child specs hold only that.
+  No encrypting options, no `:global`: Hermetic is not distributed Erlang.
 - **Nothing from the peer becomes an atom.** Decoding uses existing atoms
   only.
 - **Encrypted unless told otherwise.** TLS 1.3 is the default link. Plain

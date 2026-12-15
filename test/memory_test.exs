@@ -10,8 +10,8 @@ defmodule Hermetic.MemoryTest do
   alias Hermetic.Transport
   alias Hermetic.Test.{Greeting, GreetingRouter}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
   @secret :crypto.strong_rand_bytes(32)
 
   defp address, do: {:test, make_ref()}
@@ -96,7 +96,7 @@ defmodule Hermetic.MemoryTest do
   describe "the socket" do
     setup do
       at = address()
-      {:ok, l} = Transport.listen(:memory, 0, address: at, max_frame: 100)
+      {:ok, l} = Transport.listen(:memory, 0, address: at, max_frame_bytes: 100)
       me = self()
 
       spawn_link(fn ->
@@ -105,7 +105,7 @@ defmodule Hermetic.MemoryTest do
         send(me, {:accepted, s})
       end)
 
-      {:ok, c} = Transport.connect(:memory, nil, nil, [address: at, max_frame: 100], 1_000)
+      {:ok, c} = Transport.connect(:memory, nil, nil, [address: at, max_frame_bytes: 100], 1_000)
       assert_receive {:accepted, s}
       %{listen: l, client: c, server: s, at: at}
     end

@@ -59,13 +59,15 @@ defmodule Hermetic.Test.Listening do
 
   @doc """
   Start a listener linked to nothing, as `GenServer.start/2` did when a
-  listener was one process: `{:ok, pid}` or `{:error, reason}`.
+  listener was one process: `{:ok, pid}` or `{:error, reason}`. Options
+  refused in the caller (an `ArgumentError`) are `{:error, {exception,
+  stacktrace}}`, as `GenServer.start/2` gives a raise in `init/1`.
   """
   def start(opts) do
     trapping = Process.flag(:trap_exit, true)
 
     result =
-      case Hermetic.Listener.start_link(opts) do
+      case start_or_raised(opts) do
         {:ok, pid} ->
           Process.unlink(pid)
           {:ok, pid}
@@ -82,5 +84,11 @@ defmodule Hermetic.Test.Listening do
 
     Process.flag(:trap_exit, trapping)
     result
+  end
+
+  defp start_or_raised(opts) do
+    Hermetic.Listener.start_link(opts)
+  rescue
+    error in ArgumentError -> {:error, {error, __STACKTRACE__}}
   end
 end

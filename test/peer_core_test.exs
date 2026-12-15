@@ -217,7 +217,8 @@ defmodule Hermetic.PeerCoreTest do
       assert [
                {:send, {:call, 0, {:grant, "h"}, 600}, bytes},
                {:start_timer, {:call_timeout, 0}, 600},
-               {:monitor, {:call, 0}, :a}
+               {:monitor, {:call, 0}, :a},
+               {:telemetry, :call_start, _, [:grant, 0, _]}
              ] = effects
 
       assert bytes == Codec.encode({:call, 0, {:grant, "h"}, 600})
@@ -225,7 +226,12 @@ defmodule Hermetic.PeerCoreTest do
 
       # One that waits forever has no timer, and says so on the wire.
       {_, effects} = Core.handle(core, call(:b, {:grant, "h"}, :infinity))
-      assert [{:send, {:call, 1, {:grant, "h"}, nil}, _}, {:monitor, {:call, 1}, :b}] = effects
+
+      assert [
+               {:send, {:call, 1, {:grant, "h"}, nil}, _},
+               {:monitor, {:call, 1}, :b},
+               {:telemetry, :call_start, _, [:grant, 1, _]}
+             ] = effects
     end
 
     test "is never sent when it is late, not allowed, not shared, or there is no room" do
@@ -264,7 +270,7 @@ defmodule Hermetic.PeerCoreTest do
                {:cancel_timer, {:call_timeout, 0}},
                {:demonitor, {:call, 0}},
                {:reply, {:a, :tag}, {:ok, {:granted, 9}}},
-               {:telemetry, :call, _, [:grant, 0, {:ok, {:granted, 9}}]},
+               {:telemetry, :call, _, [:grant, 0, _, {:ok, {:granted, 9}}]},
                {:read_next, false}
              ] = effects
 
@@ -292,7 +298,7 @@ defmodule Hermetic.PeerCoreTest do
       assert [
                {:demonitor, {:call, 0}},
                {:reply, {:a, :tag}, {:error, :timeout}},
-               {:telemetry, :call, _, [:grant, 0, {:error, :timeout}]},
+               {:telemetry, :call, _, [:grant, 0, _, {:error, :timeout}]},
                {:send, {:cancel, 0}, _}
              ] = effects
 
@@ -302,7 +308,13 @@ defmodule Hermetic.PeerCoreTest do
     test "whose caller goes is forgotten, with no answer, and the other side told to stop" do
       {core, _} = go(up(:client), [call(:a, {:grant, "h"})])
       {core, effects} = Core.handle(core, {:gone, {:call, 0}})
-      assert [{:cancel_timer, {:call_timeout, 0}}, {:send, {:cancel, 0}, _}] = effects
+
+      assert [
+               {:cancel_timer, {:call_timeout, 0}},
+               {:telemetry, :call, _, [:grant, 0, _, {:error, :caller_gone}]},
+               {:send, {:cancel, 0}, _}
+             ] = effects
+
       assert Core.info(core, 0).pending == 0
     end
   end
@@ -619,10 +631,10 @@ defmodule Hermetic.PeerCoreTest do
                {:cancel_timer, {:call_timeout, 0}},
                {:demonitor, {:call, 0}},
                {:reply, {:a, :tag}, {:error, :interrupted}},
-               {:telemetry, :call, _, [:grant, 0, {:error, :interrupted}]},
+               {:telemetry, :call, _, [:grant, 0, _, {:error, :interrupted}]},
                {:demonitor, {:call, 1}},
                {:reply, {:b, :tag}, {:error, :interrupted}},
-               {:telemetry, :call, _, [:grant, 0, {:error, :interrupted}]},
+               {:telemetry, :call, _, [:grant, 1, _, {:error, :interrupted}]},
                {:log, :debug, "hermetic: demo: connection ended: :closed"},
                {:cancel_timer, {:sync_timeout, 0}},
                {:demonitor, {:sync, 0}},
@@ -1023,7 +1035,7 @@ defmodule Hermetic.PeerCoreTest do
       assert {:cancel_timer, {:call_timeout, 0}} in effects
       assert {:demonitor, {:call, 0}} in effects and {:demonitor, {:call, 1}} in effects
 
-      assert [[:grant, 0, {:error, :interrupted}], [:grant, 0, {:error, :interrupted}]] =
+      assert [[:grant, 0, _, {:error, :interrupted}], [:grant, 1, _, {:error, :interrupted}]] =
                for({:telemetry, :call, _, args} <- effects, do: args)
 
       # They were handed to the writer, and it is flushed first.

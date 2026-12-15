@@ -1,0 +1,795 @@
+defmodule Hermetic.WireDocTest.Tiny do
+  @moduledoc false
+  # The contract docs/wire.md works through. Change it and the page's
+  # vectors change with it.
+  use Hermetic.Contract, name: "tiny"
+
+  call(:echo, [text: {:string, max: 16}],
+    from: :client,
+    reply: [said: [text: {:string, max: 16}]]
+  )
+
+  cast(:note, [n: :integer], from: :either)
+end
+
+defmodule Hermetic.WireDocTest.TinyMore do
+  @moduledoc false
+  # The same contract and one cast more: a different fingerprint, so the
+  # handshake carries shapes.
+  use Hermetic.Contract, name: "tiny"
+
+  call(:echo, [text: {:string, max: 16}],
+    from: :client,
+    reply: [said: [text: {:string, max: 16}]]
+  )
+
+  cast(:note, [n: :integer], from: :either)
+  cast(:extra, [], from: :client)
+end
+
+defmodule Hermetic.WireDocTest.Link do
+  @moduledoc false
+  # A link with no socket: each frame sent goes to `to` as {:wire, side,
+  # bytes}, and to `tap` too when there is one. recv takes the other
+  # side's.
+  @behaviour Hermetic.Transport
+
+  @impl true
+  def connect(_host, _port, _opts, _timeout), do: {:error, :scripted}
+  @impl true
+  def listen(_port, _opts), do: {:error, :scripted}
+  @impl true
+  def accept(_listen, _timeout), do: {:error, :scripted}
+
+  @impl true
+  def send(s, data) do
+    bytes = IO.iodata_to_binary(data)
+    Kernel.send(s.to, {:wire, s.side, bytes})
+    if s.tap, do: Kernel.send(s.tap, {:tap, s.side, bytes})
+    :ok
+  end
+
+  @impl true
+  def recv(s, timeout) do
+    other = if s.side == :client, do: :server, else: :client
+
+    receive do
+      {:wire, ^other, bytes} -> {:ok, bytes}
+    after
+      timeout -> {:error, :timeout}
+    end
+  end
+
+  @impl true
+  def close(_s), do: :ok
+  @impl true
+  def next(_s), do: :ok
+  @impl true
+  def give(_s, _pid), do: :ok
+  @impl true
+  def cap(_s, _size), do: :ok
+  @impl true
+  def port(_s), do: {:error, :scripted}
+  @impl true
+  def binding(s), do: s.binding
+  @impl true
+  def identity(_s), do: %{certificate: nil}
+  @impl true
+  def classify(_s, _message), do: :other
+  @impl true
+  def private!(_where, _opts, _role), do: :ok
+end
+
+defmodule Hermetic.WireDocTest do
+  @moduledoc """
+  docs/wire.md against the code. Every ```vector block on the page is
+  computed here from the real code, every frame in its tables is made or
+  taken by the real handshake and `Hermetic.Peer.Core`, and the reasons
+  it lists are the ones the code gives. When the wire changes, this fails
+  until the page does too.
+  """
+  use ExUnit.Case, async: true
+
+  @moduletag :capture_log
+
+  alias Hermetic.{Canonical, Codec, Handshake, Transport}
+  alias Hermetic.Peer.Core
+  alias Hermetic.WireDocTest.{Link, Tiny, TinyMore}
+
+  @root Path.expand("..", __DIR__)
+  @page Path.join(@root, "docs/wire.md")
+  @core Path.join(@root, "lib/hermetic/peer/core.ex")
+  @json Path.join(@root, "formal/handshake/vectors.json")
+  @external_resource @page
+
+  @secret String.duplicate("k", 32)
+
+  defp page, do: File.read!(@page)
+  defp hex(bytes), do: Base.encode16(bytes, case: :lower)
+  defp unhex(text), do: Base.decode16!(text, case: :lower)
+
+  # ```vector name ... ``` blocks: name => value, whitespace removed.
+  defp vectors do
+    for [_, name, value] <- Regex.scan(~r/^```vector ([\w.\-]+)\n(.*?)^```/ms, page()),
+        into: %{},
+        do: {name, String.replace(value, ~r/\s/, "")}
+  end
+
+  # The rows of the table after `<!-- marker -->`, as lists of cells.
+  defp table(marker) do
+    [_, rest] = String.split(page(), "<!-- #{marker} -->\n", parts: 2)
+
+    rest
+    |> String.split("\n")
+    |> Enum.take_while(&String.starts_with?(&1, "|"))
+    |> Enum.drop(2)
+    |> Enum.map(fn line ->
+      line
+      |> String.trim()
+      |> String.trim("|")
+      |> String.split(~r/(?<!\\)\|/)
+      |> Enum.map(&String.trim/1)
+    end)
+  end
+
+  defp code(cell), do: cell |> String.split("`") |> Enum.at(1)
+
+  defp decode!(bytes) do
+    {:ok, term} = Codec.decode(bytes)
+    term
+  end
+
+  # A frame as the page writes it, `{:call, ref, message, left}`: its tag
+  # (nil when it has none) and its arity (0 for a bare atom).
+  defp shape(text) do
+    case Code.string_to_quoted!(text) do
+      atom when is_atom(atom) -> {atom, 0}
+      {:{}, _, [tag | _] = items} -> {literal(tag), length(items)}
+      {tag, _} -> {literal(tag), 2}
+    end
+  end
+
+  defp literal(atom) when is_atom(atom), do: atom
+  defp literal(_), do: nil
+
+  defp shape_of(term) when is_atom(term), do: {term, 0}
+  defp shape_of(term) when is_tuple(term), do: {literal(elem(term, 0)), tuple_size(term)}
+
+  defp atoms(marker), do: for([cell | _] <- table(marker), do: shape(code(cell)) |> elem(0))
+
+  # ------------------------------------------------------------- vectors
+
+  defp computed do
+    shape = Tiny.__hermetic__(:shape)
+    messages = Tiny.__hermetic__(:messages)
+    entry = fn name -> Canonical.encode(Map.delete(messages[name], :name)) end
+
+    %{
+      "canonical.example" =>
+        hex(Canonical.encode({:ok, -1, "hi", [1.5], %{"b" => true, "a" => nil}})),
+      "tiny.entry.note" => hex(entry.(:note)),
+      "tiny.entry.echo" => hex(entry.(:echo)),
+      "tiny.digest.pins" => hex(shape["pins"]),
+      "tiny.digest.hello" => hex(shape["hello"]),
+      "tiny.digest.echo" => hex(shape["messages"]["echo"]),
+      "tiny.digest.note" => hex(shape["messages"]["note"]),
+      "tiny.shape" => hex(Canonical.encode(shape)),
+      "tiny.fingerprint" => Tiny.__hermetic__(:fingerprint),
+      "frame.hello" =>
+        hex(Codec.encode({:hello, 4, "tiny", Tiny.__hermetic__(:fingerprint), nonce(0x11)}))
+    }
+  end
+
+  defp nonce(byte), do: :binary.copy(<<byte>>, 32)
+
+  test "every vector on the page is a vector this test checks" do
+    checked =
+      Map.keys(computed()) ++
+        ~w(frame.call frame.cast tls.exporter.label tls.exporter.length) ++
+        ~w(hs.transcript hs.mac.welcome hs.mac.proof hs.mac.ready hs.mac.refused hs.mac.replaced)
+
+    assert Enum.sort(Map.keys(vectors())) == Enum.sort(checked)
+  end
+
+  test "the canonical bytes, digests and fingerprint are the code's" do
+    on_page = vectors()
+
+    for {name, value} <- computed(),
+        do: assert(on_page[name] == value, "docs/wire.md: vector #{name} is not the code's")
+  end
+
+  test "a digest and a fingerprint are computed as the page says" do
+    shape = Tiny.__hermetic__(:shape)
+    messages = Tiny.__hermetic__(:messages)
+    digest = &binary_part(:crypto.hash(:sha256, Canonical.encode(&1)), 0, 16)
+
+    # The normal form the page writes out, by hand.
+    assert digest.(%{
+             kind: :cast,
+             from: :either,
+             fields: [{:n, {:integer, []}}],
+             replies: nil
+           }) == shape["messages"]["note"]
+
+    assert digest.(%{
+             kind: :call,
+             from: :client,
+             fields: [{:text, {:string, [{:max, 16}]}}],
+             replies: %{said: [{:text, {:string, [{:max, 16}]}}]}
+           }) == shape["messages"]["echo"]
+
+    assert Map.delete(messages[:note], :name) == %{
+             kind: :cast,
+             from: :either,
+             fields: [{:n, {:integer, []}}],
+             replies: nil
+           }
+
+    assert digest.([]) == shape["pins"]
+    assert digest.(%{client: nil, server: nil}) == shape["hello"]
+    assert Map.keys(shape) |> Enum.sort() == ~w(hello messages name pins)
+
+    fingerprint =
+      :crypto.hash(:sha256, Canonical.encode(shape))
+      |> binary_part(0, 12)
+      |> Base.url_encode64(padding: false)
+
+    assert fingerprint == Tiny.__hermetic__(:fingerprint)
+    assert byte_size(fingerprint) == 16
+  end
+
+  test "the handshake vectors are formal/handshake/vectors.json's, and its formula's" do
+    on_page = vectors()
+    json = @json |> File.read!() |> JSON.decode!()
+    [tcp | _] = json["cases"]
+    assert tcp["case"] == "tcp, same contract"
+    assert json["revision"] == 4
+
+    assert on_page["hs.transcript"] == tcp["transcript"]
+
+    for {frame, mac} <- tcp["macs"],
+        do: assert(on_page["hs.mac.#{frame}"] == mac, "hs.mac.#{frame}")
+
+    input = Map.new(tcp["inputs"], fn {k, v} -> {k, if(k == "name", do: v, else: unhex(v))} end)
+
+    t =
+      Canonical.encode(
+        {4, input["name"], input["cprint"], input["sprint"], input["cnonce"], input["snonce"],
+         input["binding"]}
+      )
+
+    assert hex(t) == on_page["hs.transcript"]
+    labels = labels()
+
+    for {frame, bytes} <- [
+          welcome: input["welcome_bytes"],
+          proof: input["proof_bytes"],
+          ready: input["ready_bytes"],
+          refused: "replaced",
+          replaced: ""
+        ] do
+      assert hex(mac(input["secret"], labels[frame], t, bytes)) == on_page["hs.mac.#{frame}"]
+    end
+  end
+
+  # The labels from the page's table of proofs, by frame.
+  defp labels do
+    for [frame, label | _] <- table("macs"), into: %{} do
+      text = code(frame)
+
+      name =
+        if String.starts_with?(text, "{"),
+          do: text |> shape() |> elem(0),
+          else: String.to_existing_atom(text)
+
+      {name, code(label)}
+    end
+  end
+
+  # The proof as the page writes it.
+  defp mac(secret, label, t, bytes),
+    do:
+      :crypto.mac(:hmac, :sha256, secret, [
+        "hermetic ",
+        label,
+        0,
+        <<byte_size(t)::32>>,
+        t,
+        bytes
+      ])
+
+  # ----------------------------------------------------------- handshake
+
+  defp transport(socket), do: %Transport{mod: Link, kind: Link, socket: socket}
+
+  defp callbacks(admit \\ :ok),
+    do: %{authenticate: fn _hello -> {:ok, :shop, %{}} end, admit: fn _id, _instance -> admit end}
+
+  # The real client and server at each other: their results, and each
+  # side's frames in order.
+  defp pair(binding, client, server) do
+    side = fn fun ->
+      Task.async(fn ->
+        receive do
+          {:socket, socket} -> fun.(transport(socket))
+        end
+      end)
+    end
+
+    c = side.(client)
+    s = side.(server)
+    tap = self()
+    send(c.pid, {:socket, %{to: s.pid, tap: tap, side: :client, binding: binding}})
+    send(s.pid, {:socket, %{to: c.pid, tap: tap, side: :server, binding: binding}})
+    results = {Task.await(c, 10_000), Task.await(s, 10_000)}
+    {results, taps(%{client: [], server: []})}
+  end
+
+  defp taps(acc) do
+    receive do
+      {:tap, side, bytes} -> taps(Map.update!(acc, side, &(&1 ++ [bytes])))
+    after
+      0 -> acc
+    end
+  end
+
+  # The real server, with this test as its client: gives what the server
+  # gave back, after `frames` (a function of what it sent so far).
+  defp serve(opts, callbacks, frames) do
+    task =
+      Task.async(fn ->
+        receive do
+          {:socket, socket} ->
+            Handshake.server(transport(socket), opts, Tiny, %{}, callbacks)
+        end
+      end)
+
+    flush()
+    send(task.pid, {:socket, %{to: self(), tap: nil, side: :server, binding: <<>>}})
+
+    for frame <- frames do
+      bytes = if is_function(frame), do: frame.(next_from_server()), else: frame
+      send(task.pid, {:wire, :client, bytes})
+    end
+
+    Task.await(task, 10_000)
+  end
+
+  defp flush do
+    receive do
+      {:wire, :server, _bytes} -> flush()
+    after
+      0 -> :ok
+    end
+  end
+
+  defp next_from_server do
+    receive do
+      {:wire, :server, bytes} -> bytes
+    after
+      5_000 -> flunk("the server sent nothing")
+    end
+  end
+
+  defp hello(over \\ []) do
+    {:hello, Keyword.get(over, :revision, 4), Keyword.get(over, :name, "tiny"),
+     Keyword.get(over, :print, Tiny.__hermetic__(:fingerprint)), nonce(0x11)}
+    |> Codec.encode()
+  end
+
+  defp proof(payload, mac \\ nil), do: Codec.encode({:proof, mac, payload})
+
+  defp payload(over \\ []) do
+    Codec.encode(
+      {%{}, Keyword.get(over, :shape), <<1::128>>,
+       Keyword.get(over, :window, {1_000, 16_777_216})}
+    )
+  end
+
+  test "the handshake's frames, payloads and proofs are what the real client and server send" do
+    binding = :binary.copy(<<0x33>>, 32)
+    instance = :crypto.strong_rand_bytes(16)
+
+    {{{:ok, client}, {:ok, server}}, frames} =
+      pair(
+        binding,
+        &Handshake.client(&1, [secret: @secret], TinyMore, %{}, instance),
+        &Handshake.server(&1, [secret: @secret], Tiny, %{}, callbacks())
+      )
+
+    [hello, proof] = Enum.map(frames.client, &decode!/1)
+    [welcome, ready] = Enum.map(frames.server, &decode!/1)
+
+    # Each is a frame of the page's handshake table, from the side it says.
+    documented =
+      for [frame, from | _] <- table("frames: handshake"),
+          into: %{},
+          do: {shape(code(frame)), from}
+
+    for {frame, from} <- [
+          {hello, "client"},
+          {proof, "client"},
+          {welcome, "server"},
+          {ready, "server"}
+        ] do
+      assert documented[shape_of(frame)] == from, "#{inspect(shape_of(frame))} from #{from}"
+    end
+
+    {:hello, 4, "tiny", cprint, cnonce} = hello
+    {:welcome, sprint, server_hello, snonce, welcome_mac} = welcome
+    {:proof, proof_mac, proof_bytes} = proof
+    {:ready, ready_bytes, ready_mac} = ready
+    assert byte_size(cnonce) == 32 and byte_size(snonce) == 32
+    assert cprint == TinyMore.__hermetic__(:fingerprint)
+    assert sprint == Tiny.__hermetic__(:fingerprint)
+
+    # The payloads: their arity as the page writes them, shapes and windows
+    # where it says.
+    [proof_payload, ready_payload] = for [cell | _] <- table("payloads"), do: shape(code(cell))
+    theirs = decode!(proof_bytes)
+    ours = decode!(ready_bytes)
+    assert {nil, tuple_size(theirs)} == proof_payload
+    assert {nil, tuple_size(ours)} == ready_payload
+    assert {%{}, TinyMore.__hermetic__(:shape), instance, {1_000, 16_777_216}} == theirs
+    assert {Tiny.__hermetic__(:shape), {1_000, 16_777_216}} == ours
+    assert client.shared == MapSet.new([:echo, :note])
+    assert server.shared == MapSet.new([:echo, :note])
+
+    # T and every proof, by the page's formula and labels.
+    t = Canonical.encode({4, "tiny", cprint, sprint, cnonce, snonce, binding})
+    assert client.transcript == t and server.transcript == t
+    labels = labels()
+    assert mac(@secret, labels.welcome, t, server_hello) == welcome_mac
+    assert mac(@secret, labels.proof, t, proof_bytes) == proof_mac
+    assert mac(@secret, labels.ready, t, ready_bytes) == ready_mac
+
+    assert Handshake.replaced_frame(@secret, t) ==
+             {:replaced, mac(@secret, labels.replaced, t, "")}
+
+    # Refused as replaced, under the label the page gives.
+    assert {:refuse, {:refused, :replaced, refused_mac} = frame, :replaced} =
+             serve([secret: @secret], callbacks({:error, :replaced}), [
+               hello(),
+               fn welcome ->
+                 {:welcome, _, server_hello, snonce, _} = decode!(welcome)
+                 t = Canonical.encode({4, "tiny", sprint, sprint, nonce(0x11), snonce, ""})
+                 send(self(), {:t, t})
+                 _ = server_hello
+                 bytes = payload()
+                 proof(bytes, mac(@secret, labels.proof, t, bytes))
+               end
+             ])
+
+    assert documented[shape_of(frame)] == "server"
+    assert_received {:t, t}
+    assert mac(@secret, labels.refused, t, "replaced") == refused_mac
+  end
+
+  test "the server takes the page's hello, byte for byte" do
+    bytes = unhex(vectors()["frame.hello"])
+
+    assert {:ok, %{shared: :all}} =
+             serve([], callbacks(), [bytes, fn _welcome -> proof(payload()) end])
+  end
+
+  test "the refusals on the page are the ones the server gives" do
+    refused = fn opts, callbacks, frames ->
+      case serve(opts, callbacks, frames) do
+        {:refuse, {:refused, reason}, reason} -> reason
+        {:refuse, {:refused, :replaced, _mac}, :replaced} -> :replaced
+      end
+    end
+
+    welcome_then = fn bytes -> fn _welcome -> bytes end end
+
+    given = [
+      refused.([], callbacks(), [
+        :erlang.term_to_binary({:hello, 4, String.duplicate("a", 1_000)}, compressed: 9)
+      ]),
+      refused.([], callbacks(), [hello(revision: 3)]),
+      refused.([], callbacks(), [Codec.encode({:nope})]),
+      refused.([], callbacks(), [hello(name: "other")]),
+      refused.([secret: @secret], callbacks(), [
+        hello(),
+        welcome_then.(proof(payload(), :binary.copy(<<0>>, 32)))
+      ]),
+      refused.([], callbacks(), [hello(), welcome_then.(proof("not a term"))]),
+      refused.([], callbacks(), [hello(), welcome_then.(proof(payload(window: {0, 0})))]),
+      refused.([], callbacks(), [hello(print: "other"), welcome_then.(proof(payload()))]),
+      refused.([], callbacks({:error, :replaced}), [hello(), welcome_then.(proof(payload()))]),
+      refused.([], callbacks({:error, :closing}), [hello(), welcome_then.(proof(payload()))])
+    ]
+
+    assert Enum.sort(given) == Enum.sort(atoms("refused-reasons"))
+
+    # Each said as {:refused, reason}, a frame of the page's.
+    assert ["{:refused, reason}", "server"] in for(
+             [f, from | _] <- table("frames: handshake"),
+             do: [code(f), from]
+           )
+  end
+
+  # ------------------------------------------------- after the handshake
+
+  @done %{shared: :all, their_hello: %{}, window: {1_000, 16_777_216}, id: :shop, assigns: %{}}
+
+  defp new(role, over) do
+    Map.merge(
+      %{
+        role: role,
+        name: :wire_doc,
+        contract: Tiny,
+        router: :a_router,
+        assigns: %{},
+        now: 0,
+        rand: :rand.seed_s(:exsss, {1, 2, 3}),
+        max_waiting: 10,
+        max_calls: 2,
+        max_casts: 1_000,
+        max_cast_bytes: 16_777_216,
+        max_send_queue: 1_000_000,
+        call_timeout: 60_000,
+        cast_timeout: 60_000,
+        heartbeat: 15_000,
+        dead_after: 45_000,
+        backoff: {100, 1_000},
+        shutdown_grace: 5_000,
+        handshake_timeout: 10_000,
+        linger: 1_000,
+        flush: 500,
+        big_frame: 65_536
+      },
+      Map.new(over)
+    )
+    |> Core.new()
+  end
+
+  defp go(core, events) do
+    Enum.reduce(events, {core, []}, fn event, {core, done} ->
+      {core, effects} = Core.handle(core, event)
+      {core, done ++ effects}
+    end)
+  end
+
+  defp up(role, over \\ [])
+
+  defp up(:client, over),
+    do: new(:client, over) |> go([:start, {:connected, @done}, {:armed, 0}])
+
+  defp up(:server, over) do
+    new(:server, over)
+    |> go([
+      :start,
+      {:accepted, :socket},
+      {:handshaken, {:ok, @done}},
+      {:armed, 0},
+      {:data, Codec.encode(:here), 0},
+      {:registered, :ok, 0}
+    ])
+  end
+
+  defp sent(effects), do: for({:send, envelope, bytes} <- effects, do: {envelope, bytes})
+
+  defp closed(effects),
+    do: for({:telemetry, :connection, _meta, [:down, reason]} <- effects, do: reason)
+
+  defp data(envelope), do: {:data, Codec.encode(envelope), 0}
+
+  defp caller, do: {:caller, :tag}
+
+  # Every frame the core reads once up, from its own source: the clauses
+  # of arrived/3, by tag and arity.
+  defp read_by_core do
+    @core
+    |> File.read!()
+    |> Code.string_to_quoted!()
+    |> Macro.prewalk([], fn
+      {:defp, _, [{:when, _, [{:arrived, _, [pattern | _]}, guard]} | _]} = node, acc ->
+        {node, heads(pattern, guard) ++ acc}
+
+      {:defp, _, [{:arrived, _, [pattern | _]} | _]} = node, acc ->
+        {node, heads(pattern, nil) ++ acc}
+
+      node, acc ->
+        {node, acc}
+    end)
+    |> elem(1)
+    |> Enum.uniq()
+  end
+
+  defp heads({:{}, _, [tag | _] = items}, guard), do: tags(tag, guard, length(items))
+  defp heads({tag, _}, guard), do: tags(tag, guard, 2)
+  defp heads(_pattern, _guard), do: []
+
+  defp tags(tag, _guard, arity) when is_atom(tag), do: [{tag, arity}]
+
+  defp tags({var, _, _}, guard, arity) do
+    {_, found} =
+      Macro.prewalk(guard, [], fn
+        {:in, _, [{^var, _, _}, list]} = node, acc when is_list(list) -> {node, list ++ acc}
+        node, acc -> {node, acc}
+      end)
+
+    for tag <- found, do: {tag, arity}
+  end
+
+  test "the frames after the handshake are the ones the core reads, and :here" do
+    documented = for [frame | _] <- table("frames: connection"), do: shape(code(frame))
+    assert Enum.sort(documented) == Enum.sort([{:here, 0} | read_by_core()])
+  end
+
+  test "the call and cast vectors are what the core sends, and the core takes them" do
+    on_page = vectors()
+    {client, _} = up(:client)
+
+    {client, effects} =
+      Core.handle(client, {:request, caller(), {:call, {:echo, "hi"}, 5_000}, 0})
+
+    assert [{{:call, 0, {:echo, "hi"}, 5_000}, call}] = sent(effects)
+    assert hex(call) == on_page["frame.call"]
+
+    {_client, effects} = Core.handle(client, {:request, caller(), {:cast, {:note, 7}, 1_000}, 0})
+    assert [{{:cast, 1, {:note, 7}}, cast}] = sent(effects)
+    assert hex(cast) == on_page["frame.cast"]
+
+    # What the page says of their sizes.
+    assert page() =~ "preceded by its length, `#{hex(<<byte_size(call)::32>>)}`"
+    assert page() =~ "This cast counts #{byte_size(cast)} bytes"
+
+    {server, _} = up(:server)
+    {server, effects} = Core.handle(server, {:data, call, 0})
+
+    assert [{:start_handler, _, 0, _entry, {:echo, "hi"}}] =
+             for({:start_handler, _, _, _, _} = e <- effects, do: e)
+
+    {_server, effects} = Core.handle(server, {:data, cast, 0})
+    assert {:inbox, {:cast, 1, {:note, 7}}} in effects
+  end
+
+  test "every frame on the page is one the core sends, and one it takes without closing" do
+    documented =
+      for [frame, from | _] <- table("frames: connection"),
+          into: %{},
+          do: {shape(code(frame)), from}
+
+    # Made by the code.
+    {client, effects} = up(:client)
+    made = [{:here, sent(effects)}]
+
+    {client, effects} =
+      Core.handle(client, {:request, caller(), {:call, {:echo, "hi"}, 5_000}, 0})
+
+    made = [{:call, sent(effects)} | made]
+    {_, effects} = Core.handle(client, {:call_timeout, 0})
+    made = [{:cancel, sent(effects)} | made]
+    {_, effects} = Core.handle(client, {:heartbeat, 1})
+    made = [{:ping, sent(effects)} | made]
+
+    {server, _} = up(:server, max_calls: 1, call_timeout: 1_000)
+    {server, effects} = go(server, [data({:cast, 1, {:note, 7}}), {:handled, 1, nil}])
+    made = [{:ack, sent(effects)}, {:cast, []} | made]
+    {server, effects} = Core.handle(server, data({:ping, 1, 0}))
+    made = [{:pong, sent(effects)} | made]
+    {server, _} = Core.handle(server, data({:call, 0, {:echo, "hi"}, 5_000}))
+    {server, busy} = Core.handle(server, data({:call, 1, {:echo, "hi"}, 5_000}))
+    {server, refused} = Core.handle(server, data({:call, 2, {:note, 7}, 5_000}))
+    {_server, timeout} = Core.handle(server, {:handler_timeout, 0})
+
+    {_, no_route} =
+      up(:server, router: nil) |> elem(0) |> Core.handle(data({:call, 0, {:echo, "hi"}, nil}))
+
+    fails =
+      for {{:fail, _, reason}, _} <- sent(busy ++ refused ++ timeout ++ no_route), do: reason
+
+    assert Enum.sort(fails) == [:busy, :no_route, :refused, :timeout]
+
+    made = [
+      {:fail, sent(busy)},
+      {:replaced, [{Handshake.replaced_frame(@secret, "t"), nil}]} | made
+    ]
+
+    for {tag, frames} <- made, {envelope, _bytes} <- frames do
+      assert Map.has_key?(documented, shape_of(envelope)),
+             "#{inspect(envelope)} (#{tag}) is not on the page"
+    end
+
+    # Taken by the code, from the side the page says.
+    samples = %{
+      {:here, 0} => :here,
+      {:call, 4} => {:call, 0, {:echo, "hi"}, 5_000},
+      {:cancel, 2} => {:cancel, 0},
+      {:reply, 3} => {:reply, 0, {:said, "hi"}},
+      {:fail, 3} => {:fail, 0, :busy},
+      {:cast, 3} => {:cast, 1, {:note, 7}},
+      {:ack, 2} => {:ack, 0},
+      {:ping, 3} => {:ping, 0, 0},
+      {:pong, 3} => {:pong, 0, 0},
+      {:replaced, 2} => {:replaced, :binary.copy(<<0>>, 32)}
+    }
+
+    assert Enum.sort(Map.keys(samples)) == Enum.sort(Map.keys(documented))
+
+    for {shape, from} <- documented do
+      sample = samples[shape]
+
+      receivers =
+        case from do
+          "client" -> [:server]
+          "server" -> [:client]
+          "either" -> [:client, :server]
+        end
+
+      for role <- receivers do
+        effects = take(role, sample)
+        assert closed(effects) == [], "#{inspect(sample)} to a #{role} closed it"
+      end
+    end
+
+    # And one the page doesn't list closes it.
+    assert closed(take(:client, {:bogus, 1})) == [:not_an_envelope]
+    assert closed(take(:server, {:replaced, <<0::256>>})) == [:not_an_envelope]
+  end
+
+  # `envelope` arriving: :here at a server still arriving, a reply or a
+  # fail at a client waiting on call 0, anything else at one up.
+  defp take(:server, :here) do
+    {core, _} =
+      new(:server, [])
+      |> go([:start, {:accepted, :socket}, {:handshaken, {:ok, @done}}, {:armed, 0}])
+
+    {_, effects} = Core.handle(core, data(:here))
+    assert :register in effects
+    effects
+  end
+
+  defp take(:client, {kind, 0, _} = envelope) when kind in [:reply, :fail] do
+    {client, _} = up(:client)
+    {client, _} = Core.handle(client, {:request, caller(), {:call, {:echo, "hi"}, 5_000}, 0})
+    {_, effects} = Core.handle(client, data(envelope))
+    assert [{:reply, _, _}] = for({:reply, _, _} = e <- effects, do: e)
+    effects
+  end
+
+  defp take(role, envelope) do
+    {core, _} = up(role)
+    {_, effects} = Core.handle(core, data(envelope))
+    effects
+  end
+
+  test "the fail reasons on the page are the ones a caller takes" do
+    source = File.read!(@core)
+    [_, list] = Regex.run(~r/:fail when reply in \[([^\]]+)\]/, source)
+    {taken, _} = Code.eval_string("[" <> list <> "]")
+    assert Enum.sort(atoms("fail-reasons")) == Enum.sort(taken)
+  end
+
+  # ------------------------------------------------------------------ TLS
+
+  # OTP gives the exporter once per session, so the server exports by the
+  # page's label and length, and the client by Hermetic's own binding/1.
+  test "the TLS exporter is the page's label and length, over TLS 1.3" do
+    on_page = vectors()
+    label = on_page["tls.exporter.label"]
+    length = String.to_integer(on_page["tls.exporter.length"])
+
+    {:ok, listen} = Transport.listen(:tls, 0, ip: "127.0.0.1", anyone: true)
+    {:ok, port} = Transport.port(listen)
+
+    server =
+      Task.async(fn ->
+        {:ok, t} = Transport.accept(listen, 5_000)
+        {:ok, t} = Transport.handshake(t, 5_000)
+        {:ok, [exported]} = :ssl.export_key_materials(t.socket, [label], [:no_context], [length])
+        Transport.close(t)
+        exported
+      end)
+
+    {:ok, client} = Transport.connect(:tls, "127.0.0.1", port, [anyone: true], 5_000)
+    assert {:ok, [protocol: :"tlsv1.3"]} = :ssl.connection_information(client.socket, [:protocol])
+    binding = Transport.binding(client)
+    assert Task.await(server) == binding
+    assert byte_size(binding) == length
+    Transport.close(client)
+    Transport.unlisten(listen)
+  end
+end

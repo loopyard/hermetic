@@ -64,8 +64,8 @@ defmodule Hermetic.TightTest do
 
   @moduletag :capture_log
 
-  @fast [heartbeat: 200, dead_after: 5_000, backoff: {10, 30}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 200, dead_after_ms: 5_000, backoff_ms: {10, 30}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   defp server(opts) do
     test = self()
@@ -171,8 +171,8 @@ defmodule Hermetic.TightTest do
             %{id: "hang"} -> Process.sleep(:infinity)
             h -> {:ok, h.id, %{test: test, cast_ms: 5_000}}
           end,
-          authenticate_timeout: :infinity,
-          shutdown_grace: 300
+          authenticate_timeout: :timer.hours(1),
+          shutdown_grace_ms: 300
         )
 
       # Calls in flight, one of them waiting forever, on slow handlers.
@@ -213,7 +213,7 @@ defmodule Hermetic.TightTest do
           client(port,
             hello: %{id: "d"},
             authenticate: fn _ -> Process.sleep(:infinity) end,
-            authenticate_timeout: :infinity
+            authenticate_timeout: :timer.hours(1)
           )
         )
 
@@ -269,8 +269,8 @@ defmodule Hermetic.TightTest do
                   %{id: "hang"} -> Process.sleep(:infinity)
                   h -> {:ok, h.id, %{test: test, cast_ms: 5_000}}
                 end,
-                authenticate_timeout: :infinity,
-                shutdown_grace: 300
+                authenticate_timeout: :timer.hours(1),
+                shutdown_grace_ms: 300
               ]
           )
         )
@@ -358,7 +358,7 @@ defmodule Hermetic.TightTest do
     end
 
     test "stopping it returns only once its peers and their handlers are gone" do
-      {l, port} = listen(shutdown_grace: 300)
+      {l, port} = listen(shutdown_grace_ms: 300)
       c = connect(port)
       caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
       handler = hanging()
@@ -478,7 +478,7 @@ defmodule Hermetic.TightTest do
     end
 
     test "past shutdown_grace a handler is killed, and the stop doesn't wait longer" do
-      {l, port} = listen(shutdown_grace: 100)
+      {l, port} = listen(shutdown_grace_ms: 100)
       c = connect(port)
       caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, 5_000) end)
       handler = hanging()
@@ -610,7 +610,7 @@ defmodule Hermetic.TightTest do
       {l, port} =
         listen(
           handshake_timeout: 300,
-          authenticate_timeout: :infinity,
+          authenticate_timeout: :timer.hours(1),
           authenticate: fn h ->
             send(test, {:authenticating, self()})
             Process.sleep(:infinity)
@@ -618,7 +618,9 @@ defmodule Hermetic.TightTest do
           end
         )
 
-      {:ok, c} = Hermetic.connect(client(port, connect_timeout: 60_000, backoff: {5_000, 5_000}))
+      {:ok, c} =
+        Hermetic.connect(client(port, connect_timeout: 60_000, backoff_ms: {5_000, 5_000}))
+
       assert_receive {:authenticating, fun}, 2_000
 
       assert eventually(fn -> not Process.alive?(fun) end), "authenticate outlived the deadline"
@@ -634,7 +636,7 @@ defmodule Hermetic.TightTest do
 
   describe "pending calls" do
     test "a caller that dies while waiting forever is forgotten" do
-      {l, port} = listen(shutdown_grace: 0)
+      {l, port} = listen(shutdown_grace_ms: 0)
       c = connect(port)
       caller = spawn(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
       _handler = hanging()

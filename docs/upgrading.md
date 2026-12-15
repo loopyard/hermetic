@@ -82,3 +82,31 @@ A listener killed outright and restarted by its supervisor waits up to two secon
 6. Attach to telemetry if it matters: `[:hermetic, :connection, :up | :down | :replaced]`, `[:hermetic, :refused]`, `[:hermetic, :cast, :unacknowledged]`, `[:hermetic, :handler, :failed | :timeout]`.
 
 Limits and what happens at each are in [operations](operations.md).
+
+## After revision 4: API changes (no wire change)
+
+These change what an application writes, not what goes on the wire: a peer with them talks to one without them, both at handshake revision 4. Each row is old → new.
+
+| Old | New | Why |
+|---|---|---|
+| A listener's options encrypted under a key the BEAM keeps (`Hermetic.Sealed`), so a child spec printed ciphertext | Gone. A child spec holds the options as given | A child spec that opened only in the BEAM that made it was a surprise, and the key took a `:global` lock |
+| `secret:` and `identity:` take a value | They also take a function of no arguments or `{module, function, arguments}`, called as each process that needs it starts; a function may give a list of secrets, the current one first | So the child spec holds `{System, :fetch_env!, ["RELAY_SECRET"]}`, not the secret. A value still works, and is visible in the child spec of the supervisor above |
+| `heartbeat:` | `heartbeat_ms:` | Every duration says its unit: `_ms`, or `_timeout` for one at whose end something is given up |
+| `dead_after:` | `dead_after_ms:` | As above |
+| `shutdown_grace:` | `shutdown_grace_ms:` | As above |
+| `backoff: {min_ms, max_ms}` | `backoff_ms: {min, max}` | As above |
+| `max_frame:` | `max_frame_bytes:` | Every byte limit says bytes, as `max_cast_bytes:` did |
+| `max_hello:` | `max_hello_bytes:` | As above |
+| `max_send_queue:` | `max_send_queue_bytes:` | As above |
+| `call_timeout:` | `call_handler_timeout:` | It limits this side's handler of the other side's call, not a call this side makes (that is `call/3`'s timeout) |
+| `cast_timeout:` | `cast_handler_timeout:` | As above, for a cast's handler |
+| `transport: :ssl` (and `info(peer).link == :ssl`) | `transport: :tls` (`:tls`); `:ssl` is refused | It names the link (`Hermetic.Transport.TLS`), not Erlang's module. No alias: one name for one thing |
+| `unencrypted: :network_encrypts` | `network_encrypts: true` | An option with one legal value; the claim is now the option's name, typed out like `anyone: true` |
+| `authenticate_timeout: :infinity` | refused | An option that is a timeout never takes `:infinity`. `call/3` and `sync/2` still do: there only the caller waits |
+| A bad option: `Hermetic.connect/1` and `Hermetic.listen/1` returned `{:error, {%ArgumentError{}, _}}` from the started process | They raise `ArgumentError` in the caller, before anything starts; so does building a child spec. A `secret:` given as a function is still checked as it is called, so a bad one is the start's `{:error, _}` | One schema (in `lib/hermetic/options.ex`), checked where the mistake was made. Each refusal names the key, why, and the nearest valid name; an old name says its new one |
+| `role:` and `listener:` accepted from you | refused as unknown | They are Hermetic's own, set on the peers a listener starts |
+| `Hermetic.Transport`'s `kind`; its `handshaking` and `handshaken` taking options | `kind` gone (`transport:` resolved, default `:tls`); the two take the frame cap in bytes | A link no longer reads a default the options already resolved |
+| `Hermetic.connect/1` or `{Hermetic.Peer, opts}` in a supervisor | `{Hermetic.Client, opts}` as a child (`Hermetic.Client.start_link/1`, `child_spec/1`), called by its `name:` | Supervision is the front door: a connection is a child like any other. `Hermetic.connect/1` stays, a thin alias of `Hermetic.Client.start_link/1` for a script or a test |
+| `Hermetic.listen/1` | `{Hermetic.Listener, opts}` as a child (`Hermetic.Listener.start_link/1`, `child_spec/1`) | As above. `Hermetic.listen/1` stays, a thin alias of `Hermetic.Listener.start_link/1` |
+| The types `Hermetic.peer()` and `Hermetic.listener()` were `pid()` | `GenServer.server()` | A child is reached by its `name:` (an atom or `{:via, _, _}`), which `call/3`, `cast/2`, `broadcast/2` and `monitor/1` already took |
+| A listener's registrar, peer supervisor and acceptor were fixed children | Added as it starts, the registrar `restart: :temporary, significant: true`; the listener ends when it does | So no supervisor keeps the options a literal secret was given in. Nothing an application calls changed |

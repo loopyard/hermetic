@@ -51,6 +51,7 @@ defmodule Mothership.Router do
 end
 
 defmodule Mothership.Grants do
+  @spec grant(String.t()) :: Relay.Protocol.grant_reply()
   def grant(key) do
     case Places.until(key) do
       nil -> :refused
@@ -66,6 +67,26 @@ defmodule Mothership.Grants do
 end
 ```
 
+A route names a message and the plain function that answers it, which
+gets the message's fields as arguments. When the router compiles, every
+message the relays may send has exactly one route, and each route is to a
+message they may send; a mistake is an error at that route's line. A
+behaviour with `handle_call/2` clauses can't be checked like that: a clause
+left out is a `FunctionClauseError` the first time a relay sends the
+message. And the functions stay ordinary ones, in the modules that own the
+work, called and tested without Hermetic; a route with `peer: true` also
+gets the peer, for the handlers that need to know who is asking. The
+router depends on its handlers only at run time: editing `Mothership.Grants`
+never recompiles it. A route to a function that doesn't exist, or of the
+wrong arity, is a warning once `Mothership.Grants` compiles, which
+`--warnings-as-errors` turns into a failed build.
+
+Each contract has types for what it says: `Relay.Protocol.message()` is
+every message as you send it
+(`{:grant, String.t()} | {:refresh, [String.t()]} | {:revoke, String.t()}`),
+and each call has its own reply type, `Relay.Protocol.grant_reply()`
+(`{:granted, integer()} | :refused`), for a handler's `@spec`.
+
 ```elixir
 # In the application's children:
 {Hermetic.Listener,
@@ -74,15 +95,20 @@ end
  router: Mothership.Router,
  port: 4900,
  ip: "fly-local-6pn",
- secret: System.fetch_env!("RELAY_SECRET"),
+ secret: {System, :fetch_env!, ["RELAY_SECRET"]},
  authenticate: fn hello -> {:ok, hello.node} end}
 ```
+
+`secret:` is given as `{module, function, arguments}`, as `:ssl` takes a
+password: the supervisor's child spec holds that, and the listener calls it
+when it starts. Given as the secret itself, it would sit in the child spec,
+where `:sys.get_status/1` and a supervisor's report can print it.
 
 `ip:` binds to one address; on Fly, `fly-local-6pn` is the private network
 only. That network encrypts between machines already, and Hermetic encrypts
 anyway: with no `transport:` the link is TLS 1.3, proven by the secret, so a
 mistake in the network's setup doesn't put anything on the wire in the clear.
-(`transport: :tcp, unencrypted: :network_encrypts` turns that off, for a
+(`transport: :tcp, network_encrypts: true` turns that off, for a
 network you trust to encrypt.) `authenticate:` runs after the secret is proven and the hello
 checked; the id it gives names the connection, and it may also give
 assigns (`{:ok, id, %{tier: :paid}}`) that handlers routed with `peer: true`
@@ -91,13 +117,13 @@ receive as `peer.assigns`.
 ## 3. The side that dials
 
 ```elixir
-{Hermetic.Peer,
+{Hermetic.Client,
  name: Relay.Mothership,
  contract: Relay.Protocol,
  router: Relay.Router,
  host: "mothership.internal",
  port: 4900,
- secret: System.fetch_env!("RELAY_SECRET"),
+ secret: {System, :fetch_env!, ["RELAY_SECRET"]},
  hello: %{node: System.fetch_env!("FLY_MACHINE_ID"), region: System.get_env("FLY_REGION")}}
 ```
 
@@ -151,7 +177,7 @@ test "a revoke closes the server at once" do
   # The client as the application starts it, pointed at the test's
   # listener on loopback.
   start_supervised!(
-    {Hermetic.Peer,
+    {Hermetic.Client,
      name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
      host: "127.0.0.1", port: Hermetic.port(listener), secret: secret,
      hello: %{node: "test", region: "sjc"}}

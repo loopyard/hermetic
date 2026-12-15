@@ -15,13 +15,12 @@ defmodule Hermetic.ArrivingTest do
 
   @moduletag :capture_log
 
-  @fast [heartbeat: 100, dead_after: 2_000]
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000]
 
   # The first `authenticate:` of this listener takes `slow` ms, and says
   # when it starts; the rest take none.
   defp listen(opts) do
     test = self()
-    # A pid, not a counter: a listener's options are sealed, as bytes.
     calls = start_supervised!({Agent, fn -> 0 end}, id: make_ref())
     slow = Keyword.get(opts, :slow, 0)
 
@@ -54,7 +53,7 @@ defmodule Hermetic.ArrivingTest do
   defp tcp, do: [transport: :tcp, anyone: true, port: 0]
 
   defp dial(opts) do
-    defaults = [contract: Greeting, hello: %{id: "runner"}, backoff: {20, 50}]
+    defaults = [contract: Greeting, hello: %{id: "runner"}, backoff_ms: {20, 50}]
     c = start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
     :ok = Hermetic.monitor(c)
     c
@@ -183,7 +182,7 @@ defmodule Hermetic.ArrivingTest do
     end
 
     test "that has said :here does not wait on a listener slow to answer, and a listener that answers late registers no one who has gone" do
-      l = listen(tcp() ++ [handshake_timeout: 600])
+      l = listen(tcp() ++ [handshake_timeout: 2_000])
       port = Hermetic.port(l)
 
       c = dial(transport: :tcp, anyone: true, host: "127.0.0.1", port: port)

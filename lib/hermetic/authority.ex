@@ -2,6 +2,12 @@ defmodule Hermetic.Authority do
   @moduledoc """
   A certificate for each machine, signed by one root you make.
 
+  **Experimental.** This is a small certificate authority of Hermetic's
+  own, and no cryptographer outside the project has reviewed it. It
+  issues from one root only: no intermediates, no revocation lists, no
+  OCSP, and none are planned. Where you already run a PKI, give the TLS
+  link its certificates (`transport: :tls`) instead.
+
   A shared `secret:` proves that the other end holds the secret, and
   everyone who holds it looks the same. With an authority each machine
   has a key of its own and a certificate that names it, so `authenticate:`
@@ -14,8 +20,8 @@ defmodule Hermetic.Authority do
       hq = Hermetic.Authority.issue(authority, "hq", :server)
       shop = Hermetic.Authority.issue(authority, "main-street")
 
-      Hermetic.listen(identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...)
-      Hermetic.connect(identity: shop, ...)
+      {Hermetic.Listener, identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...}
+      {Hermetic.Client, identity: shop, ...}
 
   What is issued is plain data. `to_pem/1` and `from_pem/1` turn it into
   text to store or hand to a machine, and back. An identity holds the

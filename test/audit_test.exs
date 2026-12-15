@@ -80,11 +80,11 @@ defmodule Hermetic.AuditTest do
           contract: V1,
           host: "localhost",
           port: port,
-          transport: :ssl,
+          transport: :tls,
           socket: [verify: :verify_peer, cacertfile: ~c"#{@tls}/ca.pem"],
-          backoff: {10, 20},
-          heartbeat: 50,
-          dead_after: 2_000
+          backoff_ms: {10, 20},
+          heartbeat_ms: 50,
+          dead_after_ms: 2_000
         )
 
       # It keeps dialing: a server that slams the door forty times is
@@ -191,9 +191,9 @@ defmodule Hermetic.AuditTest do
           anyone: true,
           port: port,
           host: "127.0.0.1",
-          heartbeat: 5_000,
-          dead_after: 20_000,
-          max_send_queue: 1_048_576,
+          heartbeat_ms: 5_000,
+          dead_after_ms: 20_000,
+          max_send_queue_bytes: 1_048_576,
           socket: [sndbuf: 4_096]
         )
 
@@ -245,9 +245,9 @@ defmodule Hermetic.AuditTest do
           anyone: true,
           port: port,
           host: "127.0.0.1",
-          backoff: {2_000, 2_000},
-          heartbeat: 100,
-          dead_after: 2_000
+          backoff_ms: {2_000, 2_000},
+          heartbeat_ms: 100,
+          dead_after_ms: 2_000
         )
 
       assert eventually(fn -> Hermetic.info(peer).status == :up end)
@@ -385,7 +385,7 @@ defmodule Hermetic.AuditTest do
           host: "127.0.0.1",
           port: port,
           secret: secret,
-          backoff: {10, 20}
+          backoff_ms: {10, 20}
         )
 
       Hermetic.monitor(peer)
@@ -423,7 +423,7 @@ defmodule Hermetic.AuditTest do
           host: "127.0.0.1",
           port: port,
           secret: secret,
-          backoff: {10, 20}
+          backoff_ms: {10, 20}
         )
 
       Hermetic.monitor(peer)
@@ -545,14 +545,16 @@ defmodule Hermetic.AuditTest do
     test "authenticate_timeout must be milliseconds" do
       Process.flag(:trap_exit, true)
 
-      assert {:error, {%ArgumentError{message: message}, _}} =
-               Hermetic.listen(
-                 contract: V1,
-                 transport: :tcp,
-                 anyone: true,
-                 port: 0,
-                 authenticate_timeout: -1
-               )
+      assert %ArgumentError{message: message} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.listen(
+                   contract: V1,
+                   transport: :tcp,
+                   anyone: true,
+                   port: 0,
+                   authenticate_timeout: -1
+                 )
+               end)
 
       assert message =~ "authenticate_timeout"
     end
@@ -596,7 +598,7 @@ defmodule Hermetic.AuditTest do
           host: "127.0.0.1",
           secret: @secret,
           hello: %{id: "c"},
-          backoff: {10, 20},
+          backoff_ms: {10, 20},
           authenticate: fn server_hello ->
             send(test, {:checked, server_hello})
             if server_hello.site == site, do: :ok, else: {:error, :wrong_site}
@@ -684,7 +686,7 @@ defmodule Hermetic.AuditTest do
         Hermetic.listen(
           contract: V1,
           port: 0,
-          transport: :ssl,
+          transport: :tls,
           socket: [
             certfile: ~c"#{@tls}/cert.pem",
             keyfile: ~c"#{@tls}/key.pem",
@@ -703,7 +705,7 @@ defmodule Hermetic.AuditTest do
           contract: V1,
           host: "localhost",
           port: Hermetic.port(listener),
-          transport: :ssl,
+          transport: :tls,
           socket: [
             verify: :verify_peer,
             cacertfile: ~c"#{@tls}/ca.pem",
@@ -717,8 +719,8 @@ defmodule Hermetic.AuditTest do
         )
 
       assert eventually(fn -> Hermetic.info(peer).status == :up end)
-      assert_received {:server_saw, %{link: :ssl, certificate: ^der}}
-      assert_received {:client_saw, %{link: :ssl, certificate: ^der}}
+      assert_received {:server_saw, %{link: :tls, certificate: ^der}}
+      assert_received {:client_saw, %{link: :tls, certificate: ^der}}
 
       # The id is the certificate's, not a name the client chose to say.
       assert [{id, _}] = Hermetic.Test.Listening.peers(listener)
@@ -763,15 +765,17 @@ defmodule Hermetic.AuditTest do
     test "a role that is neither is refused by name, not a crash in init" do
       Process.flag(:trap_exit, true)
 
-      assert {:error, {%ArgumentError{message: message}, _}} =
-               Hermetic.Peer.start_link(
-                 contract: V1,
-                 transport: :tcp,
-                 anyone: true,
-                 role: :both,
-                 host: "127.0.0.1",
-                 port: 1
-               )
+      assert %ArgumentError{message: message} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.Peer.start_link(
+                   contract: V1,
+                   transport: :tcp,
+                   anyone: true,
+                   role: :both,
+                   host: "127.0.0.1",
+                   port: 1
+                 )
+               end)
 
       assert message =~ "role:"
     end

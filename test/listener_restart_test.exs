@@ -33,7 +33,7 @@ defmodule Hermetic.ListenerRestartTest do
         anyone: true,
         contract: Contract,
         hello: %{id: "a"},
-        backoff: {5, 20}
+        backoff_ms: {5, 20}
       )
 
     last =

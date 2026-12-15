@@ -39,11 +39,11 @@ defmodule Hermetic.HandbackTest do
   # Room for one big frame, and no heartbeat to arrive while the client
   # is held still.
   @big [
-    max_frame: 64_000_000,
+    max_frame_bytes: 64_000_000,
     max_cast_bytes: 64_000_000,
-    max_send_queue: 64_000_000,
-    heartbeat: 30_000,
-    dead_after: 60_000
+    max_send_queue_bytes: 64_000_000,
+    heartbeat_ms: 30_000,
+    dead_after_ms: 60_000
   ]
 
   @items 300_000
@@ -81,7 +81,7 @@ defmodule Hermetic.HandbackTest do
           host: "127.0.0.1",
           port: Hermetic.port(listener),
           hello: %{id: "c"},
-          backoff: {5_000, 5_000}
+          backoff_ms: {5_000, 5_000}
         ] ++ @big
       )
 

@@ -6,12 +6,12 @@ under it for one thing, and is tested on its own (see
 
 | layer | its job | module |
 |---|---|---|
-| peer | `call`, `cast`, `monitor`: one GenServer per connection, with heartbeats, reconnects and limits | `Hermetic`, `Hermetic.Peer` |
+| peer | `call`, `cast`, `monitor`: one GenServer per connection, with heartbeats, reconnects and limits | `Hermetic`, `Hermetic.Client`, `Hermetic.Peer` |
 | router | which function answers which message | `Hermetic.Router` |
 | contract | what may cross: every message, field and reply, with sizes, and a fingerprint of all of it | `Hermetic.Contract` |
 | codec | bytes to terms and back, refusing anything the contract doesn't describe; never makes an atom | `Hermetic.Codec` |
 | handshake | whether the two contracts match and what they share, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Handshake` |
-| link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` (the behaviour), one module per link: `Hermetic.Transport.InMemory` (`:memory`), `.Local` (`:local`), `.TCP` (`:tcp`), `.TLS` (`:ssl`) |
+| link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` (the behaviour), one module per link: `Hermetic.Transport.InMemory` (`:memory`), `.Local` (`:local`), `.TCP` (`:tcp`), `.TLS` (`:tls`) |
 
 The layers above the link are the same whatever the link is. A peer in
 the same BEAM goes through the same handshake, codec and contract as one
@@ -53,7 +53,7 @@ answered.
 the folder's protection is gone, so it needs a `secret:` (or `anyone: true`, said on purpose). Prefer `:local` where
 both sides can share a folder.
 
-**Across a network, LAN included: `transport: :ssl`
+**Across a network, LAN included: `transport: :tls`
 (`Hermetic.Transport.TLS`).** You trust nothing
 between the two machines. TLS 1.3 (only: Hermetic refuses older) encrypts,
 and the handshake's proof is bound to the TLS session, so a relay in the
@@ -64,7 +64,7 @@ well, and say who the server (and, asked for, the client) is. With
 neither a secret nor certificates that are checked it won't start, unless told `anyone: true`.
 
 **Across a network that encrypts already: `transport: :tcp,
-unencrypted: :network_encrypts`.** WireGuard, Fly's private network. The
+network_encrypts: true`.** WireGuard, Fly's private network. The
 encryption is the network's, and you are saying so. Without that option,
 plain TCP off loopback is refused.
 
@@ -105,6 +105,6 @@ Hermetic acts on it yet.
 ## Telling which is which
 
 `Hermetic.info/1` gives each peer's `link:`, `:memory`, `:local`,
-`:tcp`, `:ssl`, or the module of a link of your own, so an application
+`:tcp`, `:tls`, or the module of a link of your own, so an application
 can show which peers share its BEAM, which share its machine, and which
 are elsewhere.

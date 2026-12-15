@@ -1,6 +1,6 @@
 defmodule Hermetic.Transport.TLS do
   @moduledoc """
-  `transport: :ssl`: TLS between machines, always, LAN included.
+  `transport: :tls`: TLS between machines, always, LAN included.
 
   TLS encrypts, and the certificate says who the server is (checked
   against the name dialled, not the address). It is TLS 1.3 only: what
@@ -267,7 +267,7 @@ defmodule Hermetic.Transport.TLS do
            do:
              raise(
                ArgumentError,
-               "transport: :ssl needs a way to know the other end: secret:, identity:, or " <>
+               "transport: :tls needs a way to know the other end: secret:, identity:, or " <>
                  if(role == :server,
                    do:
                      "client certificates checked against your authority (socket: " <>

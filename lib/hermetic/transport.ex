@@ -4,20 +4,20 @@ defmodule Hermetic.Transport do
 
   A link carries whole frames, in order, capped in size, from one end to
   the other: a Unix domain socket (`:local`, `Hermetic.Transport.Local`)
-  between two programs on one machine, TLS (`:ssl`,
+  between two programs on one machine, TLS (`:tls`,
   `Hermetic.Transport.TLS`) between machines, plain TCP (`:tcp`,
   `Hermetic.Transport.TCP`) on loopback or a network that already
   encrypts, or processes in one BEAM (`:memory`,
   `Hermetic.Transport.InMemory`). `transport:` takes one of those atoms
-  or any module that implements this behaviour, and is `:ssl` when not
+  or any module that implements this behaviour, and is `:tls` when not
   given. Each link's moduledoc says what keeps it private.
 
-  Frames are length-prefixed (`packet: 4`) and capped (`max_frame:`,
+  Frames are length-prefixed (`packet: 4`) and capped (`max_frame_bytes:`,
   default 1 MB), so a peer can never send half a message or an endless
   one. Sockets run in `active: :once`: a peer reads one frame, then asks
   for the next, so a flood waits in the kernel instead of in its mailbox.
 
-  A write that cannot finish in `send_timeout:` (default: `dead_after:`,
+  A write that cannot finish in `send_timeout:` (default: `dead_after_ms:`,
   45 s) closes the socket, so a peer whose other end stopped reading is
   not stuck in a write forever. A listener queues up to `backlog:` (1,024)
   connections not yet accepted.
@@ -32,9 +32,9 @@ defmodule Hermetic.Transport do
 
   In one BEAM, `:memory`: the whole stack without a socket, trusting the
   BEAM both sides share. On one machine, `:local`: a socket file at
-  `path:`, in a folder only its owner can open. Off the machine, `:ssl`:
+  `path:`, in a folder only its owner can open. Off the machine, `:tls`:
   always, LAN included. Plain `:tcp` to or from anything but loopback is
-  refused unless you say `unencrypted: :network_encrypts`, which is a
+  refused unless you say `network_encrypts: true`, which is a
   claim that the network encrypts it already (WireGuard; Fly's private
   network).
 
@@ -50,15 +50,13 @@ defmodule Hermetic.Transport do
 
   alias Hermetic.Transport.{InMemory, Local, Memory, Options, TCP, TLS}
 
-  @max_hello 65_536
-
   defstruct [:mod, :kind, :socket]
 
   @typedoc """
-  What carries a connection: `:memory`, `:local`, `:tcp`, `:ssl`, or a
+  What carries a connection: `:memory`, `:local`, `:tcp`, `:tls`, or a
   module that implements `Hermetic.Transport`.
   """
-  @type kind :: :memory | :local | :tcp | :ssl | module()
+  @type kind :: :memory | :local | :tcp | :tls | module()
 
   @typedoc """
   A link's own socket: a connection, or a listening socket. A `:memory`
@@ -158,22 +156,16 @@ defmodule Hermetic.Transport do
 
   @doc """
   The options of its own this link takes, besides Hermetic's: any other
-  key `listen/1` or `connect/1` doesn't know is refused as a mistake.
+  key `Hermetic.Client` or `Hermetic.Listener` doesn't know is refused as a mistake.
   Default: none.
   """
   @callback options() :: [atom()]
 
   @optional_callbacks unlisten: 1, handshake: 2, binding: 1, identity: 1, options: 0
 
-  @links %{tcp: TCP, ssl: TLS, local: Local, memory: InMemory}
+  @links %{tcp: TCP, tls: TLS, local: Local, memory: InMemory}
 
   # ---- the facade ----
-
-  @doc """
-  The link `opts` asks for: `transport:`, or `:ssl` when it says none.
-  """
-  @spec kind(keyword()) :: kind()
-  def kind(opts), do: Keyword.get(opts, :transport, :ssl)
 
   @doc """
   The module that carries `kind`. Raises `ArgumentError` for an atom that
@@ -188,7 +180,7 @@ defmodule Hermetic.Transport do
       else:
         raise(
           ArgumentError,
-          "transport must be :memory, :local, :ssl or :tcp, got #{inspect(kind)}"
+          "transport must be :memory, :local, :tls or :tcp, got #{inspect(kind)}"
         )
   end
 
@@ -261,16 +253,16 @@ defmodule Hermetic.Transport do
   end
 
   @doc """
-  Until the handshake is done, frames are capped at `max_hello:` (64 KB),
-  so someone who hasn't proven anything can't make this side hold much.
+  Until the handshake is done, frames are capped at `bytes`
+  (`max_hello_bytes:`), so someone who hasn't proven anything can't make
+  this side hold much.
   """
-  @spec handshaking(t(), keyword()) :: :ok | {:error, reason()}
-  def handshaking(%__MODULE__{mod: mod, socket: s}, opts),
-    do: mod.cap(s, Keyword.get(opts, :max_hello, @max_hello))
+  @spec handshaking(t(), pos_integer()) :: :ok | {:error, reason()}
+  def handshaking(%__MODULE__{mod: mod, socket: s}, bytes), do: mod.cap(s, bytes)
 
-  @doc "Once the handshake is done, frames may be up to `max_frame:`."
-  @spec handshaken(t(), keyword()) :: :ok | {:error, reason()}
-  def handshaken(%__MODULE__{mod: mod, socket: s}, opts), do: mod.cap(s, Options.max_frame(opts))
+  @doc "Once the handshake is done, frames may be up to `bytes` (`max_frame_bytes:`)."
+  @spec handshaken(t(), pos_integer()) :: :ok | {:error, reason()}
+  def handshaken(%__MODULE__{mod: mod, socket: s}, bytes), do: mod.cap(s, bytes)
 
   @doc """
   What ties a handshake to this connection: over TLS, keying material
@@ -350,9 +342,9 @@ defmodule Hermetic.Transport do
   end
 
   @doc """
-  Raise unless `opts` keep the link private: `:local` and `:ssl` do;
+  Raise unless `opts` keep the link private: `:local` and `:tls` do;
   `:tcp` does on loopback, and elsewhere only with
-  `unencrypted: :network_encrypts`; a module of your own says itself.
+  `network_encrypts: true`; a module of your own says itself.
   `where` is the `host:` dialled, or a listener's `ip:` (nil, for TCP,
   binds loopback).
   """
@@ -363,7 +355,7 @@ defmodule Hermetic.Transport do
     # Only TLS shows and checks certificates. Taken and ignored anywhere
     # else, an identity would look like protection that isn't there.
     if Keyword.has_key?(opts, :identity) and link != Hermetic.Transport.TLS,
-      do: raise(ArgumentError, "identity: needs transport: :ssl, which is the default")
+      do: raise(ArgumentError, "identity: needs transport: :tls, which is the default")
 
     link.private!(where, opts, role)
   end

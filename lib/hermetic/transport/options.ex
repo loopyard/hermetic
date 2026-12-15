@@ -6,29 +6,45 @@ defmodule Hermetic.Transport.Options do
   like these.
   """
 
-  @max_frame 1_048_576
+  # A link's own defaults, for a link used on its own, as a test does.
+  # A connection always says each: Hermetic.Options takes its defaults
+  # for these from here, so each is said in one place.
+  @defaults [
+    max_frame_bytes: 1_048_576,
+    max_hello_bytes: 65_536,
+    backlog: 1_024,
+    send_timeout: 45_000
+  ]
 
-  @doc "Binary, length-prefixed (`packet: 4`), capped at `max_frame:`, passive."
+  @doc """
+  A link's default for `key`: `max_frame_bytes:` (1 MB), `max_hello_bytes:`
+  (64 KB), `backlog:` (1,024) and `send_timeout:` (45 s).
+  """
+  @spec default(:max_frame_bytes | :max_hello_bytes | :backlog | :send_timeout) :: pos_integer()
+  def default(key), do: Keyword.fetch!(@defaults, key)
+
+  @doc "Binary, length-prefixed (`packet: 4`), capped at `max_frame_bytes:`, passive."
   @spec base(keyword()) :: keyword()
   def base(opts), do: [:binary, packet: 4, packet_size: max_frame(opts), active: false]
 
   @doc "How many connections a listener queues before accepting: `backlog:`, 1,024."
   @spec backlog(keyword()) :: keyword()
-  def backlog(opts), do: [backlog: Keyword.get(opts, :backlog, 1_024)]
+  def backlog(opts), do: [backlog: Keyword.get(opts, :backlog, default(:backlog))]
 
   @doc """
-  A write that can't finish in `send_timeout:` (default `dead_after:`,
-  45 s) closes the socket.
+  A write that can't finish in `send_timeout:` closes the socket. (A
+  connection says it: `dead_after_ms:` unless told otherwise.)
   """
   @spec writes(keyword()) :: keyword()
-  def writes(opts) do
-    timeout = Keyword.get(opts, :send_timeout, Keyword.get(opts, :dead_after, 45_000))
-    [send_timeout: timeout, send_timeout_close: true]
-  end
+  def writes(opts),
+    do: [
+      send_timeout: Keyword.get(opts, :send_timeout, default(:send_timeout)),
+      send_timeout_close: true
+    ]
 
-  @doc "The largest frame once the handshake is done: `max_frame:`, 1 MB."
+  @doc "The largest frame once the handshake is done: `max_frame_bytes:`, 1 MB."
   @spec max_frame(keyword()) :: pos_integer()
-  def max_frame(opts), do: Keyword.get(opts, :max_frame, @max_frame)
+  def max_frame(opts), do: Keyword.get(opts, :max_frame_bytes, default(:max_frame_bytes))
 
   @doc "What `socket:` passes to the socket as it is."
   @spec socket(keyword()) :: keyword()

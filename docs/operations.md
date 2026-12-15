@@ -15,11 +15,19 @@ shop = Hermetic.Authority.issue(authority, "main-street")
 File.write!("main-street.pem", Hermetic.Authority.to_pem(shop))       # goes to that machine
 ```
 
-On each machine, read it back and pass it as `identity:`.
+On each machine, read it back and pass it as `identity:`. A function
+(here `{m, f, a}`) is read in the connection's own process when it starts,
+so the private key never sits in the supervisor's child spec:
 
 ```elixir
-{:ok, identity} = Hermetic.Authority.from_pem(File.read!("main-street.pem"))
-Hermetic.connect(identity: identity, ...)
+defmodule Shop.Keys do
+  def identity do
+    {:ok, identity} = Hermetic.Authority.from_pem(File.read!("main-street.pem"))
+    identity
+  end
+end
+
+{Hermetic.Client, name: Coffee.HQ, identity: {Shop.Keys, :identity, []}, ...}
 ```
 
 An identity file holds that machine's private key. Move it the way you would move a password. The root's key can sign an identity for any name, so it should exist in one place.
@@ -58,9 +66,9 @@ The machine makes a new key and sends the public half.
 
 ```elixir
 %{key: key, public: public} = Hermetic.Authority.key()
-{:ok, {:issued, certificate}} = Hermetic.call(hq, {:renew, public})
-identity = Hermetic.Authority.identity(certificate, key, old_identity.authority)
-# store it, then restart the connection with identity: identity
+{:ok, {:issued, certificate}} = Hermetic.call(Coffee.HQ, {:renew, public})
+identity = Hermetic.Authority.identity(certificate, key, Shop.Keys.identity().authority)
+# store it where Shop.Keys.identity/0 reads it, then restart the client
 ```
 
 The server signs it for the name the connection was authenticated as. Never sign for a name the machine asks for.
@@ -94,6 +102,8 @@ Do them in that order. A client that only knows the old secret can't reach a ser
 
 Don't leave step 3 for later. While any client still lists the old secret, whoever holds that secret can pose as the server to that client, read what it says when it connects, and tell it to stop for good. If the old secret is being changed because it leaked, step 3 is the one that ends the leak.
 
+Give it as `{module, function, arguments}`, or a function of no arguments, that returns the secret or the list: `secret: {System, :fetch_env!, ["RELAY_SECRET"]}`. Each process that proves with it calls it as it starts, so the child spec your supervisor holds, and prints in its reports, has no secret in it. A secret given as the value itself is in that child spec. `identity:` takes a function the same way.
+
 A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a passphrase. Anyone who can reach the port is shown a proof they can test guesses against, so a guessable secret can be guessed. A list with an empty entry, as from an environment variable that isn't set, is refused at start.
 
 ## What gets logged
@@ -113,14 +123,14 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `handshake_timeout` | 10 s | A connection still not proven, or proven and with no `:here` from its client, is closed |
 | `max_calls` | 100 | A call from the other side is answered `:busy` |
 | `max_casts` | 1,000 | Your `cast/2` returns `:busy`; a peer that ignores it is closed |
-| `max_cast_bytes` | 16 MB, or `max_frame` if that is more | Your `cast/2` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
+| `max_cast_bytes` | 16 MB, or `max_frame_bytes` if that is more | Your `cast/2` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
 | `max_waiting` | 10,000 | Your `call/3` (or `sync/2`) returns `:busy` |
-| `max_send_queue` | 8 MB, or `max_frame` if that is more | Your `call/3` or `cast/2` returns `:busy`, nothing queued; replies, acknowledgements and heartbeats are queued anyway, and past twice it the connection is closed as `:overloaded` |
-| `send_timeout` | `dead_after` (45 s) | A write the other side doesn't take is given up, and the connection ends |
-| `call_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
-| `cast_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
-| `max_frame` | 1 MB | The connection is closed |
-| `shutdown_grace` | 5 s | Handlers still running at a stop are killed |
+| `max_send_queue_bytes` | 8 MB, or `max_frame_bytes` if that is more | Your `call/3` or `cast/2` returns `:busy`, nothing queued; replies, acknowledgements and heartbeats are queued anyway, and past twice it the connection is closed as `:overloaded` |
+| `send_timeout` | `dead_after_ms` (45 s) | A write the other side doesn't take is given up, and the connection ends |
+| `call_handler_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
+| `cast_handler_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
+| `max_frame_bytes` | 1 MB | The connection is closed |
+| `shutdown_grace_ms` | 5 s | Handlers still running at a stop are killed |
 
 Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
 

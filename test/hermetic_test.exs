@@ -3,8 +3,8 @@ defmodule HermeticTest do
 
   alias Hermetic.Test.{V1, V2, ServerRouter, ClientRouter}
 
-  @fast [heartbeat: 100, dead_after: 2_000, backoff: {20, 100}]
-  @fast_listener Keyword.delete(@fast, :backoff)
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  @fast_listener Keyword.delete(@fast, :backoff_ms)
 
   # Each side's handlers find this test through assigns: the server's from
   # what authenticate gives, the client's from what it connected with.
@@ -222,7 +222,7 @@ defmodule HermeticTest do
     end
 
     test "a frame over the size limit ends the connection" do
-      {_, port, _} = listen(max_frame: 1_000)
+      {_, port, _} = listen(max_frame_bytes: 1_000)
       {s, _} = raw(port)
 
       :ok =
@@ -411,7 +411,7 @@ defmodule HermeticTest do
           host: "127.0.0.1",
           port: port
         ] ++
-          Keyword.merge(@fast, heartbeat: 50, dead_after: 300)
+          Keyword.merge(@fast, heartbeat_ms: 50, dead_after_ms: 300)
 
       peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
       Hermetic.monitor(peer)
@@ -431,7 +431,7 @@ defmodule HermeticTest do
     # up to shutdown_grace (see the tight tests); with none, it drops
     # them as a connection that drops does.
     test "calls waiting when the connection drops are told at once" do
-      {_listener, port, id} = listen(shutdown_grace: 0)
+      {_listener, port, id} = listen(shutdown_grace_ms: 0)
       peer = connect(port)
 
       task = Task.async(fn -> Hermetic.call(peer, {:slow, 2_000}, 5_000) end)
@@ -508,15 +508,24 @@ defmodule HermeticTest do
       end
     end
 
+    # A warning, once the handler is compiled: the router does not depend
+    # on its handlers at compile time (see test/router_test.exs).
     test "a route to a function that does not exist" do
-      assert_raise CompileError, ~r/revoke_all\/1, which does not exist/, fn ->
-        Code.compile_string("""
-        defmodule HermeticTest.NoFunction do
-          use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
-          cast :revoke, Hermetic.Test.Client, :revoke_all
-        end
-        """)
-      end
+      {_, [warning]} =
+        ExUnit.CaptureIO.with_io(:stderr, fn ->
+          Code.with_diagnostics(fn ->
+            Code.compile_string("""
+            defmodule HermeticTest.NoFunction do
+              use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
+              cast :revoke, Hermetic.Test.Client, :revoke_all
+            end
+            """)
+          end)
+        end)
+        |> elem(0)
+
+      assert warning.message =~ ~r/revoke_all\/1, which does not exist/
+      assert warning.position == 3
     end
 
     test "a contract with a type Hermetic does not know, or a call with no replies" do
