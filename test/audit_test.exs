@@ -101,7 +101,7 @@ defmodule Hermetic.AuditTest do
 
   defp until_call(s) do
     case Wire.recv_term(s, 5_000) do
-      {:ok, {:call, _, _} = call} -> call
+      {:ok, {:call, _, _, _} = call} -> call
       {:ok, _} -> until_call(s)
     end
   end
@@ -160,7 +160,7 @@ defmodule Hermetic.AuditTest do
 
     with {:ok, s} <- :ssl.handshake(s, 2_000),
          {:ok, frame} <- :ssl.recv(s, 0, 2_000),
-         {:hello, 2, _name, print, _nonce} = :erlang.binary_to_term(frame),
+         {:hello, 3, _name, print, _nonce} = :erlang.binary_to_term(frame),
          welcome =
            {:welcome, print, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil},
          :ok <- :ssl.send(s, :erlang.term_to_binary(welcome)),
@@ -177,7 +177,10 @@ defmodule Hermetic.AuditTest do
     # A call that waited in the peer's mailbox past its own timeout, behind
     # a write to a server that had stopped reading, used to be sent when
     # the write let go: asked of the server after its caller had been told
-    # {:error, :timeout} and gone.
+    # {:error, :timeout} and gone. Since writes are a writer process's
+    # (handshake revision 3) the peer is never behind a write: a call to a
+    # server that has stopped reading finds the send queue full and is
+    # told {:error, :busy} at once, and is never sent.
     test "a call whose caller gave up before it was sent is never sent" do
       {port, server} = deaf_server()
 
@@ -190,28 +193,31 @@ defmodule Hermetic.AuditTest do
           host: "127.0.0.1",
           heartbeat: 5_000,
           dead_after: 20_000,
+          max_send_queue: 1_000_000,
           socket: [sndbuf: 4_096]
         )
 
       assert_receive :handshaken, 2_000
       assert eventually(fn -> Hermetic.info(peer).status == :up end)
 
-      # Fill the socket until a write blocks the peer.
-      big = String.duplicate("x", 60_000)
+      # Fill the send queue until a cast is turned away, then with ever
+      # smaller ones, until there is no room for even a small call.
+      for size <- [60_000, 1_000, 0] do
+        note = String.duplicate("x", size)
 
-      for _ <- 1..200 do
-        spawn(fn -> Hermetic.cast(peer, {:note, big}) end)
+        assert Stream.repeatedly(fn -> Hermetic.cast(peer, {:note, note}) end)
+               |> Stream.take(200)
+               |> Enum.find(&(&1 != :ok)) == {:error, :busy}
       end
 
-      assert eventually(fn -> Hermetic.info(peer).status == :unresponsive end, 20)
-
-      assert {:error, :timeout} = Hermetic.call(peer, {:grant, "late.example"}, 100)
+      assert Hermetic.info(peer).status == :up
+      assert {:error, :busy} = Hermetic.call(peer, {:grant, "late.example"}, 100)
 
       send(server, :read)
       assert_receive {:frames, frames}, 30_000
 
-      refute Enum.any?(frames, &match?({:call, _, {:grant, "late.example"}}, &1)),
-             "the call was sent after its caller had been told :timeout"
+      refute Enum.any?(frames, &match?({:call, _, {:grant, "late.example"}, _}, &1)),
+             "the call was sent after its caller had been told :busy"
 
       GenServer.stop(peer)
     end
@@ -226,7 +232,7 @@ defmodule Hermetic.AuditTest do
         :ok = Wire.welcome(s)
         :ok = Wire.send_term(s, Wire.ready())
         # The call arrives, and the connection goes with it unanswered.
-        {:call, _ref, {:grant, "a.example"}} = until_call(s)
+        {:call, _ref, {:grant, "a.example"}, _left} = until_call(s)
         :gen_tcp.close(s)
         :gen_tcp.close(listen)
         send(test, :cut)

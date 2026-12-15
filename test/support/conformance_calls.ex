@@ -100,7 +100,7 @@ defmodule Hermetic.Conformance.Calls do
   defp act(_, _, _, %{"a" => a}, _before, _now, tables)
        when a in ~w(Connect ClientUp Drop Stop Issue Expire GiveUp CallerExit RequestDown
                     RequestLate CallerDie DeliverRun DeliverBusy HandlerFinish HandlerDie
-                    HandleAnswer HandleDown),
+                    HandleAnswer HandleDown DeliverCancel HandlerDeadline),
        do: {:ok, tables}
 
   defp act(_, _, _, action, _before, _now, _tables),

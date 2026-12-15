@@ -32,7 +32,7 @@ defmodule Hermetic.Listener do
 
   alias Hermetic.Listener.{Acceptor, Registrar}
 
-  @spec start_link(Hermetic.Sealed.t() | keyword()) :: Supervisor.on_start()
+  @spec start_link(struct() | keyword()) :: Supervisor.on_start()
   def start_link(%Hermetic.Sealed{} = sealed), do: start_link(Hermetic.Sealed.open(sealed))
 
   def start_link(opts) do
@@ -166,7 +166,7 @@ defmodule Hermetic.Listener.Registrar do
     Peer.check!(Keyword.put(opts, :role, :server))
     limits = Peer.limits!(opts)
 
-    case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
+    case listen(kind, opts, sup) do
       {:ok, listen} ->
         # Asked once, while the socket is surely open: where it listens
         # doesn't change, and a socket closing later would answer with an
@@ -199,6 +199,46 @@ defmodule Hermetic.Listener.Registrar do
       {:error, reason} ->
         {:stop, reason}
     end
+  end
+
+  # A listener killed outright is started again by its supervisor at
+  # once, and what it held (the port, the path, the address) is let go a
+  # moment later, when the last of it has noticed and gone. Three quick
+  # tries would then be three failures, and a supervisor that gives up.
+  # So each listener says what it was asked to listen at, and under which
+  # supervisor; one that finds its address in use, held by a listener
+  # whose supervisor is dead, waits for it to go, this long at most. An
+  # address anything else holds is an error at once.
+  @address_ms 2_000
+  @address_step 10
+
+  defp listen(kind, opts, sup, left \\ @address_ms) do
+    asked = {kind, Keyword.get(opts, :port, 0), Keyword.take(opts, [:ip, :address, :path])}
+
+    case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
+      {:ok, listen} ->
+        {:ok, _} = Elixir.Registry.register(Hermetic.Listening, asked, sup)
+        {:ok, listen}
+
+      {:error, :eaddrinuse} = taken ->
+        if left > 0 and going?(asked) do
+          Process.sleep(@address_step)
+          listen(kind, opts, sup, left - @address_step)
+        else
+          taken
+        end
+
+      error ->
+        error
+    end
+  end
+
+  # Whether a listener of this BEAM's, asked for the same, is on its way
+  # out: its supervisor dead, and itself not yet.
+  defp going?(asked) do
+    Hermetic.Listening
+    |> Elixir.Registry.lookup(asked)
+    |> Enum.any?(fn {_registrar, sup} -> not Process.alive?(sup) end)
   end
 
   @impl true

@@ -46,7 +46,8 @@ defmodule Hermetic.Test.Proxy do
        mode: :pass,
        delay: 0,
        links: %{},
-       held: []
+       held: [],
+       late: %{}
      }}
   end
 
@@ -71,7 +72,11 @@ defmodule Hermetic.Test.Proxy do
   end
 
   def handle_call({:mode, :pass}, _from, state) do
-    for {socket, frame} <- Enum.reverse(state.held), do: forward(state, socket, frame)
+    state =
+      Enum.reduce(Enum.reverse(state.held), state, fn {socket, frame}, state ->
+        forward(state, socket, frame)
+      end)
+
     {:reply, :ok, %{state | mode: :pass, held: []}}
   end
 
@@ -98,15 +103,24 @@ defmodule Hermetic.Test.Proxy do
 
     case {state.mode, Map.fetch(state.links, from)} do
       {_, :error} -> {:noreply, state}
-      {:pass, {:ok, to}} -> forward(state, to, frame) && {:noreply, state}
+      {:pass, {:ok, to}} -> {:noreply, forward(state, to, frame)}
       {:stall, {:ok, to}} -> {:noreply, %{state | held: [{to, frame} | state.held]}}
       {:blackhole, {:ok, _}} -> {:noreply, state}
     end
   end
 
-  def handle_info({:send, to, frame}, state) do
-    if Map.has_key?(state.links, to), do: :gen_tcp.send(to, frame)
-    {:noreply, state}
+  # A timer says only that one frame for `to` is due: the frame sent is
+  # the oldest waiting, so frames keep their order, as TCP keeps it, even
+  # when two timers set in the same millisecond fire the other way round.
+  def handle_info({:due, to}, state) do
+    case Map.get(state.late, to, []) do
+      [frame | rest] ->
+        if Map.has_key?(state.links, to), do: :gen_tcp.send(to, frame)
+        {:noreply, %{state | late: Map.put(state.late, to, rest)}}
+
+      [] ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({:tcp_closed, socket}, state) do
@@ -123,10 +137,15 @@ defmodule Hermetic.Test.Proxy do
   def handle_info(_message, state), do: {:noreply, state}
 
   # With a delay, frames go out in order after it; without, at once.
-  defp forward(%{delay: 0}, to, frame), do: :gen_tcp.send(to, frame) || true
+  defp forward(%{delay: 0} = state, to, frame) do
+    :gen_tcp.send(to, frame)
+    state
+  end
 
-  defp forward(%{delay: ms}, to, frame),
-    do: Process.send_after(self(), {:send, to, frame}, ms) && true
+  defp forward(%{delay: ms} = state, to, frame) do
+    Process.send_after(self(), {:due, to}, ms)
+    %{state | late: Map.update(state.late, to, [frame], &(&1 ++ [frame]))}
+  end
 
   defp close(socket), do: :gen_tcp.close(socket) || true
 end

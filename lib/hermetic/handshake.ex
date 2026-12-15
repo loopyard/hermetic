@@ -8,17 +8,21 @@ defmodule Hermetic.Handshake do
 
   ## On the wire
 
-      client -> server   {:hello, 2, contract_name, fingerprint, nonce}
+      client -> server   {:hello, 3, contract_name, fingerprint, nonce}
       server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
       client -> server   {:proof, proof, bytes of {hello, shape | nil, instance, window}}
       server -> client   {:ready, bytes of {shape | nil, window}, proof}
                          | {:refused, reason} | {:refused, :replaced, proof}
 
+  where `window` is `{max_casts, max_cast_bytes}`: how many casts, and
+  how many bytes of them as they come on the wire, the side that says it
+  holds unhandled (`Hermetic.Casts`).
+
   and once the connection is up, one frame more is proven:
 
       server -> client   {:replaced, proof}
 
-  The `2` is the handshake's own revision. Each hello travels as the bytes
+  The `3` is the handshake's own revision. Each hello travels as the bytes
   of its term, so its proof can be checked before it is decoded. Until the
   handshake is done, frames are capped at `max_hello` (64 KB), and nothing
   from a side that hasn't proven itself is decoded: its frames are read as
@@ -27,12 +31,15 @@ defmodule Hermetic.Handshake do
   Every proof is an HMAC-SHA256 with the shared `secret:` over a label,
   the transcript T, and the bytes the frame carries:
   `hmac(secret, "hermetic " <> label <> <<0>> <> <<byte_size(T)::32>> <> T <> bytes)`.
-  T is the canonical bytes (`Hermetic.Canonical`) of the contract's name,
-  the client's and the server's fingerprints, the client's and the
-  server's nonces, and over TLS the TLS session's exporter
-  (`Hermetic.Transport.binding/1`; empty otherwise). So no proof can be
-  replayed into another handshake, a relay can't swap a fingerprint, and
-  over TLS a proof made on one connection is no use on another. Each
+  T is the canonical bytes (`Hermetic.Canonical`) of the handshake's
+  revision, the contract's name, the client's and the server's
+  fingerprints, the client's and the server's nonces, and over TLS the
+  TLS session's exporter (`Hermetic.Transport.binding/1`; empty
+  otherwise). So no proof can be replayed into another handshake, a
+  relay can't swap a fingerprint, over TLS a proof made on one
+  connection is no use on another, and no proof made under one revision
+  passes under another: a later revision can't be talked down to this
+  one. Each
   label is used for one frame only, so no proof passes as another's.
   Without a secret there are no proofs: each is `nil`, and anything is
   accepted.
@@ -94,16 +101,23 @@ defmodule Hermetic.Handshake do
   @connect_ms 5_000
   @hello_ms 5_000
 
-  # The handshake's own revision, first in the client's hello. A change to
-  # the handshake gets a new number, and a peer that doesn't know it is
-  # refused (`:handshake`) instead of misread.
-  @revision 2
+  # The handshake's own revision, first in the client's hello and first in
+  # T, so every proof covers it. A change to the handshake, or to what
+  # either side says once it is up, gets a new number, and a peer that
+  # doesn't know it is refused (`:handshake`) instead of misread.
+  #   2: the window of casts is a count.
+  #   3: the window is {count, bytes}; calls carry their deadline and can
+  #      be cancelled ({:call, ref, message, left}, {:cancel, ref}); the
+  #      revision is in T.
+  @revision 3
   @any 0xFFFFFFFF
 
   @typedoc "What both sides' proofs cover: canonical bytes, see the moduledoc."
   @type transcript :: binary()
   @typedoc "Which messages the two sides speak: all, or those both shapes describe alike."
   @type shared :: :all | MapSet.t(atom())
+  @typedoc "How many casts, and how many bytes of them, a side says it holds unhandled."
+  @type window :: {pos_integer(), pos_integer()}
   @typedoc "The server's side effects, run once the client has proven itself."
   @type callbacks :: %{
           authenticate: (map() -> {:ok, term(), map()} | {:error, term()}),
@@ -136,7 +150,7 @@ defmodule Hermetic.Handshake do
              shared: shared(),
              their_hello: map(),
              transcript: transcript(),
-             window: pos_integer(),
+             window: window(),
              secret: non_neg_integer()
            }}
           | {:error, term()}
@@ -228,17 +242,22 @@ defmodule Hermetic.Handshake do
   defp ready(contract, false, shape) when shape != nil, do: Contract.shared(contract, shape)
   defp ready(_contract, _same, _shape), do: {:error, :not_ready}
 
-  # How many casts this side holds unhandled (`max_casts:`): the window
-  # the other side's casts keep within (`Hermetic.Casts`). Each side says
-  # its own, under its proof. A side that says none is taken at the
-  # default.
+  # How many casts, and how many bytes of them, this side holds unhandled
+  # (`max_casts:`, `max_cast_bytes:`): the window the other side's casts
+  # keep within (`Hermetic.Casts`). Each side says its own, under its
+  # proof; the other keeps within the smaller of it and its own limits.
   @max_window 1_000_000
-  defp window(opts), do: Keyword.get(opts, :max_casts, 1_000)
+  @max_window_bytes Hermetic.Options.max_window_bytes()
+  defp window(opts),
+    do: {Keyword.get(opts, :max_casts, 1_000), Keyword.get(opts, :max_cast_bytes, 16 * 1_048_576)}
 
-  defp windowed({shape, window})
-       when is_integer(window) and window > 0 and window <= @max_window,
-       do: {:ok, shape, window}
+  defguardp window?(window)
+            when is_tuple(window) and tuple_size(window) == 2 and
+                   is_integer(elem(window, 0)) and elem(window, 0) > 0 and
+                   elem(window, 0) <= @max_window and is_integer(elem(window, 1)) and
+                   elem(window, 1) > 0 and elem(window, 1) <= @max_window_bytes
 
+  defp windowed({shape, window}) when window?(window), do: {:ok, shape, window}
   defp windowed(_said), do: {:error, :not_ready}
 
   # Read as bytes: the server hasn't proven itself yet, so nothing of its
@@ -308,7 +327,7 @@ defmodule Hermetic.Handshake do
              id: term(),
              assigns: map(),
              transcript: transcript(),
-             window: pos_integer(),
+             window: window(),
              secret: non_neg_integer()
            }}
           | {:refuse, tuple(), atom()}
@@ -420,8 +439,7 @@ defmodule Hermetic.Handshake do
   defp opened(bytes) do
     case Codec.decode(bytes) do
       {:ok, {hello, shape, instance, window}}
-      when is_binary(instance) and byte_size(instance) <= 32 and is_integer(window) and
-             window > 0 and window <= @max_window ->
+      when is_binary(instance) and byte_size(instance) <= 32 and window?(window) ->
         {:ok, {hello, shape, instance, window}}
 
       {:ok, _} ->
@@ -457,15 +475,17 @@ defmodule Hermetic.Handshake do
 
   # ---- proofs ----
 
-  # What both proofs cover: the contract's name, both fingerprints, both
-  # nonces, and, over TLS, the TLS session itself. Each side's proof also
+  # What both proofs cover: the handshake's revision, the contract's name,
+  # both fingerprints, both nonces, and, over TLS, the TLS session itself.
+  # The revision, so a proof made under one is no use under another. Each side's proof also
   # covers what it sends with it (its hello, and the client's shape). So a
   # proof can't be replayed into another handshake, a relay can't swap a
   # fingerprint, and over TLS a proof made on one connection is no use on
   # another.
   defp transcript(t, name, client_print, server_print, client_nonce, server_nonce) do
     Canonical.encode(
-      {name, client_print, server_print, client_nonce, server_nonce, Transport.binding(t)}
+      {@revision, name, client_print, server_print, client_nonce, server_nonce,
+       Transport.binding(t)}
     )
   end
 

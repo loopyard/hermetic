@@ -22,6 +22,12 @@ defmodule Hermetic.Telemetry do
       Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:id`,
       `:what` (`:call` or `:cast`), `:message`, `:reason` (`:raised` or
       `:bad_reply`).
+    * `[:hermetic, :handler, :timeout]`: a handler of this side's ran past
+      its time and was stopped: a call's past its caller's deadline or
+      `call_timeout:`, a cast's past `cast_timeout:` (which also closes
+      the connection as `:stuck`). Measurements: `%{count: 1}`.
+      Metadata: `:name`, `:role`, `:id`, `:what` (`:call` or `:cast`),
+      `:message`.
   """
 
   @doc false
@@ -76,6 +82,16 @@ defmodule Hermetic.Telemetry do
       [:hermetic, :handler, :failed],
       %{count: 1},
       meta(state, %{what: what, message: message, reason: reason})
+    )
+  end
+
+  @doc false
+  @spec timeout(map(), :call | :cast, atom() | nil) :: :ok
+  def timeout(state, what, message) do
+    :telemetry.execute(
+      [:hermetic, :handler, :timeout],
+      %{count: 1},
+      meta(state, %{what: what, message: message})
     )
   end
 

@@ -63,7 +63,7 @@ defmodule Hermetic.HardeningTest do
     test "a compressed hello is refused and the connection closed, uninflated" do
       {_listener, port} = listen([])
       {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-      hello = {:hello, 2, "greeting", :binary.copy(<<0>>, 10_000_000), <<0::256>>}
+      hello = {:hello, 3, "greeting", :binary.copy(<<0>>, 10_000_000), <<0::256>>}
       :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello, compressed: 9))
       assert {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
       assert {:refused, :compressed} = :erlang.binary_to_term(frame)
@@ -160,7 +160,7 @@ defmodule Hermetic.HardeningTest do
         s = Wire.open(port)
         nonce = :crypto.strong_rand_bytes(32)
         hello = :erlang.term_to_binary(Wire.said(%{id: "node-1"}))
-        :ok = Wire.send_term(s, {:hello, 2, "greeting", fingerprint, nonce})
+        :ok = Wire.send_term(s, {:hello, 3, "greeting", fingerprint, nonce})
 
         {:ok, frame} = :gen_tcp.recv(s, 0, 1_000)
         refute :binary.match(frame, @secret) != :nomatch
@@ -168,7 +168,7 @@ defmodule Hermetic.HardeningTest do
 
         transcript =
           Hermetic.Canonical.encode(
-            {"greeting", fingerprint, fingerprint, nonce, server_nonce, <<>>}
+            {3, "greeting", fingerprint, fingerprint, nonce, server_nonce, <<>>}
           )
 
         framed = [<<byte_size(transcript)::32>>, transcript]

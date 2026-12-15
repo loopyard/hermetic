@@ -87,7 +87,7 @@ defmodule Hermetic.SecurityTest do
       {fake, port} = fake_server()
       client = dial(port, secret: @secret)
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
-      {:ok, {:hello, 2, _, print, _}} = Wire.recv_term(s)
+      {:ok, {:hello, 3, _, print, _}} = Wire.recv_term(s)
 
       welcome =
         {:welcome, print, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), <<1>>}
@@ -136,7 +136,7 @@ defmodule Hermetic.SecurityTest do
       # The server closes as soon as it reads the length, so the write may
       # be cut short, and the close may come as a reset.
       s = Wire.open(port)
-      _ = Wire.send_term(s, {:hello, 2, "demo", their, :crypto.strong_rand_bytes(32)})
+      _ = Wire.send_term(s, {:hello, 3, "demo", their, :crypto.strong_rand_bytes(32)})
       assert {:error, reason} = :gen_tcp.recv(s, 0, 2_000)
       assert reason in [:closed, :econnreset]
       assert eventually(fn -> server_peers(listener) == [] end)
@@ -157,7 +157,7 @@ defmodule Hermetic.SecurityTest do
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
       {:ok, frame} = :gen_tcp.recv(s, 0, 2_000)
       refute frame =~ "relay-sjc-7"
-      assert {:hello, 2, "greeting", print, _nonce} = :erlang.binary_to_term(frame)
+      assert {:hello, 3, "greeting", print, _nonce} = :erlang.binary_to_term(frame)
 
       welcome =
         {:welcome, print, :erlang.term_to_binary(%{site: "x"}), :crypto.strong_rand_bytes(32),
@@ -176,8 +176,8 @@ defmodule Hermetic.SecurityTest do
 
       {:ok, c} = :gen_tcp.accept(fake, 2_000)
       up = Wire.open(real)
-      {:ok, {:hello, 2, name, _print, nonce}} = Wire.recv_term(c)
-      :ok = Wire.send_term(up, {:hello, 2, name, Wire.print(V2), nonce})
+      {:ok, {:hello, 3, name, _print, nonce}} = Wire.recv_term(c)
+      :ok = Wire.send_term(up, {:hello, 3, name, Wire.print(V2), nonce})
 
       # The real server's welcome, passed on: its proof covers the
       # fingerprint it saw, which isn't the one the client sent.
@@ -245,7 +245,7 @@ defmodule Hermetic.SecurityTest do
           hello: %{id: "node-1"}
         )
 
-      assert_receive {:relayed, {:ok, {:hello, 2, _, _, _}}, {:ok, {:welcome, _, _, _, _}},
+      assert_receive {:relayed, {:ok, {:hello, 3, _, _, _}}, {:ok, {:welcome, _, _, _, _}},
                       proof},
                      3_000
 

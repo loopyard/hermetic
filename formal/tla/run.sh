@@ -60,31 +60,49 @@ dead() {
 
 # --- Peer.tla ---
 # Client asks, MaxWaiting = |Calls|: the table never fills; no caller
-# exits; the client peer never goes (only servers stop).
-tlc Peer.cfg pass Peer.tla "RequestBusy CallerDie CallerGone CallerExit"
+# exits; the client peer never goes (only servers stop). Without cancels
+# and deadlines (Stops = FALSE) these three keep to three connections.
+tlc Peer.cfg pass Peer.tla "RequestBusy CallerDie CallerGone CallerExit DeliverCancel HandlerDeadline"
 # Server asks: the same, but a server peer can go with a request in its mailbox.
-tlc PeerServerAsks.cfg pass Peer.tla "RequestBusy CallerDie CallerGone"
+tlc PeerServerAsks.cfg pass Peer.tla "RequestBusy CallerDie CallerGone DeliverCancel HandlerDeadline"
 # The call table at its limit, with callers that exit.
-tlc PeerCalls.cfg pass Peer.tla "CallerExit"
+tlc PeerCalls.cfg pass Peer.tla "CallerExit DeliverCancel HandlerDeadline"
+# Cancels and handler deadlines, two connections. To stay small no caller
+# exits, so the cancel is the timed-out caller's (a caller that exits
+# sends the same frame; the traces take that path); the table never
+# fills; client asks: the client peer never goes.
+tlc PeerStops.cfg pass Peer.tla "RequestBusy CallerDie CallerGone CallerExit"
+# Server asks: refs restart on each connection.
+tlc PeerStopsServer.cfg pass Peer.tla "RequestBusy CallerDie CallerGone"
 tlc PeerBroken.cfg C2 Peer.tla
 tlc PeerC3Red.cfg C3Red Peer.tla
+tlc PeerStopsBroken.cfg CancelOwn Peer.tla
 
 # --- Casts.tla ---
 # An honest sender and receiver on an in-order link: no gap, no overload,
 # no bad ack (the receiver never says a number it could not have).
-tlc Casts.cfg pass Casts.tla "LoseFrame RGap ROverloaded RBeatGap SAckBad"
+# Casts of 1 or 2 bytes against a byte window of 2: busy by bytes too,
+# never too big.
+tlc Casts.cfg pass Casts.tla "LoseFrame RGap ROverloaded RBeatGap SAckBad CastTooBig"
 # The same over three connections, without heartbeats (to keep it small).
-tlc Casts3.cfg pass Casts.tla "LoseFrame RGap ROverloaded RBeatGap SAckBad SBeat RBeat RBeatOk"
+tlc Casts3.cfg pass Casts.tla "LoseFrame RGap ROverloaded RBeatGap SAckBad SBeat RBeat RBeatOk CastTooBig"
 # The connection stays up: nothing ends.
-tlc CastsUp.cfg pass Casts.tla "Drop LoseFrame SNotice SStop RNotice RStop RGap ROverloaded RBeatGap SAckBad"
+tlc CastsUp.cfg pass Casts.tla "Drop LoseFrame SNotice SStop RNotice RStop RGap ROverloaded RBeatGap SAckBad CastTooBig"
 # One cast frame may be lost: gaps, found by the next cast or the heartbeat.
-tlc CastsGap.cfg pass Casts.tla "ROverloaded SAckBad"
-# (CastsGapLive has 2 casts and a window of 2, so it is never busy: smaller.)
-tlc CastsGapLive.cfg pass Casts.tla "CastBusy ROverloaded SAckBad"
+tlc CastsGap.cfg pass Casts.tla "ROverloaded SAckBad CastTooBig"
+# (CastsGapLive has 2 casts and a window of 2, so it is busy only by bytes: smaller.)
+tlc CastsGapLive.cfg pass Casts.tla "ROverloaded SAckBad CastTooBig"
 # A sender that ignores the window is never busy; the receiver overloads.
-tlc CastsGreedy.cfg pass Casts.tla "CastBusy LoseFrame RGap RBeatGap SAckBad"
+tlc CastsGreedy.cfg pass Casts.tla "CastBusy CastTooBig LoseFrame RGap RBeatGap SAckBad"
+# The receiver announces more than the sender's own limits, and a cast can
+# be bigger than the sender's whole byte window: it keeps to its own, and
+# says toobig. One connection, to stay small.
+tlc CastsOwn.cfg pass Casts.tla "LoseFrame RGap ROverloaded RBeatGap SAckBad"
 tlc CastsGapSeen.cfg NoGap Casts.tla
 tlc CastsGapNoBeat.cfg temporal Casts.tla
 tlc CastsA3Red.cfg A3Red Casts.tla
 tlc CastsAckOnReceipt.cfg A2 Casts.tla
+# L5's control: a sender that keeps to the count and not the bytes is
+# closed as overloaded.
+tlc CastsIgnoreBytes.cfg NeverOverloaded Casts.tla
 exit $status

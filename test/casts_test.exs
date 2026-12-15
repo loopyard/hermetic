@@ -72,9 +72,15 @@ defmodule Hermetic.CastsTest do
       ])
 
     print = Greeting.__hermetic__(:fingerprint)
-    put(s, {:hello, 2, "greeting", print, :crypto.strong_rand_bytes(32)})
+    put(s, {:hello, 3, "greeting", print, :crypto.strong_rand_bytes(32)})
     {:welcome, _, _, _, _} = get(s)
-    put(s, {:proof, nil, :erlang.term_to_binary({%{id: "raw"}, nil, "raw-run", 1_000})})
+
+    put(
+      s,
+      {:proof, nil,
+       :erlang.term_to_binary({%{id: "raw"}, nil, "raw-run", Hermetic.Test.Wire.window()})}
+    )
+
     {:ready, _, _} = get(s)
     s
   end
@@ -236,7 +242,7 @@ defmodule Hermetic.CastsTest do
       refute_received {:shouted, "5"}
     end
 
-    test "each side keeps to the other's window, not its own" do
+    test "each side keeps to the other's window when it is smaller than its own" do
       # The server holds 2; the client, left at 1,000, is told at 2.
       listener = listen(150, max_casts: 2)
       peer = dial(listener)

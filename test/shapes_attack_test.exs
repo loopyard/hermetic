@@ -87,7 +87,7 @@ end
 
 defmodule Hermetic.ShapesAttackTest do
   @moduledoc """
-  Attacks on contract-shape negotiation (handshake revision 2).
+  Attacks on contract-shape negotiation (handshake revision 3).
 
   Tests tagged `@tag :red` fail against the code at 22845e0: each is a
   bug, with the attack and its impact in a comment. The rest are probes
@@ -429,7 +429,7 @@ defmodule Hermetic.ShapesAttackTest do
       shape = V1.__hermetic__(:shape)
       theirs = update_in(shape["messages"], &Map.take(&1, ["boom"]))
       assert {s, {:ready, ^shape}} = Wire.handshake(port, contract: V1, print: "x", shape: theirs)
-      assert {:fail, 0, :refused} = ask(s, {:call, 0, {:grant, "a"}})
+      assert {:fail, 0, :refused} = ask(s, {:call, 0, {:grant, "a"}, nil})
     end
 
     test "with a secret, a stranger's shape is never decoded", %{} do
@@ -462,7 +462,7 @@ defmodule Hermetic.ShapesAttackTest do
 
       for ready <- readies do
         {:ok, s} = :gen_tcp.accept(fake, 5_000)
-        {:ok, {:hello, 2, _, _, _}} = Wire.recv_term(s, 2_000)
+        {:ok, {:hello, 3, _, _, _}} = Wire.recv_term(s, 2_000)
 
         :ok =
           Wire.send_term(
@@ -485,7 +485,7 @@ defmodule Hermetic.ShapesAttackTest do
       {fake, port} = fake_server()
       client = dial(port, contract: V1)
       {:ok, s} = :gen_tcp.accept(fake, 5_000)
-      {:ok, {:hello, 2, _, print, _}} = Wire.recv_term(s, 2_000)
+      {:ok, {:hello, 3, _, print, _}} = Wire.recv_term(s, 2_000)
 
       :ok =
         Wire.send_term(
@@ -535,7 +535,7 @@ defmodule Hermetic.ShapesAttackTest do
   end
 
   # ------------------------------------------------------------------
-  # Fuzz: revision-2 handshake frames, with hostile shapes, at each step.
+  # Fuzz: revision-3 handshake frames, with hostile shapes, at each step.
   # ------------------------------------------------------------------
 
   describe "fuzz" do
@@ -576,9 +576,9 @@ defmodule Hermetic.ShapesAttackTest do
 
         case Wire.recv_term(s) do
           {:ok, {:ready, bytes, _}} ->
-            assert {theirs, window} = :erlang.binary_to_term(bytes)
+            assert {theirs, {count, room}} = :erlang.binary_to_term(bytes)
             assert theirs == nil or theirs == mine
-            assert is_integer(window) and window > 0
+            assert is_integer(count) and count > 0 and is_integer(room) and room > 0
 
           {:ok, {:refused, r}} ->
             assert is_atom(r)
@@ -632,7 +632,7 @@ defmodule Hermetic.ShapesAttackTest do
               max_runs: @runs
             ) do
         {:ok, s} = :gen_tcp.accept(fake, 5_000)
-        {:ok, {:hello, 2, _, _, _}} = Wire.recv_term(s, 2_000)
+        {:ok, {:hello, 3, _, _, _}} = Wire.recv_term(s, 2_000)
 
         :ok =
           Wire.send_term(

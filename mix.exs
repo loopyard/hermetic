@@ -13,7 +13,27 @@ defmodule Hermetic.MixProject do
       # `MIX_ENV=laws mix test` runs them.
       test_paths: if(Mix.env() == :laws, do: ["laws"], else: ["test"]),
       deps: deps(),
-      dialyzer: [plt_add_apps: [:mix, :ex_unit], flags: [:error_handling, :unknown]]
+      dialyzer: [
+        plt_add_apps: [:mix, :ex_unit],
+        flags: [:error_handling, :unknown],
+        # Inside _build (already ignored), in one directory CI can cache.
+        plt_core_path: "_build/plts",
+        plt_local_path: "_build/plts"
+      ],
+      docs: [
+        main: "readme",
+        extras: ["README.md" | Path.wildcard("docs/*.md")],
+        # Internal modules the docs name on purpose, without a page to link to.
+        skip_code_autolink_to: [
+          "Hermetic.Callback",
+          "Hermetic.Frame",
+          "Hermetic.Sealed",
+          "Hermetic.Sealed.t/0",
+          "Hermetic.Listener.Acceptor",
+          "Hermetic.Listener.Registrar",
+          "Hermetic.Codec.valid?/2"
+        ]
+      ]
     ]
   end
 
@@ -31,7 +51,8 @@ defmodule Hermetic.MixProject do
       {:telemetry, "~> 1.2"},
       {:stream_data, "~> 1.1", only: :test},
       {:lynx, "~> 0.3.1", only: :laws},
-      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false}
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false}
     ]
   end
 end

@@ -17,8 +17,8 @@ run all of them before merging to `main`.
 | Docs | `mix docs --warnings-as-errors` | |
 | Laws | `MIX_ENV=laws mix deps.get && MIX_ENV=laws mix test` | Lean, through `elan` |
 | Trace replay | `mix test test/conformance_casts_test.exs test/conformance_calls_test.exs test/conformance_mutants_test.exs` | |
-| Models | `JAVA=java formal/tla/run.sh` (about 13 minutes; `run.sh Casts` for one family) | Java |
-| Handshake | `formal/handshake/run.sh` (long; name a mode to run one) | `tamarin-prover` 1.12.0 |
+| Models | `formal/tla/run.sh` (about 35 minutes; `run.sh Casts` for one family; `JAVA=...` picks the Java) | Java |
+| Handshake | `formal/handshake/run.sh` (about 25 minutes; name a mode to run one) | `tamarin-prover` 1.12.0 |
 | Example | `elixir examples/coffee.exs` | |
 | Fuzz, longer | `FUZZ_RUNS=1000 mix test test/fuzz_test.exs test/shapes_attack_test.exs` | |
 

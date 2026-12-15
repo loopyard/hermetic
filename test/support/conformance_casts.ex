@@ -9,21 +9,33 @@ defmodule Hermetic.Conformance.Casts do
   every step the abstraction (`check/3`) must equal the model's state:
 
       sender.next     = next          sender.acked = lastAcked
-      sender.unacked  = unacked       (as [{n, c}], oldest first)
+      sender.unacked  = unacked       (as [{n, c, sz}], oldest first)
+      sender.used     = Bytes(unacked)
+      sender.window   = SW            sender.bytes = SB
       receiver[e].received = received[e]
       receiver[e].handled  = handledSeq[e]
       receiver[e].told     = lastAckSent[e]
+      receiver[e].sizes    = the sizes of inbox[e], oldest first
+      receiver[e].used     = Bytes(inbox[e])
   """
 
   import Hermetic.Conformance, only: [walk: 3, same: 4, at: 2]
 
   def replay(trace, constants, impl) do
-    w = constants["W"]
-    honest = constants["Honest"]
+    # The window as each side holds it: the receiver its own, the sender
+    # the smaller of that and its own limits.
+    w = %{
+      w: constants["W"],
+      wb: constants["WB"],
+      sw: min(constants["W"], constants["OwnW"]),
+      sb: min(constants["WB"], constants["OwnWB"])
+    }
+
+    honest = constants["Honest"] and constants["HonestBytes"]
 
     walk(trace, %{s: nil, r: %{}}, fn action, before, now, acc ->
       with {:ok, acc} <- act(impl, w, honest, action, before, now, acc) do
-        check(impl, now, acc)
+        check(impl, w, now, acc)
       end
     end)
   end
@@ -35,31 +47,35 @@ defmodule Hermetic.Conformance.Casts do
   # Dial and handshake: both sides start again.
   defp act(impl, w, _, %{"a" => "Connect"}, _before, now, acc) do
     e = now["sEp"]
-    {:ok, %{acc | s: impl.sender(w), r: Map.put(acc.r, e, impl.receiver(w))}}
+    {:ok, %{acc | s: impl.sender(w.sw, w.sb), r: Map.put(acc.r, e, impl.receiver(w.w, w.wb))}}
   end
 
   # The peer answers :disconnected before Hermetic.Casts is asked.
   defp act(_, _, _, %{"a" => "CastDown"}, before, _now, acc),
     do: same("cast while down", "down", before["sSt"], acc)
 
-  defp act(impl, _, _, %{"a" => "CastBusy"}, _before, _now, acc),
-    do: same("Casts.next/1 at a full window", {:error, :busy}, impl.next(acc.s), acc)
+  defp act(impl, _, _, %{"a" => "CastBusy", "sz" => sz}, _before, _now, acc),
+    do: same("Casts.next/2 of #{sz} at a full window", {:error, :busy}, impl.next(acc.s, sz), acc)
+
+  defp act(impl, _, _, %{"a" => "CastTooBig", "sz" => sz}, _before, _now, acc),
+    do: same("Casts.next/2 of #{sz}", {:error, :too_big}, impl.next(acc.s, sz), acc)
 
   # A sender that ignores the window (Honest = FALSE) sends anyway; the
-  # code must still say whether the window was full.
-  defp act(impl, w, honest, %{"a" => "CastSend"}, before, now, acc) do
-    %{"n" => n, "c" => c} = List.last(now["unacked"])
-    full = length(before["unacked"]) >= w
+  # code must still say whether it would have been busy or too big.
+  defp act(impl, w, honest, %{"a" => "CastSend", "sz" => sz}, before, now, acc) do
+    %{"n" => n, "c" => c, "sz" => ^sz} = List.last(now["unacked"])
+    held = bytes(before["unacked"])
 
     expected =
       cond do
         honest -> {:ok, n}
-        full -> {:error, :busy}
+        sz > w.sb -> {:error, :too_big}
+        length(before["unacked"]) >= w.sw or held + sz > w.sb -> {:error, :busy}
         true -> {:ok, n}
       end
 
-    with {:ok, acc} <- same("Casts.next/1", expected, impl.next(acc.s), acc) do
-      {:ok, %{acc | s: impl.sent(acc.s, n, c)}}
+    with {:ok, acc} <- same("Casts.next/2 of #{sz}", expected, impl.next(acc.s, sz), acc) do
+      {:ok, %{acc | s: impl.sent(acc.s, n, c, sz)}}
     end
   end
 
@@ -104,21 +120,21 @@ defmodule Hermetic.Conformance.Casts do
     do: {:ok, %{acc | r: Map.delete(acc.r, e)}}
 
   defp act(impl, _, _, %{"a" => "RTake", "e" => e}, before, _now, acc) do
-    n = hd(at(before["toR"], e))["n"]
+    %{"n" => n, "sz" => sz} = hd(at(before["toR"], e))
 
-    case impl.arrived(Map.fetch!(acc.r, e), n) do
+    case impl.arrived(Map.fetch!(acc.r, e), n, sz) do
       {:ok, r} -> {:ok, %{acc | r: Map.put(acc.r, e, r)}}
-      other -> {:error, "Casts.arrived/2 of #{n}", {:ok, :_}, other}
+      other -> {:error, "Casts.arrived/3 of #{n}, #{sz} bytes", {:ok, :_}, other}
     end
   end
 
   defp act(impl, _, _, %{"a" => a, "e" => e}, before, _now, acc)
        when a in ["RGap", "ROverloaded"] do
-    n = hd(at(before["toR"], e))["n"]
+    %{"n" => n, "sz" => sz} = hd(at(before["toR"], e))
     expected = {:error, if(a == "RGap", do: :gap, else: :overloaded)}
-    actual = impl.arrived(Map.fetch!(acc.r, e), n)
+    actual = impl.arrived(Map.fetch!(acc.r, e), n, sz)
 
-    with {:ok, acc} <- same("Casts.arrived/2 of #{n}", expected, actual, acc),
+    with {:ok, acc} <- same("Casts.arrived/3 of #{n}, #{sz} bytes", expected, actual, acc),
          do: {:ok, %{acc | r: Map.delete(acc.r, e)}}
   end
 
@@ -181,28 +197,41 @@ defmodule Hermetic.Conformance.Casts do
 
   # ---- the abstraction ----
 
-  defp check(impl, now, acc) do
-    with {:ok, acc} <- check_sender(impl, now, acc) do
+  # The bytes of a sequence of the model's [n, c, sz].
+  defp bytes(q), do: Enum.sum(for %{"sz" => sz} <- q, do: sz)
+
+  defp check(impl, w, now, acc) do
+    with {:ok, acc} <- check_sender(impl, w, now, acc) do
       check_receivers(now, acc)
     end
   end
 
-  defp check_sender(_impl, %{"sSt" => "down"}, %{s: nil} = acc), do: {:ok, acc}
+  defp check_sender(_impl, _w, %{"sSt" => "down"}, %{s: nil} = acc), do: {:ok, acc}
 
-  defp check_sender(impl, %{"sSt" => "up"} = now, %{s: s} = acc) when s != nil do
+  defp check_sender(impl, w, %{"sSt" => "up"} = now, %{s: s} = acc) when s != nil do
     model = %{
       next: now["next"],
       acked: now["lastAcked"],
-      unacked: for(%{"n" => n, "c" => c} <- now["unacked"], do: {n, c})
+      unacked: for(%{"n" => n, "c" => c, "sz" => sz} <- now["unacked"], do: {n, c, sz}),
+      used: bytes(now["unacked"]),
+      window: w.sw,
+      bytes: w.sb
     }
 
-    code = %{next: s.next, acked: s.acked, unacked: :queue.to_list(s.unacked)}
+    code = %{
+      next: s.next,
+      acked: s.acked,
+      unacked: :queue.to_list(s.unacked),
+      used: s.used,
+      window: s.window,
+      bytes: s.bytes
+    }
 
     with {:ok, acc} <- same("the sender, abstracted", model, code, acc),
          do: sync(impl, now, acc)
   end
 
-  defp check_sender(_impl, now, acc),
+  defp check_sender(_impl, _w, now, acc),
     do: {:error, "whether the sender is up", now["sSt"], if(acc.s, do: "up", else: "down")}
 
   # A sync the model holds waiting is one Casts.settled?/2 says is not yet
@@ -233,13 +262,22 @@ defmodule Hermetic.Conformance.Casts do
          %{
            received: at(now["received"], e),
            handled: at(now["handledSeq"], e),
-           told: at(now["lastAckSent"], e)
+           told: at(now["lastAckSent"], e),
+           sizes: for(%{"sz" => sz} <- at(now["inbox"], e), do: sz),
+           used: bytes(at(now["inbox"], e))
          }}
       end)
 
     code =
       Map.new(acc.r, fn {e, r} ->
-        {e, %{received: r.received, handled: r.handled, told: r.told}}
+        {e,
+         %{
+           received: r.received,
+           handled: r.handled,
+           told: r.told,
+           sizes: :queue.to_list(r.sizes),
+           used: r.used
+         }}
       end)
 
     same("the receivers, abstracted", model, code, acc)

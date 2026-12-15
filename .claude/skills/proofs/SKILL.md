@@ -16,7 +16,7 @@ is deleted.** Don't add one that isn't.
 | Lean laws | `laws/*_laws_test.exs`, `laws/*_lean/` | Lynx translates the Elixir function itself; the law is about the real code |
 | TLA+ models | `formal/tla/Casts.tla`, `Peer.tla` | TLC writes traces; `test/conformance_*_test.exs` replays every step through `Hermetic.Casts` and `Hermetic.Calls` |
 | Mutants | `test/conformance_mutants_test.exs` | Deliberately wrong versions of the rules; the replay must catch each one |
-| Tamarin | `formal/handshake/handshake.spthy` | See `formal/handshake/README.md` for what ties it |
+| Tamarin | `formal/handshake/handshake.spthy` | `test/handshake_model_test.exs`: fixed vectors (`formal/handshake/vectors.json`) for the transcript and every proof, and a test that reads the model and compares its labels, what each proof covers and the revision with the code |
 
 ## Changing a rule (`Casts` or `Calls`)
 

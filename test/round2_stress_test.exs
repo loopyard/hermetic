@@ -344,7 +344,7 @@ defmodule Hermetic.Round2StressTest do
           {:ok, t} = Transport.connect(:memory, nil, nil, [address: at], 1_000)
 
           big =
-            {:hello, 2, Contract.__hermetic__(:name), :binary.copy("x", 200_000),
+            {:hello, 3, Contract.__hermetic__(:name), :binary.copy("x", 200_000),
              :crypto.strong_rand_bytes(32)}
 
           :ok = Transport.send(t, :erlang.term_to_binary(big))
@@ -864,13 +864,18 @@ defmodule Hermetic.Round2StressTest do
     # acknowledged (Hermetic.Casts) the answer is {:error, :interrupted}:
     # the write may be half out, so it is not "never sent", and it is not
     # held to be handed back either, so it is told here, once.
-    test "is not answered :ok when the socket refused it" do
+    # Since writes are a writer process's (handshake revision 3), a cast
+    # is :ok once queued and never written in the caller's call: one the
+    # socket then refuses is held, unacknowledged, and handed back when
+    # the connection ends. Told once, still: there, not here.
+    test "is not answered :ok when the socket refused it, without being handed back" do
       at = address()
       listener = listen(address: at)
       client = dial(address: at)
       assert eventually(fn -> up?(client) end)
       [{_, server}] = Hermetic.peers(listener)
       end_pid = :sys.get_state(client).transport.socket
+      :ok = Hermetic.monitor(client)
 
       :sys.suspend(client)
       caster = Task.async(fn -> Hermetic.cast(client, {:note, "lost"}) end)
@@ -880,7 +885,8 @@ defmodule Hermetic.Round2StressTest do
       assert eventually(fn -> not Process.alive?(end_pid) end)
       :sys.resume(client)
 
-      assert Task.await(caster) == {:error, :interrupted}
+      assert Task.await(caster) == :ok
+      assert_receive {:hermetic, ^client, {:unacknowledged, [{:note, "lost"}]}}, 2_000
     end
   end
 

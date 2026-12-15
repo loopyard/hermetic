@@ -334,9 +334,9 @@ defmodule Hermetic.Round2DocsTest do
       {s, {:ready, nil}} = Wire.handshake(port, contract: V1)
 
       capture_log(fn ->
-        :ok = Wire.send_term(s, {:call, 0, {:launch, :missiles}})
+        :ok = Wire.send_term(s, {:call, 0, {:launch, :missiles}, nil})
         :ok = Wire.send_term(s, {:cast, 1, {:launch, :missiles}})
-        :ok = Wire.send_term(s, {:call, 1, {:grant, "a"}})
+        :ok = Wire.send_term(s, {:call, 1, {:grant, "a"}, nil})
         Process.sleep(100)
       end)
 
@@ -356,9 +356,9 @@ defmodule Hermetic.Round2DocsTest do
 
       log =
         capture_log(fn ->
-          for n <- 1..50, do: :ok = Wire.send_term(s, {:call, n, {:launch, :missiles}})
+          for n <- 1..50, do: :ok = Wire.send_term(s, {:call, n, {:launch, :missiles}, nil})
           for n <- 1..50, do: :ok = Wire.send_term(s, {:cast, n, {:launch, :missiles}})
-          :ok = Wire.send_term(s, {:call, 51, {:grant, "a"}})
+          :ok = Wire.send_term(s, {:call, 51, {:grant, "a"}, nil})
           Process.sleep(300)
         end)
 
@@ -667,7 +667,11 @@ defmodule Hermetic.Round2DocsTest do
     #   "A failed call is one of the reasons Hermetic gives (...); anything
     #    else the other side sends is :failed. It can't make a call look as
     #    if it timed out or never left."
-    test "a server can't make a call look timed out, disconnected or unshared" do
+    # Since handshake revision 3 the other side may say :timeout (its
+    # handler ran past its call_timeout and was stopped): that says what
+    # a timeout here says, that the call may have run, so it is let
+    # through; it still can't make a call look as if it never left.
+    test "a server can't make a call look disconnected or unshared; :timeout says it may have run" do
       {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(l)
 
@@ -685,7 +689,7 @@ defmodule Hermetic.Round2DocsTest do
       results = for _ <- 1..5, do: Hermetic.call(client, {:grant, "a"}, 2_000)
 
       assert results == [
-               {:error, :failed},
+               {:error, :timeout},
                {:error, :failed},
                {:error, :failed},
                {:error, :failed},
@@ -779,7 +783,7 @@ defmodule Hermetic.Round2DocsTest do
     receive do
       {:tcp, ^s, frame} ->
         case :erlang.binary_to_term(frame) do
-          {:call, ref, _} ->
+          {:call, ref, _, _left} ->
             [reason | rest] = reasons
             :ok = Wire.send_term(s, {:fail, ref, reason})
             fake(s, rest)

@@ -20,7 +20,9 @@ Everything in this list moves together, in one change:
    other is a bug.
 3. The revision number, when an old peer could misread the new form.
 4. `test/support/wire.ex`, the hand-written peer the hostile tests use.
-5. The handshake model in `formal/handshake/`, when the handshake changed.
+5. The handshake model in `formal/handshake/`, when the handshake changed,
+   and its vectors: `WRITE_HANDSHAKE_VECTORS=1 mix test
+   test/handshake_model_test.exs`, then read the diff.
 6. The TLA+ model and its traces, when a rule changed (see the `proofs`
    skill).
 7. `docs/operations.md` and `docs/security.md`, when a limit or a

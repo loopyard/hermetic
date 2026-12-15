@@ -222,13 +222,37 @@ defmodule Hermetic.TightTest do
       raw = Wire.open(port)
       {:ok, stuck} = Hermetic.connect(client(port, hello: %{id: "hang"}, connect_timeout: 60_000))
 
+      # A connection whose writer waits in a write: the other end shook
+      # hands and never reads again.
+      {:ok, deaf} =
+        :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}, recbuf: 8_192])
+
+      {:ok, deaf_port} = :inet.port(deaf)
+
+      me = self()
+
+      shaking =
+        Task.async(fn ->
+          {:ok, s} = :gen_tcp.accept(deaf)
+          :ok = Wire.welcome(s)
+          :ok = Wire.send_term(s, Wire.ready())
+          # Held open by the test, after this task is gone.
+          :ok = :gen_tcp.controlling_process(s, me)
+          s
+        end)
+
+      writing = connect(deaf_port, hello: %{id: "w"}, socket: [sndbuf: 8_192])
+      deaf_socket = Task.await(shaking)
+      for _ <- 1..4, do: Hermetic.cast(writing, {:blob, :binary.copy("x", 900_000)})
+      assert Hermetic.info(writing).send_queue > 0
+
       Process.sleep(300)
 
       fn ->
         GenServer.stop(l)
-        for c <- [a, r1, r2, dialing, doubting, stuck], do: stop(c)
+        for c <- [a, r1, r2, dialing, doubting, stuck, writing], do: stop(c)
         for t <- calls, do: Task.await(t, 2_000)
-        for s <- [raw, taken, fake], do: :gen_tcp.close(s)
+        for s <- [raw, taken, fake, deaf_socket, deaf], do: :gen_tcp.close(s)
       end
     end
 

@@ -13,7 +13,7 @@ defmodule Hermetic.ConformanceCastsTest do
   # Every action of the model, each seen in some trace. SAckBad is not:
   # the model's receiver never says a number it could not have, so no
   # trace has the sender refuse one (casts_rules_test.exs checks that).
-  @actions ~w(Init Connect CastDown CastBusy CastSend SBeat SAckOk SNotice SStop SyncCall
+  @actions ~w(Init Connect CastDown CastBusy CastTooBig CastSend SBeat SAckOk SNotice SStop SyncCall
               SyncDone Drop LoseFrame RNotice RStop RTake RGap ROverloaded RBeatOk RBeatGap
               RHandle RBeat)
 

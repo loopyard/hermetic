@@ -79,9 +79,12 @@ defmodule Hermetic do
   @type message :: atom() | tuple()
   @typedoc """
   Why a call or cast did not happen. It never left: `:disconnected`,
-  `:not_shared`, `{:invalid, _}`. It was answered: `:refused`, `:busy`,
-  `:no_route`, `:raised`, `:bad_reply`, `:failed`. It may have happened:
-  `:timeout`, `:interrupted`.
+  `:not_shared`, `{:invalid, _}`, and `:busy` when this side says it (a
+  full window, call table or send queue). It was answered, and did not
+  run: `:refused`, `:busy`, `:no_route`. It was answered, and may have
+  run part way: `:raised`, `:bad_reply`, `:failed`. It may have
+  happened: `:timeout` (here, or the other side's `call_timeout:`),
+  `:interrupted`.
   """
   @type reason ::
           :timeout
@@ -108,6 +111,7 @@ defmodule Hermetic do
             pending: non_neg_integer(),
             running: non_neg_integer(),
             unacknowledged: non_neg_integer(),
+            send_queue: non_neg_integer(),
             quiet_ms: integer()
           }
           | %{status: :down | :unresponsive}
@@ -156,12 +160,28 @@ defmodule Hermetic do
     * `heartbeat:` (15 s), `dead_after:` (45 s, and longer than
       `heartbeat:`), `backoff: {min_ms, max_ms}`
     * `send_timeout:` how long a write may wait on a peer that is not
-      reading before the connection is closed (`dead_after:`)
+      reading before the connection is closed (`dead_after:`). Writes
+      are made by a process of the connection's own (its writer), so
+      the peer goes on reading and answering meanwhile
+    * `max_send_queue:` (8 MB) how many bytes may wait for the writer;
+      past it, a call or cast is `{:error, :busy}` and nothing is queued.
+      Replies, acknowledgements and heartbeats are queued anyway; past
+      twice it, the connection is closed as `:overloaded`
     * `max_calls:`, `max_casts:`, `max_frame:`, and `max_hello:` (frames
       before the handshake is done, 64 KB)
-    * `max_cast_bytes:` (16 MB) how many bytes of casts, as they came on
-      the wire, this side holds waiting to be handled; past it the
-      connection is closed as `:overloaded`, as past `max_casts:`
+    * `max_cast_bytes:` (16 MB, at most 2^60) how many bytes of casts, as
+      they come on the wire, this side holds waiting to be handled. Both
+      it and `max_casts:` are told the other side in the handshake, and
+      each side's casts keep to the smaller of the two sides' (`cast/2`
+      is `:busy`); a peer that sends more is closed as `:overloaded`
+    * `call_timeout:` (60 s) how long a handler of the other side's call
+      may run here; it is stopped then, or when the caller's own time is
+      up if sooner (a call carries it), or when the caller cancels (it
+      timed out or exited). Its caller is told `{:error, :timeout}` if it
+      may still be waiting
+    * `cast_timeout:` (60 s) how long a cast handler may run here; past
+      it the connection is closed as `:stuck`, and the other side is
+      given back the casts it has not had acknowledged
     * `shutdown_grace:` (5 s) how long calls being answered on this side
       may take to finish when the peer is stopped in order (their answers
       are sent); then they are killed. A connection that drops kills them
@@ -229,8 +249,12 @@ defmodule Hermetic do
   is not running answers `{:error, :disconnected}`.
 
   `timeout` counts from now, not from when the peer gets to it: a call
-  still waiting its turn when its time is up (behind a write to a peer
-  that has stopped reading, say) is never sent.
+  still waiting its turn when its time is up is never sent. What is left
+  of it goes with the call, and the other side stops the handler when it
+  runs out; a caller that times out or exits first tells the other side
+  to stop it at once. `{:error, :busy}` says it was not sent: the other
+  side runs `max_calls:` already, or this side waits on `max_waiting:`
+  calls, or holds `max_send_queue:` bytes not yet written.
   """
   @spec call(peer(), message(), timeout()) :: {:ok, message()} | {:error, reason()}
   def call(peer, message, timeout \\ 5_000)
@@ -251,8 +275,8 @@ defmodule Hermetic do
   it answers `{:error, :disconnected}`, and what it said must reach the
   other side some other way (the next time it asks, say).
 
-  `:ok` says it was written to the connection, not yet that the other
-  side handled it. What tells you is what follows (`Hermetic.Casts`):
+  `:ok` says it was queued for the connection's writer, not yet that the
+  other side handled it. What tells you is what follows (`Hermetic.Casts`):
 
     * The other side acknowledges each cast once its handler has run.
       `sync/2` waits for that.
@@ -262,16 +286,17 @@ defmodule Hermetic do
       just before `:down`. The other side may have handled any of them
       (the acknowledgement can be what was lost), so say them again only
       if twice is harmless, or ask what it has. Nothing is resent for you.
-    * `{:error, :busy}` says a whole window of casts (the other side's
-      `max_casts:`) is waiting to be handled there. It was not sent; try
-      again when it has caught up. The other side also holds no more than
-      its `max_cast_bytes:` of them, and closes a connection that sends
-      more: keep casts small, or `sync/2` between large ones.
+    * `{:error, :busy}` says a whole window of casts is waiting to be
+      handled there, by count or by bytes (the smaller of the two sides'
+      `max_casts:` and `max_cast_bytes:`), or that `max_send_queue:`
+      bytes wait to be written. It was not sent; try again when it has
+      caught up.
+    * `{:error, {:invalid, :too_big}}` says it is bigger, on the wire,
+      than the whole byte window: it can never be sent.
 
-  `{:error, :timeout}` says the peer was too busy to send it within 5
-  seconds, and it won't be sent later. `{:error, :interrupted}` says the
-  write failed as the connection ended: it may have gone, and is not
-  among those given back.
+  `{:error, :timeout}` says the peer was too busy to take it within 5
+  seconds, and it won't be sent later. A cast taken and then not written
+  (the connection ended first) is among those given back.
   """
   @spec cast(peer(), message()) :: :ok | {:error, reason()}
   def cast(peer, message) do
