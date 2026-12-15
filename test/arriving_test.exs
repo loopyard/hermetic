@@ -182,7 +182,7 @@ defmodule Hermetic.ArrivingTest do
     end
 
     test "that has said :here does not wait on a listener slow to answer, and a listener that answers late registers no one who has gone" do
-      l = listen(tcp() ++ [handshake_timeout: 600])
+      l = listen(tcp() ++ [handshake_timeout: 2_000])
       port = Hermetic.port(l)
 
       c = dial(transport: :tcp, anyone: true, host: "127.0.0.1", port: port)

@@ -5,7 +5,7 @@ defmodule Hermetic.Transport.TCP do
 
   Nothing here encrypts, so what keeps it private is where it runs. To or
   from anything but loopback it is refused unless you say
-  `unencrypted: :network_encrypts`, which is a claim that the network
+  `network_encrypts: true`, which is a claim that the network
   encrypts it already (WireGuard; Fly's private network). A listener with
   no `ip:` binds loopback. Any user on the machine can open a port on
   loopback, so a `secret:` is needed there too, on both sides, unless

@@ -52,23 +52,23 @@ read: the receiver closes the connection without sending anything.
 
 | When | Cap on the length | Set by |
 |---|---|---|
-| From connecting until the handshake is done | `max_hello`, 65,536 bytes | each side, for what it reads |
-| From `:ready` on (the server: from sending it, the client: from reading it) | `max_frame`, 1,048,576 bytes | each side, for what it reads |
+| From connecting until the handshake is done | `max_hello_bytes`, 65,536 bytes | each side, for what it reads |
+| From `:ready` on (the server: from sending it, the client: from reading it) | `max_frame_bytes`, 1,048,576 bytes | each side, for what it reads |
 
 Neither cap is sent to the other side. The two sides must be configured
-alike: a frame within the sender's `max_frame` and over the receiver's
+alike: a frame within the sender's `max_frame_bytes` and over the receiver's
 closes the connection. A contract's shape is held under 48,000 bytes
-when it compiles, so the handshake always fits under `max_hello`.
+when it compiles, so the handshake always fits under `max_hello_bytes`.
 
 What else closes a connection: there is no goodbye frame. A peer just
 closes the socket. It does so on a frame it refuses (see "What a
-receiver refuses"), on nothing heard for `dead_after`, on a write that
+receiver refuses"), on nothing heard for `dead_after_ms`, on a write that
 can't finish in `send_timeout`, and when a cast handler runs past
 `cast_timeout`.
 
 ## TLS 1.3 carries it between machines
 
-`transport: :ssl` is the default. Plain TCP (`transport: :tcp`) is the
+`transport: :tls` is the default. Plain TCP (`transport: :tcp`) is the
 same framing with no TLS and an empty channel binding.
 
 Only TLS 1.3 is offered, and a session that comes up as any other
@@ -579,7 +579,7 @@ connection starts both ways from 1 again.
 
 ### A heartbeat says how many casts were sent
 
-Once up, each side sends `{:ping, sent, handled}` every `heartbeat`
+Once up, each side sends `{:ping, sent, handled}` every `heartbeat_ms`
 (15 s), and answers each ping with `{:pong, sent, handled}`. `sent` is
 the number of casts this side has sent on the connection, so it must
 come after those casts in the stream. `handled` is the same as an
@@ -588,7 +588,7 @@ come after those casts in the stream. `handled` is the same as an
 The receiver of either checks that `sent` equals the casts it has
 received, which shows a lost cast even when it was the last one, else
 closes as `:gap`; and takes `handled` as an acknowledgement. Any frame
-counts as hearing from the other side; nothing heard for `dead_after`
+counts as hearing from the other side; nothing heard for `dead_after_ms`
 (45 s), checked at each heartbeat, closes the connection. A peer in
 another language that answers every ping stays up.
 
@@ -605,7 +605,7 @@ closes the connection as `:not_an_envelope`.
 
 | What arrives | What the receiver does |
 |---|---|
-| A frame over `max_frame` | closes |
+| A frame over `max_frame_bytes` | closes |
 | Bytes that are not one ETF term, a compressed term, or an atom it doesn't know | closes (`:not_a_term`, `:compressed`) |
 | Any term not in the table above, a field of the wrong kind (a `ref` that is not an integer, a `left` that is negative or not an integer or `nil`), `:here` again, `{:replaced, _}` sent to a server | closes (`:not_an_envelope`) |
 | A cast out of order, a heartbeat whose `sent` is wrong | closes (`:gap`) |

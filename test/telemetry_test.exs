@@ -91,7 +91,7 @@ defmodule Hermetic.TelemetryTest do
         host: "127.0.0.1",
         port: Hermetic.port(l),
         hello: %{id: "t"},
-        backoff: {10, 30}
+        backoff_ms: {10, 30}
       )
 
     on_exit(fn -> Hermetic.stop(c) end)

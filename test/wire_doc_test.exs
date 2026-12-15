@@ -772,7 +772,7 @@ defmodule Hermetic.WireDocTest do
     label = on_page["tls.exporter.label"]
     length = String.to_integer(on_page["tls.exporter.length"])
 
-    {:ok, listen} = Transport.listen(:ssl, 0, ip: "127.0.0.1", anyone: true)
+    {:ok, listen} = Transport.listen(:tls, 0, ip: "127.0.0.1", anyone: true)
     {:ok, port} = Transport.port(listen)
 
     server =
@@ -784,7 +784,7 @@ defmodule Hermetic.WireDocTest do
         exported
       end)
 
-    {:ok, client} = Transport.connect(:ssl, "127.0.0.1", port, [anyone: true], 5_000)
+    {:ok, client} = Transport.connect(:tls, "127.0.0.1", port, [anyone: true], 5_000)
     assert {:ok, [protocol: :"tlsv1.3"]} = :ssl.connection_information(client.socket, [:protocol])
     binding = Transport.binding(client)
     assert Task.await(server) == binding
