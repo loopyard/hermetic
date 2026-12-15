@@ -52,34 +52,29 @@ defmodule Hermetic.Telemetry do
     :telemetry.execute([:hermetic, :connection, status], %{}, meta(state, %{reason: reason}))
   end
 
-  # The call's start, by its number on this connection, is kept in the
-  # process dictionary of the connection's process (where both events are
-  # emitted) until its stop takes it. Every call that starts stops: the
-  # core ends each one it sent, however it ends.
+  # Both events of a call are emitted in the connection's process, and
+  # are joined by the call's number on it: no state is kept here. `at` is
+  # when the call was sent, as the core read its clock (monotonic
+  # milliseconds).
   @doc false
-  @spec call_start(map(), atom(), non_neg_integer()) :: :ok
-  def call_start(state, message, ref) do
-    started = System.monotonic_time()
-    context = make_ref()
-    Process.put({__MODULE__, :call, ref}, {started, context})
-
+  @spec call_start(map(), atom(), non_neg_integer(), integer()) :: :ok
+  def call_start(state, message, ref, at) do
     :telemetry.execute(
       [:hermetic, :call, :start],
-      %{monotonic_time: started, system_time: System.system_time()},
-      meta(state, %{message: message, telemetry_span_context: context})
+      %{
+        monotonic_time: System.convert_time_unit(at, :millisecond, :native),
+        system_time: System.system_time()
+      },
+      meta(state, %{message: message, telemetry_span_context: {self(), ref}})
     )
   end
 
   @doc false
-  @spec call(map(), atom(), non_neg_integer(), {:ok, term()} | {:error, term()}) :: :ok
-  def call(state, message, ref, answer) do
+  @spec call(map(), atom(), non_neg_integer(), integer(), {:ok, term()} | {:error, term()}) ::
+          :ok
+  def call(state, message, ref, at, answer) do
     stopped = System.monotonic_time()
-
-    {started, context} =
-      case Process.delete({__MODULE__, :call, ref}) do
-        {_, _} = kept -> kept
-        nil -> {stopped, make_ref()}
-      end
+    started = System.convert_time_unit(at, :millisecond, :native)
 
     result =
       case answer do
@@ -90,7 +85,7 @@ defmodule Hermetic.Telemetry do
     :telemetry.execute(
       [:hermetic, :call, :stop],
       %{monotonic_time: stopped, duration: stopped - started},
-      meta(state, %{message: message, result: result, telemetry_span_context: context})
+      meta(state, %{message: message, result: result, telemetry_span_context: {self(), ref}})
     )
   end
 

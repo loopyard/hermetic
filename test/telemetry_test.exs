@@ -129,7 +129,8 @@ defmodule Hermetic.TelemetryTest do
              telemetry_span_context: context
            } = start_meta
 
-    assert is_reference(context)
+    assert {pid, ref} = context
+    assert is_pid(pid) and is_integer(ref)
 
     assert_receive {:event, [:hermetic, :call, :stop], stop, stop_meta}
     assert %{monotonic_time: t1, duration: duration} = stop
