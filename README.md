@@ -176,13 +176,13 @@ Hermetic.call(Coffee.HQ, {:charge, card, self()})     # {:error, {:invalid, _}},
 
 ### Routes are checked when you compile
 
-Which function answers which message, checked when it compiles. A message with no route, a route for a message this side sends, or a route to a function that doesn't exist is a compile error.
+Which function answers which message, checked when it compiles. A message with no route, a route for a message this side sends, or the same message routed twice is a compile error at that route's line. A route to a function that doesn't exist is a warning at its line once the handler compiles, so `mix compile --warnings-as-errors` fails on it. The router doesn't depend on its handlers at compile time, so editing a handler never recompiles it.
 
 ```elixir
 defmodule Coffee.Headquarters do
   use Hermetic.Router, contract: Coffee.Protocol, role: :server
 
-  call :charge, GiftCards, :charge   # GiftCards.charge/2 must exist
+  call :charge, GiftCards, :charge   # warning unless GiftCards.charge/2 exists
   call :refund, GiftCards, :refund   # compile error: the contract has no :refund
 end
 ```

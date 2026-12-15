@@ -72,4 +72,4 @@ end
 ```
 
 Write the file when you deploy:
-`File.write!("test/contracts/payments.etf", :erlang.term_to_binary(Payments.Contract.__hermetic__(:shape)))`.
+`File.write!("test/contracts/payments.etf", :erlang.term_to_binary(Hermetic.Contract.shape(Payments.Contract)))`.

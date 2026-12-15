@@ -51,6 +51,7 @@ defmodule Mothership.Router do
 end
 
 defmodule Mothership.Grants do
+  @spec grant(String.t()) :: Relay.Protocol.grant_reply()
   def grant(key) do
     case Places.until(key) do
       nil -> :refused
@@ -65,6 +66,26 @@ defmodule Mothership.Grants do
   def revoke(key), do: Hermetic.broadcast(Mothership.Relays, {:revoke, key})
 end
 ```
+
+A route names a message and the plain function that answers it, which
+gets the message's fields as arguments. When the router compiles, every
+message the relays may send has exactly one route, and each route is to a
+message they may send; a mistake is an error at that route's line. A
+behaviour with `handle_call/2` clauses can't be checked like that: a clause
+left out is a `FunctionClauseError` the first time a relay sends the
+message. And the functions stay ordinary ones, in the modules that own the
+work, called and tested without Hermetic; a route with `peer: true` also
+gets the peer, for the handlers that need to know who is asking. The
+router depends on its handlers only at run time: editing `Mothership.Grants`
+never recompiles it. A route to a function that doesn't exist, or of the
+wrong arity, is a warning once `Mothership.Grants` compiles, which
+`--warnings-as-errors` turns into a failed build.
+
+Each contract has types for what it says: `Relay.Protocol.message()` is
+every message as you send it
+(`{:grant, String.t()} | {:refresh, [String.t()]} | {:revoke, String.t()}`),
+and each call has its own reply type, `Relay.Protocol.grant_reply()`
+(`{:granted, integer()} | :refused`), for a handler's `@spec`.
 
 ```elixir
 # In the application's children:
