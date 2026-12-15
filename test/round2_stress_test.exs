@@ -185,7 +185,7 @@ defmodule Hermetic.Round2StressTest do
       at = address()
       listener = listen(address: at)
       acceptor = Hermetic.Test.Listening.acceptor(listener)
-      %Transport{socket: {listen, _}} = Hermetic.Test.Listening.state(listener).listen
+      %Transport{socket: {listen, _}} = Hermetic.Test.Listening.socket(listener)
 
       :erlang.suspend_process(acceptor)
 
@@ -1051,7 +1051,7 @@ defmodule Hermetic.Round2StressTest do
         # The survivor's calls reach the registered server.
         [survivor] = for {c, :up} <- Enum.zip(clients, statuses), do: c
         assert {:ok, {:echo, 7}} = Hermetic.call(survivor, {:echo, 7})
-        assert map_size(Hermetic.Test.Listening.state(listener).pids) == 1
+        assert map_size(Hermetic.Test.Listening.rules(listener).registry.pids) == 1
 
         for c <- clients, do: stop_supervised(find_child_id(c))
         stop_supervised(find_child_id(listener))
@@ -1111,7 +1111,7 @@ defmodule Hermetic.Round2StressTest do
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
       Process.sleep(300)
 
-      state = Hermetic.Test.Listening.state(listener)
+      state = Hermetic.Test.Listening.rules(listener).registry
       assert state.ids == %{}
       assert state.pids == %{}
 

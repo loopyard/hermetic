@@ -43,6 +43,8 @@ Both ends move together. A peer on another revision is refused at the hello.
 
 - Every table and queue has a named limit: peers, handshakes in progress, waiting calls, cast window, send queue, frame size.
 - The listener is a supervisor. Its functions answer for a listener that is gone instead of exiting the caller.
+- The listener is an ordinary `:rest_for_one` supervisor (#36): its acceptor and its peers' supervisor are started again when they crash, and one whose listening socket closes stops as `:shutdown`, with a warning saying why (it was `{:shutdown, {:not_accepting, reason}}`).
+- Its peers are kept in a `Registry` under `{listener, id}`: `peers/1`, `whereis/2` and `port/1` read it without asking any of the listener's processes, and `{:via, Hermetic.Listener, {listener, id}}` names a peer.
 - `Hermetic.stop/1`. Nothing a peer started outlives it.
 - A peer can't make Hermetic log without limit: the first refusal or failed handler on a connection is logged, the rest are telemetry events.
 

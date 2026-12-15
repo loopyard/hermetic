@@ -576,7 +576,7 @@ defmodule Hermetic.Round2DocsTest do
 
       case result do
         {:ok, listener} ->
-          {:ok, {ip, _}} = :inet.sockname(Hermetic.Test.Listening.state(listener).listen.socket)
+          {:ok, {ip, _}} = :inet.sockname(Hermetic.Test.Listening.socket(listener).socket)
           GenServer.stop(listener)
 
           assert Hermetic.Transport.loopback?(ip),

@@ -872,17 +872,22 @@ defmodule Hermetic.Round4Test do
       GenServer.stop(l)
     end
 
-    test "its Listen process killed: the listener stops as {:shutdown, {:not_accepting, _}}, and its peers go" do
+    test "its Listen process killed: the listener stops as :shutdown, and its peers go" do
       Process.flag(:trap_exit, true)
       at = address()
       {:ok, l} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end)
       [{_, s}] = Hermetic.Test.Listening.peers(l)
-      %{listen: %Transport{socket: {listen, _}}} = Hermetic.Test.Listening.state(l)
+      %Transport{socket: {listen, _}} = Hermetic.Test.Listening.socket(l)
 
-      Process.exit(listen, :kill)
-      assert_receive {:EXIT, ^l, {:shutdown, {:not_accepting, :killed}}}, 1_000
+      log =
+        capture_log(fn ->
+          Process.exit(listen, :kill)
+          assert_receive {:EXIT, ^l, :shutdown}, 1_000
+        end)
+
+      assert log =~ "listening socket closed"
       assert eventually(fn -> not Process.alive?(s) end)
       assert eventually(fn -> Hermetic.info(c).status == :down end)
     end
