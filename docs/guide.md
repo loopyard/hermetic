@@ -96,7 +96,7 @@ receive as `peer.assigns`.
 ## 3. The side that dials
 
 ```elixir
-{Hermetic.Peer,
+{Hermetic.Client,
  name: Relay.Mothership,
  contract: Relay.Protocol,
  router: Relay.Router,
@@ -156,7 +156,7 @@ test "a revoke closes the server at once" do
   # The client as the application starts it, pointed at the test's
   # listener on loopback.
   start_supervised!(
-    {Hermetic.Peer,
+    {Hermetic.Client,
      name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
      host: "127.0.0.1", port: Hermetic.port(listener), secret: secret,
      hello: %{node: "test", region: "sjc"}}

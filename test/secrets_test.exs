@@ -308,6 +308,7 @@ defmodule Hermetic.SecretsTest do
 
             send(me, {:done, n})
           end)
+          |> tap(fn _ -> queued(key, n) end)
         end
 
       refute_receive {:got, _, _}, 50
@@ -332,6 +333,21 @@ defmodule Hermetic.SecretsTest do
       key = {__MODULE__, make_ref()}
       assert_raise RuntimeError, fn -> Lock.hold(key, fn -> raise "no" end) end
       assert Lock.hold(key, fn -> {:ok, 1} end) == {:ok, 1}
+    end
+
+    # Waits until `n` processes wait on `key`, so the waiters are queued
+    # in the order they were spawned, however loaded the machine.
+    defp queued(key, n) do
+      waiting =
+        case :sys.get_state(Hermetic.Transport.Lock) do
+          %{^key => {_holder, waiting}} -> :queue.len(waiting)
+          _ -> 0
+        end
+
+      if waiting < n do
+        Process.sleep(1)
+        queued(key, n)
+      end
     end
   end
 end

@@ -15,11 +15,19 @@ shop = Hermetic.Authority.issue(authority, "main-street")
 File.write!("main-street.pem", Hermetic.Authority.to_pem(shop))       # goes to that machine
 ```
 
-On each machine, read it back and pass it as `identity:`.
+On each machine, read it back and pass it as `identity:`. A function
+(here `{m, f, a}`) is read in the connection's own process when it starts,
+so the private key never sits in the supervisor's child spec:
 
 ```elixir
-{:ok, identity} = Hermetic.Authority.from_pem(File.read!("main-street.pem"))
-Hermetic.connect(identity: identity, ...)
+defmodule Shop.Keys do
+  def identity do
+    {:ok, identity} = Hermetic.Authority.from_pem(File.read!("main-street.pem"))
+    identity
+  end
+end
+
+{Hermetic.Client, name: Coffee.HQ, identity: {Shop.Keys, :identity, []}, ...}
 ```
 
 An identity file holds that machine's private key. Move it the way you would move a password. The root's key can sign an identity for any name, so it should exist in one place.
@@ -58,9 +66,9 @@ The machine makes a new key and sends the public half.
 
 ```elixir
 %{key: key, public: public} = Hermetic.Authority.key()
-{:ok, {:issued, certificate}} = Hermetic.call(hq, {:renew, public})
-identity = Hermetic.Authority.identity(certificate, key, old_identity.authority)
-# store it, then restart the connection with identity: identity
+{:ok, {:issued, certificate}} = Hermetic.call(Coffee.HQ, {:renew, public})
+identity = Hermetic.Authority.identity(certificate, key, Shop.Keys.identity().authority)
+# store it where Shop.Keys.identity/0 reads it, then restart the client
 ```
 
 The server signs it for the name the connection was authenticated as. Never sign for a name the machine asks for.

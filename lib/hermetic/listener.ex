@@ -1,11 +1,32 @@
 defmodule Hermetic.Listener do
   @moduledoc """
-  Accepts connections and starts a server peer for each. Keeps which peer
-  is which, by the id `authenticate:` gave it: when a client with an id
-  that is already connected finishes its handshake and says `:here`, the
-  older connection is closed. The newest wins, so a hung old connection
-  can never speak alongside its replacement; and it wins only by being
-  there, so a handshake its client has given up on replaces no one.
+  The side that listens: accepts connections from clients
+  (`Hermetic.Client`) and starts a server peer for each. Start it under
+  your application's supervisor:
+
+      children = [
+        {Hermetic.Listener,
+         name: Coffee.Shops,
+         contract: Coffee.Protocol,
+         router: Coffee.Headquarters,
+         port: 4100,
+         secret: {System, :fetch_env!, ["HQ_SECRET"]},
+         authenticate: fn hello -> {:ok, hello.shop} end}
+      ]
+
+  Its pid or `name:` is what `Hermetic.broadcast/2`, `Hermetic.peers/1`,
+  `Hermetic.whereis/2` and `Hermetic.port/1` take. Each peer it starts is
+  the process you `Hermetic.call/3` and `Hermetic.cast/2` to talk to that
+  client.
+
+  It keeps which peer is which by the id `authenticate:` gave it: when a
+  client with an id that is already connected finishes its handshake and
+  says `:here`, the older connection is closed. The newest wins, so a hung
+  old connection can never speak alongside its replacement; and it wins
+  only by being there, so a handshake its client has given up on replaces
+  no one.
+
+  ## Its processes
 
   A listener is a `Supervisor`, as `ranch_listener_sup` is, of three
   children, `:rest_for_one`, started in this order:
@@ -18,22 +39,55 @@ defmodule Hermetic.Listener do
       connection and asks the registrar for a peer to hand it to.
 
   So a stop is ordered and waits: the acceptor goes first and nothing new
-  comes in; then each peer, its handlers given `shutdown_grace_ms:` (5 s) to
+  comes in; then each peer, its handlers given `shutdown_grace_ms:` to
   finish; last the registrar, which closes the listening socket. When the
-  stop returns, nothing the listener started is running.
+  stop returns, nothing the listener started is running. Any of the three
+  ending ends the listener, for whatever supervises it to start again.
 
   A listener whose listening socket goes stops as `{:shutdown,
   {:not_accepting, reason}}`, so whatever supervises it can start it
   again.
 
-  The pid or name `listen/1` gives is the supervisor's, and is what
-  `Hermetic.port/1`, `peers/1`, `whereis/2` and `broadcast/2` take.
+  ## Who may connect
+
+  `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
+  {:error, reason} end`, called once the hello passed the contract and
+  the client proved the secret. It runs in a process of its own: if it
+  raises, or takes longer than `authenticate_timeout:`, the client is
+  refused `:not_allowed`, and one that is too slow is killed and logged.
+  The id names the peer, and a newer connection under the same id
+  replaces the older. The assigns are given to handlers routed with
+  `peer: true`.
+
+  An `authenticate:` that takes two, here or on a client, is also given
+  who the link says the other end is: `fn hello, identity`, with
+  `identity.certificate` the certificate it presented over TLS (DER, and
+  already checked by TLS against your authority when you ask for one with
+  `socket: [verify: :verify_peer, fail_if_no_peer_cert: true]`), or nil.
+  With an `identity:` of this side's own, `identity.name` is the name in
+  that certificate. An id taken from the certificate is one a client
+  cannot claim by saying so, which a shared secret alone can't give you.
+
+  ## Options
+
+  #{Hermetic.Options.docs(:listener)}
   """
   use Supervisor
 
   alias Hermetic.Listener.{Acceptor, Registrar}
   alias Hermetic.Options
 
+  @doc """
+  Start a listener linked to the caller. Gives `{:ok, pid}` once it is
+  listening, so `Hermetic.port/1` says where.
+
+  The options are checked here, before anything is started: a mistake (a
+  misspelled option, one only a client takes, a limit that isn't a
+  positive integer, a timeout of `:infinity`) raises `ArgumentError`
+  naming it. An address it can't listen at, or a `secret:` or
+  `identity:` given as a function that gives something unusable, is
+  `{:error, reason}`.
+  """
   @spec start_link(keyword()) :: Supervisor.on_start()
   def start_link(opts) do
     # Checked here, in the caller, before anything is started.
@@ -67,6 +121,12 @@ defmodule Hermetic.Listener do
     end
   end
 
+  @doc """
+  The child spec `{Hermetic.Listener, opts}` gives: a `:permanent`
+  supervisor, with `id:` (default `Hermetic.Listener`). The options are
+  checked as it is built, as `start_link/1` checks them; the spec holds
+  them as given, so a `secret:` given as a function is a function there.
+  """
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) do
     # Checked now, in whoever builds the supervisor's children; the spec

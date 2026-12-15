@@ -6,7 +6,7 @@ under it for one thing, and is tested on its own (see
 
 | layer | its job | module |
 |---|---|---|
-| peer | `call`, `cast`, `monitor`: one GenServer per connection, with heartbeats, reconnects and limits | `Hermetic`, `Hermetic.Peer` |
+| peer | `call`, `cast`, `monitor`: one GenServer per connection, with heartbeats, reconnects and limits | `Hermetic`, `Hermetic.Client`, `Hermetic.Peer` |
 | router | which function answers which message | `Hermetic.Router` |
 | contract | what may cross: every message, field and reply, with sizes, and a fingerprint of all of it | `Hermetic.Contract` |
 | codec | bytes to terms and back, refusing anything the contract doesn't describe; never makes an atom | `Hermetic.Codec` |

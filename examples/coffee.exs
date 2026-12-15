@@ -67,56 +67,65 @@ defmodule Coffee.Shop do
   cast :price, Coffee.Menu, :price, peer: true
 end
 
-secret = :crypto.strong_rand_bytes(32)
+# Where the secret comes from. Each side names where to read it; it is
+# read in the connection's own process, so it never sits in a child spec.
+System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
 
-open = fn ->
-  {:ok, headquarters} =
-    Hermetic.listen(
-      contract: Coffee.Protocol,
-      router: Coffee.Headquarters,
-      port: 4100,
-      ip: "127.0.0.1",
-      secret: secret,
-      authenticate: fn hello -> {:ok, hello.shop} end
-    )
-
-  headquarters
-end
-
-{:ok, _} = Coffee.GiftCards.start_link([])
-headquarters = open.()
-
-{:ok, hq} =
-  Hermetic.connect(
-    contract: Coffee.Protocol,
-    router: Coffee.Shop,
-    host: "127.0.0.1",
-    port: 4100,
-    secret: secret,
-    hello: %{shop: "Main Street"},
-    assigns: %{till: self()}
+# Headquarters' supervision tree: the gift cards, and the listener.
+{:ok, headquarters} =
+  Supervisor.start_link(
+    [
+      Coffee.GiftCards,
+      {Hermetic.Listener,
+       name: Coffee.Shops,
+       contract: Coffee.Protocol,
+       router: Coffee.Headquarters,
+       port: 4100,
+       ip: "127.0.0.1",
+       secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
+       authenticate: fn hello -> {:ok, hello.shop} end}
+    ],
+    strategy: :one_for_one
   )
 
-:ok = Hermetic.monitor(hq)
-receive do: ({:hermetic, ^hq, :up} -> IO.puts("shop: connected to headquarters"))
+# The shop's: one client, under the name its code calls.
+{:ok, _shop} =
+  Supervisor.start_link(
+    [
+      {Hermetic.Client,
+       name: Coffee.HQ,
+       contract: Coffee.Protocol,
+       router: Coffee.Shop,
+       host: "127.0.0.1",
+       port: 4100,
+       secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
+       hello: %{shop: "Main Street"},
+       assigns: %{till: self()}}
+    ],
+    strategy: :one_for_one
+  )
+
+:ok = Hermetic.monitor(Coffee.HQ)
+receive do: ({:hermetic, _, :up} -> IO.puts("shop: connected to headquarters"))
 
 card = "6012 0000 0000 0042"
-IO.puts("shop: a latte, $4.50: #{inspect(Hermetic.call(hq, {:charge, card, 450}))}")
-IO.puts("shop: a bag of beans, $18: #{inspect(Hermetic.call(hq, {:charge, card, 1_800}))}")
-IO.puts("shop: a card nobody issued: #{inspect(Hermetic.call(hq, {:charge, "1234", 450}))}")
+IO.puts("shop: a latte, $4.50: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 450}))}")
+IO.puts("shop: a bag of beans, $18: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 1_800}))}")
+IO.puts("shop: a card nobody issued: #{inspect(Hermetic.call(Coffee.HQ, {:charge, "1234", 450}))}")
 
 IO.puts("headquarters: lattes are $5.25 from now on")
-{:ok, 1} = Hermetic.broadcast(headquarters, {:price, "latte", 525})
+{:ok, 1} = Hermetic.broadcast(Coffee.Shops, {:price, "latte", 525})
+
 receive do
   {:price, item, cents} ->
     IO.puts("shop: told #{item} is now #{Coffee.GiftCards.money(cents)}, at once")
 end
 
 IO.puts("headquarters: restarting")
-Hermetic.stop(headquarters)
-receive do: ({:hermetic, ^hq, :down} -> IO.puts("shop: headquarters is gone"))
-IO.puts("shop: a charge meanwhile: #{inspect(Hermetic.call(hq, {:charge, card, 525}))} (take cash)")
+:ok = Supervisor.terminate_child(headquarters, Hermetic.Listener)
+receive do: ({:hermetic, _, :down} -> IO.puts("shop: headquarters is gone"))
+IO.puts("shop: a charge meanwhile: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 525}))} (take cash)")
 
-_headquarters = open.()
-receive do: ({:hermetic, ^hq, :up} -> IO.puts("shop: headquarters is back, by itself"))
-IO.puts("shop: a latte, $5.25: #{inspect(Hermetic.call(hq, {:charge, card, 525}))}")
+{:ok, _} = Supervisor.restart_child(headquarters, Hermetic.Listener)
+receive do: ({:hermetic, _, :up} -> IO.puts("shop: headquarters is back, by itself"))
+IO.puts("shop: a latte, $5.25: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 525}))}")

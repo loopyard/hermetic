@@ -48,9 +48,9 @@ defmodule Coffee.Protocol do
 end
 ```
 
-### 2. Headquarters listens
+### 2. Headquarters listens, under its supervisor
 
-Its router says which function answers each message a shop may send. A shop can ask for `:charge` and nothing else, because no other function has a route.
+Its router says which function answers each message a shop may send. A shop can ask for `:charge` and nothing else, because no other function has a route. The listener is one more child in headquarters' supervision tree.
 
 ```elixir
 defmodule Coffee.Headquarters do
@@ -59,22 +59,31 @@ defmodule Coffee.Headquarters do
   call :charge, GiftCards, :charge     # GiftCards.charge(card, cents)
 end
 
-{:ok, headquarters} =
-  Hermetic.listen(contract: Coffee.Protocol, router: Coffee.Headquarters, port: 4100,
-    secret: secret, authenticate: fn hello -> {:ok, hello.shop} end)
+# In headquarters' application:
+children = [
+  {Hermetic.Listener,
+   name: Coffee.Shops,
+   contract: Coffee.Protocol,
+   router: Coffee.Headquarters,
+   port: 4100,
+   secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
+   authenticate: fn hello -> {:ok, hello.shop} end}
+]
 ```
+
+The secret is given as `{module, function, arguments}`, so the child spec holds that and not the secret; the listener calls it when it starts.
 
 ### 3. Headquarters tells every shop
 
 When a price changes, one line reaches every shop that is connected.
 
 ```elixir
-Hermetic.broadcast(headquarters, {:price, "latte", 525})
+Hermetic.broadcast(Coffee.Shops, {:price, "latte", 525})
 ```
 
-### 4. Each shop dials in, and calls
+### 4. Each shop dials in, under its supervisor, and calls
 
-A shop has a router too, for the one message headquarters may send it. Then it dials headquarters and gets back a process it can call like any other.
+A shop has a router too, for the one message headquarters may send it. Its client is a child in the shop's supervision tree: it dials headquarters, stays connected, and is a process the shop calls like any other, by name.
 
 ```elixir
 defmodule Coffee.Shop do
@@ -83,12 +92,20 @@ defmodule Coffee.Shop do
   cast :price, Menu, :price     # Menu.price(item, cents)
 end
 
-{:ok, hq} =
-  Hermetic.connect(contract: Coffee.Protocol, router: Coffee.Shop,
-    host: "hq.example", port: 4100, secret: secret,
-    hello: %{shop: "Main Street"})
+# In each shop's application:
+children = [
+  {Hermetic.Client,
+   name: Coffee.HQ,
+   contract: Coffee.Protocol,
+   router: Coffee.Shop,
+   host: "hq.example",
+   port: 4100,
+   secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
+   hello: %{shop: "Main Street"}}
+]
 
-case Hermetic.call(hq, {:charge, card, 450}) do
+# Anywhere in the shop's code:
+case Hermetic.call(Coffee.HQ, {:charge, card, 450}) do
   {:ok, {:approved, balance}} -> receipt(balance)
   {:ok, {:declined, reason}} -> decline(reason)
   {:error, _} -> take_cash()
@@ -97,9 +114,9 @@ end
 
 ### 5. The Wi-Fi drops, and nothing breaks
 
-The call returns an error and the shop takes cash. The connection comes back on its own, and `Hermetic.monitor(hq)` tells the shop when it does.
+The call returns an error and the shop takes cash. The connection comes back on its own, and `Hermetic.monitor(Coffee.HQ)` tells the shop when it does. If the client process itself dies, the shop's supervisor starts it again, like any other child.
 
-The connection is encrypted without being asked, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides in one script.
+The connection is encrypted without being asked, and there are no certificates to issue: the secret both sides hold proves each end to the other. `GiftCards` and `Menu` are plain Elixir modules that never see a socket. `elixir examples/coffee.exs` runs both sides, each under its own supervisor, in one script.
 
 ## This is not distributed Erlang
 
@@ -151,9 +168,9 @@ Each frame is decoded with `[:safe]`, so a peer can't create atoms, then checked
 
 ```elixir
 # The contract says: cents: {:integer, min: 1, max: 50_000}
-Hermetic.call(hq, {:charge, card, 450})        # sent
-Hermetic.call(hq, {:charge, card, 9_999_999})  # {:error, {:invalid, _}}, never sent
-Hermetic.call(hq, {:charge, card, self()})     # {:error, {:invalid, _}}, never sent
+Hermetic.call(Coffee.HQ, {:charge, card, 450})        # sent
+Hermetic.call(Coffee.HQ, {:charge, card, 9_999_999})  # {:error, {:invalid, _}}, never sent
+Hermetic.call(Coffee.HQ, {:charge, card, self()})     # {:error, {:invalid, _}}, never sent
 # A peer that sends either one anyway, with its own client, is answered {:error, :refused}.
 ```
 
@@ -249,8 +266,10 @@ authority = Hermetic.Authority.new("coffee")                 # once; keep its ke
 hq = Hermetic.Authority.issue(authority, "hq", :server)
 shop = Hermetic.Authority.issue(authority, "main-street")    # one per machine
 
-Hermetic.listen(identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...)
-Hermetic.connect(identity: shop, ...)
+# headquarters' child
+{Hermetic.Listener, identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...}
+# each shop's child
+{Hermetic.Client, identity: shop, ...}
 ```
 
 Each end shows its certificate, and the other accepts it only if the same root signed it. `authenticate:` is given the name in the certificate, which the machine can't change. A certificate issued to a client is refused as a server's, so one shop can't pose as headquarters to another.

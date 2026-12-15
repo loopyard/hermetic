@@ -23,22 +23,28 @@ defmodule Hermetic do
         cast :revoke, [host: :string], from: :server
       end
 
-      # the side that listens
+      # the side that listens: in the mothership's supervision tree
       defmodule Mothership.Router do
         use Hermetic.Router, contract: Relay.Protocol, role: :server
         call :grant, Grants, :issue
       end
 
-      Hermetic.listen(contract: Relay.Protocol, router: Mothership.Router, port: 4100,
-        transport: :tls, socket: [certfile: "cert.pem", keyfile: "key.pem"],
-        secret: secret, authenticate: fn hello -> {:ok, hello.region} end)
+      children = [
+        {Hermetic.Listener,
+         name: Mothership.Relays, contract: Relay.Protocol, router: Mothership.Router,
+         port: 4100, secret: {System, :fetch_env!, ["RELAY_SECRET"]},
+         authenticate: fn hello -> {:ok, hello.region} end}
+      ]
 
-      # the side that dials
-      {:ok, mothership} = Hermetic.connect(contract: Relay.Protocol, router: Relay.Router,
-        host: "mothership.example", port: 4100, transport: :tls,
-        socket: [cacertfile: "ca.pem"], secret: secret, hello: %{region: "sjc"})
+      # the side that dials: in each relay's supervision tree
+      children = [
+        {Hermetic.Client,
+         name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
+         host: "mothership.example", port: 4100,
+         secret: {System, :fetch_env!, ["RELAY_SECRET"]}, hello: %{region: "sjc"}}
+      ]
 
-      {:ok, {:granted, until}} = Hermetic.call(mothership, {:grant, "a.example"})
+      {:ok, {:granted, until}} = Hermetic.call(Relay.Mothership, {:grant, "a.example"})
 
   The network does what networks do. A call answers `{:ok, reply}`,
   `{:error, reason}` (refused, busy, raised, a reply the contract does not
@@ -63,7 +69,7 @@ defmodule Hermetic do
       harmless, or ask the other side what it did.
   """
 
-  alias Hermetic.{Listener, Peer}
+  alias Hermetic.{Client, Listener}
 
   # How long a cast waits for a busy peer to get to it.
   @cast_ms 5_000
@@ -71,10 +77,10 @@ defmodule Hermetic do
   # How many peers a broadcast tells at a time.
   @broadcast_at_once 64
 
-  @typedoc "A peer: one end of one connection."
-  @type peer :: pid()
-  @typedoc "A listener, which accepts peers."
-  @type listener :: pid()
+  @typedoc "A peer: one end of one connection (a `Hermetic.Client`, or one a listener started), by pid or name."
+  @type peer :: GenServer.server()
+  @typedoc "A listener (`Hermetic.Listener`), by pid or name."
+  @type listener :: GenServer.server()
   @typedoc "A message or reply: its name, or a tuple of its name and fields in contract order."
   @type message :: atom() | tuple()
   @typedoc """
@@ -117,50 +123,19 @@ defmodule Hermetic do
           | %{status: :down | :unresponsive}
 
   @doc """
-  Dial a server and stay connected. Gives the peer to talk to.
-
-  The options are checked here, before anything is started: a mistake (a
-  misspelled option, one only a listener takes, a limit that isn't a
-  positive integer, a timeout of `:infinity`) raises `ArgumentError`
-  naming it. A link of your own lists any options of its own
-  (`c:Hermetic.Transport.options/0`).
-
-  ## Options
-
-  #{Hermetic.Options.docs(:client)}
+  `Hermetic.Client.start_link/1`, for a script or a shell. In an
+  application, start a client under its supervisor with `{Hermetic.Client,
+  opts}` instead; the options are the same.
   """
   @spec connect(keyword()) :: GenServer.on_start()
-  def connect(opts), do: Peer.start_link(opts)
+  def connect(opts), do: Client.start_link(opts)
 
   @doc """
-  Listen for clients.
-
-  The listener is a supervisor (see `Hermetic.Listener`): stopping it
-  returns once its peers, and everything they started, have stopped. Its
-  options are checked as `connect/1`'s are, here, before anything starts.
-
-  `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
-  {:error, reason} end`, called once the hello passed the contract and
-  the client proved the secret. It runs in a process of its own: if it
-  raises, or takes longer than `authenticate_timeout:`, the client is
-  refused `:not_allowed`, and one that is too slow is killed and logged.
-  The id names the peer, and a newer connection under the same id
-  replaces the older. The assigns are given to handlers routed with
-  `peer: true`.
-
-  An `authenticate:` that takes two, here or in `connect/1`, is also
-  given who the link says the other end is: `fn hello, identity`, with
-  `identity.certificate` the certificate it presented over TLS (DER, and
-  already checked by TLS against your authority when you ask for one with
-  `socket: [verify: :verify_peer, fail_if_no_peer_cert: true]`), or nil.
-  An id taken from the certificate is one a client cannot claim by saying
-  so, which a shared secret alone can't give you.
-
-  ## Options
-
-  #{Hermetic.Options.docs(:listener)}
+  `Hermetic.Listener.start_link/1`, for a script or a shell. In an
+  application, start a listener under its supervisor with
+  `{Hermetic.Listener, opts}` instead; the options are the same.
   """
-  @spec listen(keyword()) :: GenServer.on_start()
+  @spec listen(keyword()) :: Supervisor.on_start()
   def listen(opts), do: Listener.start_link(opts)
 
   @doc """

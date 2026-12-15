@@ -156,7 +156,7 @@ defmodule Hermetic.Transport do
 
   @doc """
   The options of its own this link takes, besides Hermetic's: any other
-  key `listen/1` or `connect/1` doesn't know is refused as a mistake.
+  key `Hermetic.Client` or `Hermetic.Listener` doesn't know is refused as a mistake.
   Default: none.
   """
   @callback options() :: [atom()]

@@ -14,8 +14,8 @@ defmodule Hermetic.Authority do
       hq = Hermetic.Authority.issue(authority, "hq", :server)
       shop = Hermetic.Authority.issue(authority, "main-street")
 
-      Hermetic.listen(identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...)
-      Hermetic.connect(identity: shop, ...)
+      {Hermetic.Listener, identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...}
+      {Hermetic.Client, identity: shop, ...}
 
   What is issued is plain data. `to_pem/1` and `from_pem/1` turn it into
   text to store or hand to a machine, and back. An identity holds the

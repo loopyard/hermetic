@@ -176,15 +176,15 @@ defmodule Hermetic.Peer do
   defp hibernate(options), do: [hibernate_after: options.hibernate_after]
 
   @doc false
-  @spec child_spec(keyword()) :: Supervisor.child_spec()
-  def child_spec(opts) do
+  @spec child_spec(keyword(), module()) :: Supervisor.child_spec()
+  def child_spec(opts, module \\ __MODULE__) do
     # Checked now, in whoever builds the supervisor's children; the spec
     # holds the options as given, and start_link/1 checks them again.
     options = Options.validate!(opts, :client)
 
     %{
-      id: options.id || __MODULE__,
-      start: {__MODULE__, :start_link, [Options.given(opts)]},
+      id: options.id || module,
+      start: {module, :start_link, [Options.given(opts)]},
       restart: :transient,
       # Its handlers' grace, and a little for itself.
       shutdown: shutdown(options)
