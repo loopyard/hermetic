@@ -59,22 +59,39 @@ dead() {
 }
 
 # --- Peer.tla ---
+# Where calls are what is checked the handshake is one step with the dial
+# (Handshakes = FALSE): none of its own actions fire ($hs), and the
+# registry is left out. PeerArriving has them, and the traces.
+hs="Abandon ServerReady ServerHere Overtaken HandshakeEnd Replaced ClientReplaced"
 # Client asks, MaxWaiting = |Calls|: the table never fills; no caller
 # exits; the client peer never goes (only servers stop). Without cancels
 # and deadlines (Stops = FALSE) these three keep to three connections.
-tlc Peer.cfg pass Peer.tla "RequestBusy CallerDie CallerGone CallerExit DeliverCancel HandlerDeadline"
+tlc Peer.cfg pass Peer.tla "$hs RequestBusy CallerDie CallerGone CallerExit DeliverCancel HandlerDeadline"
 # Server asks: the same, but a server peer can go with a request in its mailbox.
-tlc PeerServerAsks.cfg pass Peer.tla "RequestBusy CallerDie CallerGone DeliverCancel HandlerDeadline"
+tlc PeerServerAsks.cfg pass Peer.tla "$hs RequestBusy CallerDie CallerGone DeliverCancel HandlerDeadline"
 # The call table at its limit, with callers that exit.
-tlc PeerCalls.cfg pass Peer.tla "CallerExit DeliverCancel HandlerDeadline"
+tlc PeerCalls.cfg pass Peer.tla "$hs CallerExit DeliverCancel HandlerDeadline"
 # Cancels and handler deadlines, two connections. To stay small no caller
 # exits, so the cancel is the timed-out caller's (a caller that exits
 # sends the same frame; the traces take that path); the table never
 # fills; client asks: the client peer never goes.
-tlc PeerStops.cfg pass Peer.tla "RequestBusy CallerDie CallerGone CallerExit"
+tlc PeerStops.cfg pass Peer.tla "$hs RequestBusy CallerDie CallerGone CallerExit"
 # Server asks: refs restart on each connection.
-tlc PeerStopsServer.cfg pass Peer.tla "RequestBusy CallerDie CallerGone"
+tlc PeerStopsServer.cfg pass Peer.tla "$hs RequestBusy CallerDie CallerGone"
+# The end of the handshake in steps, and who holds the id: a client that
+# gives up on dials (connect_timeout) while their handshakes go on, three
+# connections, one call. It is never told :replaced (NeverReplaced), so
+# ClientReplaced never fires. A caller never exits or fills the table, and
+# no handler is stopped from outside.
+tlc PeerArriving.cfg pass Peer.tla "ClientReplaced RequestBusy CallerDie CallerGone CallerExit DeliverBusy DeliverCancel HandlerDeadline"
+# The same with a call that never times out, which must still end (C1): so
+# nothing of a deadline fires either.
+tlc PeerArrivingWaits.cfg pass Peer.tla "ClientReplaced RequestBusy RequestLate CallerDie CallerGone CallerExit DeliverBusy DeliverCancel DeliverLate Expire GiveUp Timeout HandlerDeadline"
 tlc PeerBroken.cfg C2 Peer.tla
+# The bug: the id taken as the handshake ends, before :here.
+tlc PeerEvictAtReady.cfg NeverReplaced Peer.tla
+# Without overtaking: a :here read late takes the id back.
+tlc PeerStaleHere.cfg NeverReplaced Peer.tla
 tlc PeerC3Red.cfg C3Red Peer.tla
 tlc PeerStopsBroken.cfg CancelOwn Peer.tla
 

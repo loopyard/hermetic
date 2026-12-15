@@ -1,10 +1,11 @@
 defmodule Hermetic.Listener do
   @moduledoc """
   Accepts connections and starts a server peer for each. Keeps which peer
-  is which, by the id `authenticate:` gave it: when a peer with an id that
-  is already connected says hello, the older connection is closed. The
-  newest wins, so a hung old connection can never speak alongside its
-  replacement.
+  is which, by the id `authenticate:` gave it: when a client with an id
+  that is already connected finishes its handshake and says `:here`, the
+  older connection is closed. The newest wins, so a hung old connection
+  can never speak alongside its replacement; and it wins only by being
+  there, so a handshake its client has given up on replaces no one.
 
   A listener is a `Supervisor`, as `ranch_listener_sup` is, of three
   children, `:rest_for_one`, started in this order:
@@ -279,15 +280,38 @@ defmodule Hermetic.Listener.Registrar do
     end
   end
 
-  # A connection from a run of a client this listener has already
-  # replaced is turned away: that client missed being told (it was stuck,
-  # or the frame was lost) and would otherwise evict its replacement.
-  def handle_call({:register, id, pid, reaper, instance}, _from, state) do
-    state = %{state | admission: Admission.settled(state.admission, pid)}
+  # Before a handshake says :ready: a connection from a run of a client
+  # this listener has already replaced is turned away. That client missed
+  # being told (it was stuck, or the frame was lost) and would otherwise
+  # evict its replacement. Nothing is registered: the peer is arriving
+  # under its id, still counted among the handshakes, until its client
+  # says :here.
+  def handle_call({:check, id, pid, instance}, _from, state) do
+    case Registry.check(registry(state), id, instance) do
+      :ok -> {:reply, :ok, %{state | admission: Admission.arriving(state.admission, pid, id)}}
+      {:error, :replaced} = error -> {:reply, error, state}
+    end
+  end
 
-    case Registry.register(registry(state), id, pid, reaper, instance) do
-      {:ok, reg, effects} -> {:reply, :ok, apply_effects(put_registry(state, reg), effects)}
-      {:error, :replaced, _reg} -> {:reply, {:error, :replaced}, state}
+  # The client has said :here: its connection takes the id, and whoever
+  # held it is replaced. Every other connection still arriving under the
+  # id is overtaken: what its client said, it said before this one's
+  # handshake was done, so it is the older, and may not take the id
+  # back. A run replaced since its check is turned away, as at the check.
+  #
+  # A peer asks and does not wait (it has its own time limit, and must
+  # hear its own stop): one that has gone by the time its request is
+  # read holds nothing to register, and replaces no one.
+  def handle_call({:register, id, pid, reaper, instance}, _from, state) do
+    cond do
+      Admission.overtaken?(state.admission, pid) ->
+        {:reply, {:error, :overtaken}, settled(state, pid)}
+
+      not Process.alive?(pid) ->
+        {:reply, {:error, :closing}, settled(state, pid)}
+
+      true ->
+        register(state, id, pid, reaper, instance)
     end
   end
 
@@ -334,6 +358,22 @@ defmodule Hermetic.Listener.Registrar do
 
     %{state | stopping: true}
   end
+
+  defp register(state, id, pid, reaper, instance) do
+    case Registry.register(registry(state), id, pid, reaper, instance) do
+      {:ok, reg, effects} ->
+        {others, admission} = Admission.overtaken(state.admission, pid, id)
+        for other <- others, do: send(other, :overtaken)
+        state = settled(%{state | admission: admission}, pid)
+        {:reply, :ok, apply_effects(put_registry(state, reg), effects)}
+
+      {:error, :replaced, _reg} ->
+        {:reply, {:error, :replaced}, settled(state, pid)}
+    end
+  end
+
+  defp settled(state, pid),
+    do: %{state | admission: Admission.settled(state.admission, pid)}
 
   # The peers' supervisor can be going (the listener killed outright).
   defp start_peer(peers, spec) do

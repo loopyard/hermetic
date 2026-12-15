@@ -62,6 +62,28 @@ defmodule Hermetic.RegistryTest do
     end
   end
 
+  describe "check" do
+    test "says what register would, and registers nothing" do
+      reg = Registry.new()
+      assert Registry.check(reg, :shop, "run1") == :ok
+      assert Registry.whereis(reg, :shop) == nil
+
+      {:ok, reg, _} = Registry.register(reg, :shop, pid(1), nil, "run1")
+      {:ok, reg, _} = Registry.register(reg, :shop, pid(2), nil, "run2")
+
+      # run1 was replaced under :shop: turned away there, and nowhere else.
+      assert Registry.check(reg, :shop, "run1") == {:error, :replaced}
+      assert {:error, :replaced, ^reg} = Registry.register(reg, :shop, pid(3), nil, "run1")
+      assert Registry.check(reg, :bank, "run1") == :ok
+      # The run that holds the id, a new run, and one that names none.
+      assert Registry.check(reg, :shop, "run2") == :ok
+      assert Registry.check(reg, :shop, "run3") == :ok
+      assert Registry.check(reg, :shop, nil) == :ok
+      # Asking changed nothing: pid(2) still holds the id.
+      assert Registry.whereis(reg, :shop) == pid(2)
+    end
+  end
+
   describe "down and forget" do
     setup do
       {:ok, reg, _} = Registry.register(Registry.new(), "x", pid(1), nil, "a")

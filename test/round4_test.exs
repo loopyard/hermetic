@@ -153,7 +153,8 @@ defmodule Hermetic.Round4Test do
           Hermetic.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "r#{i}"}))
 
         assert eventually(fn -> up?(c) end)
-        [{_, s} | _] = Enum.filter(Hermetic.peers(listener), fn {id, _} -> id == "r#{i}" end)
+        # Its server peer is the listener's once it has read the client's :here.
+        s = Hermetic.Test.Listening.whereis(listener, "r#{i}")
         reaper = :sys.get_state(s).reaper
         client_reaper = :sys.get_state(c).reaper
 
@@ -181,7 +182,7 @@ defmodule Hermetic.Round4Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end)
-      [{_, s}] = Hermetic.peers(listener)
+      [{_, s}] = Hermetic.Test.Listening.peers(listener)
       reaper = :sys.get_state(s).reaper
 
       for _ <- 1..3_000, do: {:ok, :done} = Hermetic.call(c, :quick)
@@ -234,7 +235,7 @@ defmodule Hermetic.Round4Test do
       Process.sleep(200)
       assert Enum.all?(second, &Process.alive?/1)
       assert up?(b)
-      assert [_, _] = Hermetic.peers(listener)
+      assert [_, _] = Hermetic.Test.Listening.peers(listener, 2)
     end
   end
 
@@ -277,7 +278,7 @@ defmodule Hermetic.Round4Test do
         )
 
       assert eventually(fn -> up?(a) end)
-      [{_, server_a}] = Hermetic.peers(listener)
+      [{_, server_a}] = Hermetic.Test.Listening.peers(listener)
       old_inbox = :sys.get_state(server_a).inbox
 
       # Six seconds of casts queued on A's connection.
@@ -344,14 +345,14 @@ defmodule Hermetic.Round4Test do
         )
 
       assert eventually(fn -> up?(a) end)
-      [{_, server_a}] = Hermetic.peers(listener)
+      [{_, server_a}] = Hermetic.Test.Listening.peers(listener)
       stall(a, server_a)
 
       {:ok, b} =
         Hermetic.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "x"}))
 
       assert eventually(fn -> up?(b) end)
-      [{_, server_b}] = Hermetic.peers(listener)
+      [{_, server_b}] = Hermetic.Test.Listening.peers(listener)
       Hermetic.monitor(b)
       assert_receive {:hermetic, ^b, :up}
 
@@ -867,7 +868,7 @@ defmodule Hermetic.Round4Test do
       {:ok, l} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end)
-      [{_, s}] = Hermetic.peers(l)
+      [{_, s}] = Hermetic.Test.Listening.peers(l)
       %{listen: %Transport{socket: {listen, _}}} = Hermetic.Test.Listening.state(l)
 
       Process.exit(listen, :kill)

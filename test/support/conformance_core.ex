@@ -19,9 +19,19 @@ defmodule Hermetic.Conformance.Core do
   that a peer decides is one event, or a few, for that peer's core:
 
       Connect           the client's `:connect` (after a drop), and for the
-                        new server `:start`, `{:accepted, _}`,
-                        `{:handshaken, {:ok, _}}`, `{:armed, _}`
-      ClientUp          `{:connected, _}`, `{:armed, _}`
+                        new server `:start`, `{:accepted, _}`
+      Abandon           the client's `{:not_connected, :timeout}`
+      ServerReady       `{:handshaken, {:ok, _}}`, `{:armed, _}`; the
+                        `:ready` on the wire is the handshake's, and the
+                        replay's to put there
+      ClientUp          `{:connected, _}`, `{:armed, _}`: it sends `:here`
+      ServerHere        `{:data, bytes, now}` (that `:here`), which asks
+                        `:register`, answered `{:registered, :ok, now}`
+      Overtaken         `:overtaken`, then `:stop`, `{:terminate, :normal}`
+      HandshakeEnd      `:handshake_timeout`, `{:terminate, :normal}`
+      Replaced          `:replaced`, `{:replaced_proof, frame}`
+      ClientReplaced    `{:data, bytes, now}` (that frame),
+                        `{:replaced_verified, true}`
       Down, Notice      `{:link_down, :closed}`
       Stop              `:stop`, then `{:terminate, :normal}`
       Request*          `{:request, from, {:call, message, by}, now}`
@@ -51,6 +61,10 @@ defmodule Hermetic.Conformance.Core do
           status, phase   = st[p]       ("dialing" is the replay's: the
                                          dial has succeeded, and the
                                          client has not heard yet)
+          who asked to    = holder      (the last server peer whose core
+          register                       said `:register`: the listener
+                                         takes each that asks, in the
+                                         model as in the replay)
           calls.next      = nextRef[p]
           calls.waiting   = pending[p]  (ref and caller)
           running         = running[p]  (each handler's call, under the
@@ -111,6 +125,8 @@ defmodule Hermetic.Conformance.Core do
       handlers: %{},
       # The dial succeeded, and the client has not heard so yet.
       flight: false,
+      # The last server peer whose core asked the listener for the id.
+      holder: 0,
       # What the cores did in this step.
       sent: [],
       replies: []
@@ -146,21 +162,115 @@ defmodule Hermetic.Conformance.Core do
     acc = create(acc, e)
     {acc, _} = step(acc, e, :start, nil)
     {acc, shake} = step(acc, e, {:accepted, :link}, nil)
-    {acc, arm} = step(acc, e, {:handshaken, {:ok, done()}}, nil)
-    {acc, _} = step(acc, e, {:armed, 0}, nil)
 
     with {:ok, acc} <- expect("the client dials", :dial in dialed, acc),
          {:ok, acc} <-
            same("the client's phase", :connecting, acc.impl.phase(acc.cores["0"]), acc),
          {:ok, acc} <- expect("the server shakes hands", {:handshake, :link} in shake, acc),
-         {:ok, acc} <- expect("the server arms its link", :arm in arm, acc),
          do: {:ok, %{acc | flight: true}}
   end
 
-  defp act(%{"a" => "ClientUp"}, _before, _now, acc) do
-    {acc, arm} = step(acc, "0", {:connected, done()}, nil)
-    {acc, _} = step(acc, "0", {:armed, 0}, nil)
-    expect("the client arms its link", :arm in arm, %{acc | flight: false})
+  # The client gives up on its dial: it will dial again.
+  defp act(%{"a" => "Abandon"}, _before, _now, acc) do
+    {acc, effects} = step(acc, "0", {:not_connected, :timeout}, nil)
+
+    expect(
+      "a client whose dial failed dials again later",
+      match?({:start_timer, :connect, _}, List.last(effects)),
+      %{acc | flight: false}
+    )
+  end
+
+  # The server's handshake is done. Its :ready is the handshake's to
+  # send, not the core's: the replay puts it on the wire.
+  defp act(%{"a" => "ServerReady", "p" => p}, _before, _now, acc) do
+    p = key(p)
+    {acc, arm} = step(acc, p, {:handshaken, {:ok, done()}}, nil)
+    {acc, armed} = step(acc, p, {:armed, 0}, nil)
+    acc = %{acc | sent: acc.sent ++ [{p, :ready, Hermetic.Codec.encode(:ready), nil}]}
+
+    with {:ok, acc} <- expect("the server arms its link", :arm in arm, acc),
+         do: same("an arriving server does nothing more", [], armed, acc)
+  end
+
+  # The client reads :ready: it is up, and has said :here.
+  defp act(%{"a" => "ClientUp"}, before, _now, acc) do
+    queue = {before["cEp"], "toC"}
+
+    case Map.get(acc.wire, queue, []) do
+      [{:ready, _bytes, _} | rest] ->
+        acc = %{acc | wire: Map.put(acc.wire, queue, rest)}
+        {acc, arm} = step(acc, "0", {:connected, done()}, nil)
+        {acc, _} = step(acc, "0", {:armed, 0}, nil)
+        expect("the client arms its link", :arm in arm, %{acc | flight: false})
+
+      other ->
+        {:error, "the frame the client reads", ":ready", other}
+    end
+  end
+
+  # The arriving server reads :here, and the listener takes it.
+  defp act(%{"a" => "ServerHere", "p" => p}, _before, _now, acc) do
+    p = key(p)
+    queue = {String.to_integer(p), "toS"}
+
+    case Map.get(acc.wire, queue, []) do
+      [{:here, bytes, _} | rest] ->
+        acc = %{acc | wire: Map.put(acc.wire, queue, rest)}
+        {acc, asks} = step(acc, p, {:data, bytes, 0}, nil)
+        {acc, up} = step(acc, p, {:registered, :ok, 0}, nil)
+
+        with {:ok, acc} <- same("a server that reads :here", [:register], asks, acc),
+             {:ok, acc} <- expect("registered, it opens", :open in up, acc),
+             do: expect("and reads on", List.last(up) == {:read_next, false}, acc)
+
+      other ->
+        {:error, "the frame the arriving server reads", ":here", other}
+    end
+  end
+
+  defp act(%{"a" => "Overtaken", "p" => p}, _before, _now, acc) do
+    p = key(p)
+    {acc, effects} = step(acc, p, :overtaken, nil)
+    {acc, _} = step(acc, p, :stop, nil)
+    {acc, _} = step(acc, p, {:terminate, :normal}, nil)
+
+    with {:ok, acc} <- expect("the link is closed", :close in effects, acc),
+         do: expect("and it stops", :stop_soon in effects, acc)
+  end
+
+  defp act(%{"a" => "HandshakeEnd", "p" => p}, _before, _now, acc) do
+    p = key(p)
+    {acc, effects} = step(acc, p, :handshake_timeout, nil)
+    {acc, _} = step(acc, p, {:terminate, :normal}, nil)
+    expect("past its deadline, it stops", {:stop, :normal} in effects, acc)
+  end
+
+  # Told by the listener that another connection has its id: it says so
+  # to its client under proof, and lingers.
+  defp act(%{"a" => "Replaced", "p" => p}, _before, _now, acc) do
+    p = key(p)
+    {acc, prove} = step(acc, p, :replaced, nil)
+    {acc, _} = step(acc, p, {:replaced_proof, {:replaced, "proof"}}, nil)
+    expect("it asks for the proof", :prove_replaced in prove, acc)
+  end
+
+  defp act(%{"a" => "ClientReplaced"}, before, _now, acc) do
+    queue = {before["cEp"], "toC"}
+
+    case Map.get(acc.wire, queue, []) do
+      [{{:replaced, mac}, bytes, _} | _] ->
+        {acc, verify} = step(acc, "0", {:data, bytes, 0}, nil)
+        {acc, _} = step(acc, "0", {:replaced_verified, true}, nil)
+
+        same("the proof is checked first", [{:verify_replaced, mac}], verify, %{
+          acc
+          | wire: Map.put(acc.wire, queue, [])
+        })
+
+      other ->
+        {:error, "the frame the client reads", "{:replaced, proof}", other}
+    end
   end
 
   # The peer's link is gone. What was written to it and not read is lost.
@@ -291,10 +401,13 @@ defmodule Hermetic.Conformance.Core do
     {core, effects} = acc.impl.handle(Map.fetch!(acc.cores, p), event)
     sent = for {:send, envelope, bytes} <- effects, do: {p, envelope, bytes, about}
     replies = for {:reply, {c, _tag}, answer} <- effects, do: {c, answer, about}
+    # Whoever asks the listener for the id is given it.
+    holder = if :register in effects, do: String.to_integer(p), else: acc.holder
 
     {%{
        acc
-       | cores: Map.put(acc.cores, p, core),
+       | holder: holder,
+         cores: Map.put(acc.cores, p, core),
          sent: acc.sent ++ sent,
          replies: acc.replies ++ replies
      }, effects}
@@ -339,6 +452,9 @@ defmodule Hermetic.Conformance.Core do
     same("the frames on each connection", now["net"], code, %{acc | wire: wire})
   end
 
+  defp frame(:ready, _about), do: %{"t" => "ready"}
+  defp frame(:here, _about), do: %{"t" => "here"}
+  defp frame({:replaced, _proof}, _about), do: %{"t" => "replaced"}
   defp frame({:call, ref, {_ask, n}, _left}, _about), do: frame("call", ref, "c#{n}", "none")
   defp frame({:cancel, ref}, about), do: frame("cancel", ref, about, "none")
   defp frame({:reply, ref, {:ok, n}}, _about), do: frame("ans", ref, "c#{n}", "reply")
@@ -416,7 +532,9 @@ defmodule Hermetic.Conformance.Core do
         end
       end)
 
-    same("the peers, abstracted", model, code, acc)
+    with {:ok, acc} <- same("the peers, abstracted", model, code, acc),
+         do:
+           same("who holds the id (the last to ask the listener)", now["holder"], acc.holder, acc)
   end
 
   defp st("0", core, acc) do
@@ -427,6 +545,9 @@ defmodule Hermetic.Conformance.Core do
       {:down, phase} when phase in [:connecting, :backing_off] ->
         if acc.flight, do: "dialing", else: "down"
 
+      {:replaced, :replaced} ->
+        "replaced"
+
       other ->
         inspect(other)
     end
@@ -435,7 +556,11 @@ defmodule Hermetic.Conformance.Core do
   defp st(_server, core, acc) do
     case {core.status, acc.impl.phase(core)} do
       {:up, :up} -> "up"
+      {:down, :handshaking} -> "shaking"
+      {:down, :arriving} -> "arriving"
       {:down, :stopping} -> "down"
+      # Replaced: it has said so, and waits for its client to close.
+      {:down, :lingering} -> "down"
       {_, :stopped} -> "gone"
       other -> inspect(other)
     end

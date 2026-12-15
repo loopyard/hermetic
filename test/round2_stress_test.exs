@@ -344,7 +344,7 @@ defmodule Hermetic.Round2StressTest do
           {:ok, t} = Transport.connect(:memory, nil, nil, [address: at], 1_000)
 
           big =
-            {:hello, 3, Contract.__hermetic__(:name), :binary.copy("x", 200_000),
+            {:hello, 4, Contract.__hermetic__(:name), :binary.copy("x", 200_000),
              :crypto.strong_rand_bytes(32)}
 
           :ok = Transport.send(t, :erlang.term_to_binary(big))
@@ -543,7 +543,7 @@ defmodule Hermetic.Round2StressTest do
       listener = listen(address: at)
       client = dial(address: at, dead_after: 400, heartbeat: 100)
       assert eventually(fn -> up?(client) end)
-      [{_, server}] = Hermetic.peers(listener)
+      [{_, server}] = Hermetic.Test.Listening.peers(listener)
       Hermetic.monitor(client)
       assert_receive {:hermetic, ^client, :up}
 
@@ -877,7 +877,7 @@ defmodule Hermetic.Round2StressTest do
       listener = listen([address: at] ++ quiet)
       client = dial([address: at] ++ quiet)
       assert eventually(fn -> up?(client) end)
-      [{_, server}] = Hermetic.peers(listener)
+      [{_, server}] = Hermetic.Test.Listening.peers(listener)
       end_pid = :sys.get_state(client).transport.socket
       :ok = Hermetic.monitor(client)
 
@@ -934,18 +934,31 @@ defmodule Hermetic.Round2StressTest do
       Hermetic.monitor(client)
       assert_receive {:hermetic, ^client, :up}
 
+      told = fn ->
+        {:messages, messages} = Process.info(self(), :messages)
+        for {:hermetic, ^client, s} <- messages, do: s
+      end
+
       for _ <- 1..30 do
         case Hermetic.peers(listener) do
-          [{_, server}] -> Process.exit(server, :kill)
-          [] -> :ok
+          [{_, server}] ->
+            downs = Enum.count(told.(), &(&1 == :down))
+            Process.exit(server, :kill)
+            # Until the client has noticed, it still says it is up: wait
+            # for the :down this kill causes, then for it to come back.
+            assert eventually(fn -> Enum.count(told.(), &(&1 == :down)) > downs end)
+
+          [] ->
+            # Up, and its server peer not registered yet (it is once it
+            # has read the client's :here).
+            :ok
         end
 
         assert eventually(fn -> up?(client) end)
       end
 
       Process.sleep(100)
-      {:messages, messages} = Process.info(self(), :messages)
-      statuses = for {:hermetic, ^client, s} <- messages, do: s
+      statuses = told.()
 
       assert statuses |> Enum.chunk_every(2) |> Enum.all?(&(&1 == [:down, :up])),
              "statuses not alternating: #{inspect(statuses)}"
@@ -1026,7 +1039,7 @@ defmodule Hermetic.Round2StressTest do
         assert up == 1, "#{up} up of #{n}: #{inspect(statuses)}"
         assert Enum.count(statuses, &(&1 == :replaced)) == n - 1
 
-        assert [{"same", server}] = Hermetic.peers(listener)
+        assert [{"same", server}] = Hermetic.Test.Listening.peers(listener)
         assert Hermetic.info(server).status == :up
 
         # The survivor's calls reach the registered server.

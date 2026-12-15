@@ -110,7 +110,7 @@ defmodule Hermetic.Round5Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end)
-      [{"c", stale}] = Hermetic.peers(listener)
+      [{"c", stale}] = Hermetic.Test.Listening.peers(listener)
 
       # First blip: the server end goes quiet (half-open); the client hears
       # nothing for dead_after and dials again, over its stale connection.
@@ -120,7 +120,7 @@ defmodule Hermetic.Round5Test do
                match?([{"c", p}] when p != stale, Hermetic.peers(listener)) and up?(c)
              end)
 
-      [{"c", second}] = Hermetic.peers(listener)
+      [{"c", second}] = Hermetic.Test.Listening.peers(listener)
       :erlang.resume_process(stale)
       assert eventually(fn -> not Process.alive?(stale) end)
 
@@ -221,7 +221,7 @@ defmodule Hermetic.Round5Test do
       assert eventually(fn -> up?(c) end)
 
       for _ <- 1..5 do
-        [{"c", s}] = Hermetic.peers(listener)
+        [{"c", s}] = Hermetic.Test.Listening.peers(listener)
         Process.exit(s, :kill)
 
         assert eventually(fn ->
@@ -259,7 +259,7 @@ defmodule Hermetic.Round5Test do
       :ok = Hermetic.monitor(c)
       assert_receive {:hermetic, ^c, :up}
 
-      [{"c", s}] = Hermetic.peers(listener)
+      [{"c", s}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(s, :kill)
       assert_receive {:hermetic, ^c, :down}, 2_000
 
@@ -324,7 +324,7 @@ defmodule Hermetic.Round5Test do
       assert Enum.all?(reasons, &(&1 == :replaced)),
              "down reasons: #{inspect(Enum.uniq(reasons))}"
 
-      assert [{"c", _}] = Hermetic.peers(listener)
+      assert [{"c", _}] = Hermetic.Test.Listening.peers(listener)
       assert up?(List.last(peers))
     end
   end
@@ -356,7 +356,7 @@ defmodule Hermetic.Round5Test do
       Process.sleep(500)
       assert :sys.get_state(c).core.attempt == 0
 
-      [{"c", s}] = Hermetic.peers(listener)
+      [{"c", s}] = Hermetic.Test.Listening.peers(listener)
       started = System.monotonic_time(:millisecond)
       Process.exit(s, :kill)
       assert eventually(fn -> match?([{"c", p}] when p != s, Hermetic.peers(listener)) end)

@@ -20,7 +20,10 @@ defmodule Hermetic.ConformanceMutantsTest do
         {Mutants.CoreForgetsCall, Conformance.Core, "PeerTrace"},
         {Mutants.CoreCallsWhileDown, Conformance.Core, "PeerTrace"},
         {Mutants.CoreKeepsHandlers, Conformance.Core, "PeerTrace"},
-        {Mutants.CoreAnswersLate, Conformance.Core, "PeerTrace"}
+        {Mutants.CoreAnswersLate, Conformance.Core, "PeerTrace"},
+        {Mutants.CoreRegistersAtReady, Conformance.Core, "PeerTrace"},
+        {Mutants.CoreUpAtReady, Conformance.Core, "PeerTrace"},
+        {Mutants.CoreSilentClient, Conformance.Core, "PeerTrace"}
       ] do
     test "#{inspect(mutant)} is caught" do
       result =

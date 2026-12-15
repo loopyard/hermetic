@@ -1,5 +1,5 @@
-# Laws for Hermetic.Listener.Registry: register/5, down/2, forget/3 and
-# whereis/2, for any id, pid, reaper, instance and mark term unless a law
+# Laws for Hermetic.Listener.Registry: check/3, register/5, down/2,
+# forget/3 and whereis/2, for any id, pid, reaper, instance and mark term unless a law
 # says otherwise.
 #
 # Covered:
@@ -22,6 +22,11 @@
 #     an id whose mark is 0 alone.
 #   * forget_forgets: forget/3 with exactly the id's away mark, the id not
 #     connected, drops retired[id] and away[id] and nothing else.
+#   * check_turned_away, check_admits: check/3 says {:error, :replaced}
+#     exactly where register/5 turns a run away (turned_away), and :ok
+#     wherever register/5 would put it (newest_wins): it is register/5's
+#     answer without the registering, and gives back no registry, so it
+#     changes none.
 #   * register_agrees, down_agrees: "every id in ids is the id pids stores
 #     for its pid" holds after register/5 (when pid is new to pids or
 #     already stored under the same id) and after down/2.
@@ -254,6 +259,18 @@ defmodule Hermetic.RegistryLawsTest do
           own?(reg, id, pid),
       ensures: agrees_after?(Registry.register(reg, id, pid, reaper, instance)),
       proof: ~LEAN"exact t_register_agrees reg id pid reaper «instance» canonical_reg requires"
+    )
+
+    law(check_turned_away(reg, id, instance),
+      requires: registry?(reg) and turned_away?(reg, id, instance),
+      ensures: Registry.check(reg, id, instance) === {:error, :replaced},
+      proof: ~LEAN"exact t_check_turned_away reg id «instance» canonical_reg requires"
+    )
+
+    law(check_admits(reg, id, instance),
+      requires: registry?(reg) and admitted?(reg, id, instance),
+      ensures: Registry.check(reg, id, instance) === :ok,
+      proof: ~LEAN"exact t_check_admits reg id «instance» canonical_reg requires"
     )
 
     law(down_agrees(reg, pid),

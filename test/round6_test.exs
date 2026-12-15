@@ -188,7 +188,7 @@ defmodule Hermetic.Round6Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
       {:ok, a} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(a) end)
-      [{"x", server_a}] = Hermetic.peers(listener)
+      [{"x", server_a}] = Hermetic.Test.Listening.peers(listener)
       stall(a, server_a)
 
       {:ok, b} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
@@ -197,7 +197,7 @@ defmodule Hermetic.Round6Test do
                up?(b) and Hermetic.whereis(listener, "x") not in [nil, server_a]
              end)
 
-      server_b = Hermetic.whereis(listener, "x")
+      server_b = Hermetic.Test.Listening.whereis(listener, "x")
 
       # B's blip: its server peer goes, and B is back at once.
       Process.exit(server_b, :kill)
@@ -206,7 +206,7 @@ defmodule Hermetic.Round6Test do
                up?(b) and Hermetic.whereis(listener, "x") not in [nil, server_a, server_b]
              end)
 
-      server_b2 = Hermetic.whereis(listener, "x")
+      server_b2 = Hermetic.Test.Listening.whereis(listener, "x")
 
       # A thaws after its server peer's send has timed out.
       Process.sleep(2_000)
@@ -232,14 +232,14 @@ defmodule Hermetic.Round6Test do
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
       {:ok, a} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(a) end)
-      [{"x", server_a}] = Hermetic.peers(listener)
+      [{"x", server_a}] = Hermetic.Test.Listening.peers(listener)
       stall(a, server_a)
 
       {:ok, b} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(b) end)
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) and Hermetic.info(b).status == :replaced end)
-      server_c = Hermetic.whereis(listener, "x")
+      server_c = Hermetic.Test.Listening.whereis(listener, "x")
 
       Process.sleep(2_000)
       :erlang.resume_process(a)
@@ -289,7 +289,7 @@ defmodule Hermetic.Round6Test do
       assert eventually(fn -> up?(c) end)
       :ok = Hermetic.monitor(c)
       assert_receive {:hermetic, ^c, :up}
-      [{"x", s}] = Hermetic.peers(listener)
+      [{"x", s}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(s, :kill)
       assert_receive {:hermetic, ^c, :down}, 2_000
 

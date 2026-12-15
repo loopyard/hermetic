@@ -1,4 +1,5 @@
-# Laws for Hermetic.Listener.Admission: admit/1, admitted/2 and settled/2,
+# Laws for Hermetic.Listener.Admission: admit/1, admitted/2, arriving/3 and
+# settled/2,
 # over well-formed states: handshaking a map, limit an integer above 0,
 # and no more than limit in handshaking. The pid is any term.
 #
@@ -13,8 +14,18 @@
 #   * settled_removes: settled/2 gives a well-formed state in which pid is
 #     not in its handshake, every other entry is as before, the count did
 #     not grow, and limit and any other field are unchanged.
+#   * arriving_keeps: arriving/3 changes nothing for a pid that is not
+#     in its handshake or was overtaken; for any other it gives a
+#     well-formed state in which pid is {:arriving, id}, every other
+#     entry is as before and the count is the same: one arriving is
+#     still counted, and takes no slot of its own.
 #
 # Left out:
+#   * overtaken/3 has no law: it sorts the handshakes (:lists.sort/1) to
+#     give the overtaken in one order, and the sort is not modelled.
+#     test/admission_test.exs holds it over random runs: exactly the
+#     others arriving under the id are marked, and nothing else changes.
+#     overtaken?/2 is one lookup.
 #   * new/1 and size/1 have no laws of their own.
 #   * Each law is about one call from a well-formed state; that every call
 #     keeps the state well-formed is what admitted_bounded and
@@ -63,6 +74,20 @@ defmodule Hermetic.AdmissionLawsTest do
       only_pid?(a, pid, t) and not is_map_key(t.handshaking, pid) and
         map_size(t.handshaking) <= map_size(a.handshaking)
 
+  def arriving_ok?(a, pid, id, t) do
+    case :maps.find(pid, a.handshaking) do
+      :error ->
+        t === a
+
+      {:ok, :overtaken} ->
+        t === a
+
+      {:ok, _} ->
+        only_pid?(a, pid, t) and :maps.find(pid, t.handshaking) === {:ok, {:arriving, id}} and
+          map_size(t.handshaking) === map_size(a.handshaking)
+    end
+  end
+
   laws "admission" do
     postlude("admission_lean")
 
@@ -76,6 +101,12 @@ defmodule Hermetic.AdmissionLawsTest do
       requires: state?(a),
       ensures: admitted_ok?(a, pid),
       proof: ~LEAN"exact t_admitted_bounded a pid canonical_a requires"
+    )
+
+    law(arriving_keeps(a, pid, id),
+      requires: state?(a),
+      ensures: arriving_ok?(a, pid, id, Admission.arriving(a, pid, id)),
+      proof: ~LEAN"exact t_arriving_keeps a pid id canonical_a requires"
     )
 
     law(settled_removes(a, pid),

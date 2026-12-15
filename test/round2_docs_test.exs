@@ -542,7 +542,7 @@ defmodule Hermetic.Round2DocsTest do
       spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
       assert_receive {:handler, handler}, 1_000
 
-      [{_id, server}] = Hermetic.peers(listener)
+      [{_id, server}] = Hermetic.Test.Listening.peers(listener)
       ref = Process.monitor(server)
       GenServer.stop(client)
       assert_receive {:DOWN, ^ref, :process, ^server, _}, 2_000

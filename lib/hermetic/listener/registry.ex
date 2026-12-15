@@ -14,6 +14,10 @@ defmodule Hermetic.Listener.Registry do
       the id has been away for the grace
 
   The rules: an id maps to one peer, and the newest registration wins. A
+  peer registers only once its client has said `:here`, after the
+  handshake (`Hermetic.Peer.Core`): a handshake no one is on any more
+  registers nothing, and so replaces no one. Before that, `check/3` says
+  whether its run would be turned away, and changes nothing. A
   run (an `instance`) that has been replaced under an id is remembered,
   the last 16 of them per id, and turned away if it comes back, while
   the id is connected and for the grace after it last went: it missed
@@ -48,6 +52,18 @@ defmodule Hermetic.Listener.Registry do
   @doc "An empty registry."
   @spec new() :: t()
   def new, do: %__MODULE__{}
+
+  @doc """
+  Whether a run may come in under `id`: `{:error, :replaced}` for one
+  already replaced under it (what `register/5` would say), else `:ok`.
+  It registers nothing, and so replaces no one.
+  """
+  @spec check(t(), term(), instance()) :: :ok | {:error, :replaced}
+  def check(reg, id, instance) do
+    if instance != nil and instance in Map.get(reg.retired, id, []),
+      do: {:error, :replaced},
+      else: :ok
+  end
 
   @doc """
   `pid` under `id`, with its handlers' `reaper` and its client's

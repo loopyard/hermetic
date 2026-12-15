@@ -362,7 +362,7 @@ defmodule Hermetic.TightTest do
       c = connect(port)
       caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
       handler = hanging()
-      [{_, s}] = Hermetic.peers(l)
+      [{_, s}] = Hermetic.Test.Listening.peers(l)
 
       :ok = Supervisor.stop(l)
 
@@ -379,7 +379,7 @@ defmodule Hermetic.TightTest do
       assert port == Hermetic.port(l)
       c = connect(port)
 
-      assert [{"c", s}] = Hermetic.peers(name)
+      assert [{"c", s}] = Hermetic.Test.Listening.peers(name)
       assert Hermetic.peers(l) == [{"c", s}]
       assert Hermetic.whereis(name, "c") == s
       assert Hermetic.whereis(l, "nobody") == nil
@@ -433,7 +433,7 @@ defmodule Hermetic.TightTest do
       handler = hanging()
       :ok = Hermetic.cast(c, {:blob, "x"})
       assert_receive {:blob, inbox}, 2_000
-      [{_, s}] = Hermetic.peers(l)
+      [{_, s}] = Hermetic.Test.Listening.peers(l)
 
       Process.exit(s, :kill)
 
@@ -467,7 +467,7 @@ defmodule Hermetic.TightTest do
       c = connect(port)
       caller = Task.async(fn -> Hermetic.call(c, {:hang, 300}, 5_000) end)
       handler = hanging()
-      [{_, s}] = Hermetic.peers(l)
+      [{_, s}] = Hermetic.Test.Listening.peers(l)
 
       :ok = GenServer.stop(s)
 
@@ -482,7 +482,7 @@ defmodule Hermetic.TightTest do
       c = connect(port)
       caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, 5_000) end)
       handler = hanging()
-      [{_, s}] = Hermetic.peers(l)
+      [{_, s}] = Hermetic.Test.Listening.peers(l)
 
       {us, :ok} = :timer.tc(fn -> GenServer.stop(s) end)
 
@@ -666,7 +666,7 @@ defmodule Hermetic.TightTest do
       c = connect(port, secret: secret, hello: %{id: "x"})
       :ok = Hermetic.monitor(c)
       assert_receive {:hermetic, ^c, :up}
-      s = Hermetic.whereis(l, "x")
+      s = Hermetic.Test.Listening.whereis(l, "x")
       %{reaper: reaper, inbox: inbox} = :sys.get_state(s)
 
       :erlang.suspend_process(s)

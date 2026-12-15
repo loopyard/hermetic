@@ -28,6 +28,25 @@
 (* MaxWaiting is the call table's limit (max_waiting:). CallersDie lets a *)
 (* caller's process exit while its call waits (the peer's monitor on it   *)
 (* fires, and Calls.gone/2 forgets the call).                             *)
+(*                                                                         *)
+(* A connection comes up in steps (handshake revision 4). The server's    *)
+(* handshake ends with :ready (ServerReady), and the server is then       *)
+(* arriving: not up, and not the listener's. The client, on reading       *)
+(* :ready, is up and says :here first (ClientUp); the server, on reading  *)
+(* :here, asks the listener for the client's id (ServerHere), which       *)
+(* replaces whoever held it (`holder`, `evict`, Replaced) and overtakes   *)
+(* every other connection still arriving (`over`, Overtaken). A client    *)
+(* can give up on a dial (Abandon) while the server's handshake goes on.  *)
+(* All of the model's connections are one run of one client under one     *)
+(* id, so nothing can supersede that client: it must never be told        *)
+(* :replaced (NeverReplaced).                                              *)
+(*                                                                         *)
+(* HereFirst = TRUE is the code as it is. FALSE is the bug found by       *)
+(* test/whole_test.exs: the server took the id when its handshake was     *)
+(* done, before :ready, so a handshake its client had given up on         *)
+(* evicted the connection the client was on. Overtake = TRUE is the code  *)
+(* as it is. FALSE lets a :here that was said before a newer connection   *)
+(* registered, and read after, take the id back from it.                  *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
 
@@ -39,9 +58,21 @@ CONSTANTS Calls,          \* the calls callers may make, each at most once
           ForgetOnDown,   \* TRUE: as the code is. FALSE: the historical bug
           MaxWaiting,     \* max_waiting: calls one peer may wait on at once
           CallersDie,     \* a caller's process may exit while it waits
-          Stops           \* handlers are stopped from outside: a caller that
+          Stops,          \* handlers are stopped from outside: a caller that
                           \* stops waiting sends {:cancel, ref}, and a handler
                           \* has a deadline (FALSE: neither, to stay small)
+          Abandons,       \* the client may give up on a dial whose connection
+                          \* still carries bytes (connect_timeout:); FALSE:
+                          \* only on one that has dropped, to stay small
+          Handshakes,     \* TRUE: the end of the handshake in steps (ready,
+                          \* arriving, :here) and who holds the id. FALSE: one
+                          \* step with the dial and no registry, to stay
+                          \* small where calls are what is checked
+          HereFirst,      \* TRUE: as the code is, the id is taken on :here.
+                          \* FALSE: the bug, taken as the handshake ends
+          Overtake        \* TRUE: as the code is. FALSE: a connection that
+                          \* was arriving when another registered may still
+                          \* register after it
 
 ASSUME Infinite \subseteq Calls /\ MaxEpoch \in Nat \ {0} /\ MaxCalls \in Nat \ {0}
 ASSUME MaxWaiting \in Nat \ {0}
@@ -57,7 +88,9 @@ OutDir(p) == IF p = Client THEN "toS" ELSE "toC"
 InDir(p)  == IF p = Client THEN "toC" ELSE "toS"
 
 VARIABLES
-  st,       \* client: "down" | "dialing" | "up"; server: "idle" | "up" | "down" | "gone"
+  st,       \* client: "down" | "dialing" | "up" | "replaced"; server: "idle" |
+            \*   "shaking" (in its handshake) | "arriving" (it has said :ready)
+            \*   | "up" | "down" | "gone"
   cEp,      \* the client's current connection (0 before the first)
   alive,    \* alive[e]: the transport of connection e still carries bytes
   net,      \* net[e][dir]: frames written on connection e not yet read
@@ -75,10 +108,16 @@ VARIABLES
   started,  \* ghost: a handler was started for it
   peerAns,  \* ghost: every GenServer.reply the peer made to this call's `from`
   outcome,  \* what the caller got first (later replies hit a dead alias)
-  dead      \* the caller's process has exited (it gets nothing after)
+  dead,     \* the caller's process has exited (it gets nothing after)
+  holder,   \* the listener's registry: the server peer under the client's id (0: none)
+  evict,    \* server peers the listener has told :replaced, which have not yet heard
+  over      \* server peers overtaken while arriving: they may not register
+
+\* The listener's side of who holds the id.
+reg == <<holder, evict, over>>
 
 vars == <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
-          cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+          cs, target, expired, sentEp, started, peerAns, outcome, dead, holder, evict, over>>
 
 Ep(p) == IF p = Client THEN cEp ELSE p
 
@@ -144,28 +183,114 @@ Init ==
   /\ peerAns = [c \in Calls |-> <<>>]
   /\ outcome = [c \in Calls |-> "none"]
   /\ dead = [c \in Calls |-> FALSE]
+  /\ holder = 0
+  /\ evict = {}
+  /\ over = {}
 
 -----------------------------------------------------------------------------
 (* Connections *)
 
-\* The connector's dial and handshake succeed (connect/1, the listener's
-\* accept and handshake_server/2): server peer e goes up (up/1,
-\* went_up/1), and {:connected, ...} is now on its way to the client.
+\* Registry.register/5 for server peer e, and Admission.overtaken/3: e
+\* holds the id; whoever held it and is up is told :replaced; and every
+\* other peer still arriving is overtaken.
+Registers(e) ==
+  /\ holder' = e
+  /\ evict' = IF holder \notin {0, e} /\ st[holder] = "up" THEN evict \cup {holder} ELSE evict
+  /\ over' = IF Overtake
+               THEN over \cup {x \in Servers \ {e} : st[x] = "arriving"}
+               ELSE over
+
+\* The connector's dial succeeds (connect/1, the listener's accept): a
+\* server peer is started for the connection and begins its handshake
+\* (handshake_server/2). The client waits for it. Without Handshakes the
+\* handshake is one step with the dial, as if nothing could come between
+\* its frames: the server is up at once, and who holds the id is left out.
 Connect ==
   /\ st[Client] = "down"
   /\ cEp < MaxEpoch
   /\ LET e == cEp + 1 IN
-       /\ st' = [st EXCEPT ![Client] = "dialing", ![e] = "up"]
+       /\ st' = [st EXCEPT ![Client] = "dialing",
+                           ![e] = IF Handshakes THEN "shaking" ELSE "up"]
        /\ cEp' = e
        /\ alive' = [alive EXCEPT ![e] = TRUE]
   /\ UNCHANGED <<net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
-\* handle_info({:connected, ...}): the client goes up (up/1).
+\* The client gives up on its dial: the connection has dropped, or (with
+\* Abandons) it waited connect_timeout for a :ready that did not come.
+\* It closes its end and will dial again. The server's handshake is not
+\* told: it goes on.
+Abandon ==
+  /\ Handshakes
+  /\ st[Client] = "dialing"
+  /\ Abandons \/ ~alive[cEp]
+  /\ st' = [st EXCEPT ![Client] = "down"]
+  /\ alive' = [alive EXCEPT ![cEp] = FALSE]
+  /\ UNCHANGED <<cEp, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
+
+\* The server's handshake is done (Hermetic.Handshake.server/5): it says
+\* :ready and is arriving. With HereFirst it has only asked whether its
+\* client's run may come in (Registry.check/3), and registered nothing.
+\* It does this whether or not its client still waits.
+ServerReady(e) ==
+  /\ e \in Servers
+  /\ st[e] = "shaking"
+  /\ st' = [st EXCEPT ![e] = "arriving"]
+  /\ net' = SendOn(net, e, [t |-> "ready"])
+  /\ IF HereFirst THEN UNCHANGED reg ELSE Registers(e)
+  /\ UNCHANGED <<cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+
+\* handle_info({:connected, ...}): the client has its :ready. It is up
+\* (went_up/2), and :here is the first frame it sends.
 ClientUp ==
   /\ st[Client] = "dialing"
   /\ st' = [st EXCEPT ![Client] = "up"]
-  /\ UNCHANGED <<cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+  /\ IF Handshakes
+       THEN /\ net[cEp]["toC"] # <<>> /\ Head(net[cEp]["toC"]).t = "ready"
+            /\ net' = SendOn([net EXCEPT ![cEp]["toC"] = Tail(@)], Client, [t |-> "here"])
+       ELSE UNCHANGED net
+  /\ UNCHANGED <<cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
+
+\* An arriving server reads :here: the listener takes it (Registers), and
+\* it is up. One that was overtaken never gets here (Overtaken).
+ServerHere(e) ==
+  /\ e \in Servers
+  /\ st[e] = "arriving" /\ e \notin over
+  /\ net[e]["toS"] # <<>> /\ Head(net[e]["toS"]).t = "here"
+  /\ st' = [st EXCEPT ![e] = "up"]
+  /\ net' = [net EXCEPT ![e]["toS"] = Tail(@)]
+  /\ IF HereFirst THEN Registers(e) ELSE UNCHANGED reg
+  /\ UNCHANGED <<cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+
+\* An arriving server that was overtaken is closed, whatever it has read
+\* or not: the listener tells it so, and refuses it if it asks.
+Overtaken(e) ==
+  /\ e \in over
+  /\ st[e] = "arriving"
+  /\ st' = [st EXCEPT ![e] = "gone"]
+  /\ alive' = [alive EXCEPT ![e] = FALSE]
+  /\ over' = over \ {e}
+  /\ UNCHANGED <<holder, evict>>
+  /\ UNCHANGED <<cEp, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+                 cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+
+\* A server that is not up by handshake_timeout, in its handshake or
+\* arriving, is closed. It held nothing, and has replaced no one.
+HandshakeEnd(e) ==
+  /\ e \in Servers
+  /\ st[e] \in {"shaking", "arriving"}
+  /\ st' = [st EXCEPT ![e] = "gone"]
+  /\ alive' = [alive EXCEPT ![e] = FALSE]
+  /\ over' = over \ {e}
+  /\ UNCHANGED <<holder, evict>>
+  /\ UNCHANGED <<cEp, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
 
 \* The network drops connection e. Bytes already written may still be read
@@ -175,43 +300,77 @@ Drop(e) ==
   /\ alive' = [alive EXCEPT ![e] = FALSE]
   /\ UNCHANGED <<st, cEp, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
-\* down/2, for any reason: :closed, a send failed, silence, :replaced, an
-\* inbox exit. It closes its transport, answers every call Calls.ended/1
-\* gives back :interrupted, and (faithfully) kills and forgets running.
+\* What down/2 does with a peer's calls and handlers, however its
+\* connection ended: it answers every call Calls.ended/1 gives back
+\* :interrupted, and (faithfully) kills and forgets running.
+Ends(p) ==
+  LET lost == {x.call : x \in pending[p]} IN
+    /\ CallsEnded(p)
+    /\ peerAns' = [c \in Calls |-> IF c \in lost
+                     THEN Append(peerAns[c], [v |-> "interrupted", for |-> c])
+                     ELSE peerAns[c]]
+    /\ outcome' = [c \in Calls |-> IF c \in lost /\ outcome[c] = "none" /\ ~dead[c]
+                     THEN "interrupted" ELSE outcome[c]]
+    /\ cs' = [c \in Calls |-> IF c \in lost THEN "done" ELSE cs[c]]
+    /\ IF ForgetOnDown
+         THEN /\ running' = [running EXCEPT ![p] = {}]
+              /\ hphase' = [c \in Calls |->
+                              IF c \in running[p] /\ hphase[c] = "run"
+                                THEN "down" ELSE hphase[c]]
+         ELSE UNCHANGED <<running, hphase>>
+
+\* down/2, for any reason but :replaced: :closed, a send failed, silence,
+\* an inbox exit. It closes its transport, and Ends.
 Down(p) ==
   /\ st[p] = "up"
-  /\ LET e == Ep(p)
-         lost == {x.call : x \in pending[p]}
-     IN
-       /\ st' = [st EXCEPT ![p] = "down"]
-       /\ alive' = [alive EXCEPT ![e] = FALSE]
-       /\ net' = [net EXCEPT ![e][InDir(p)] = <<>>]
-       /\ CallsEnded(p)
-       /\ peerAns' = [c \in Calls |-> IF c \in lost
-                        THEN Append(peerAns[c], [v |-> "interrupted", for |-> c])
-                        ELSE peerAns[c]]
-       /\ outcome' = [c \in Calls |-> IF c \in lost /\ outcome[c] = "none" /\ ~dead[c]
-                        THEN "interrupted" ELSE outcome[c]]
-       /\ cs' = [c \in Calls |-> IF c \in lost THEN "done" ELSE cs[c]]
-       /\ IF ForgetOnDown
-            THEN /\ running' = [running EXCEPT ![p] = {}]
-                 /\ hphase' = [c \in Calls |->
-                                 IF c \in running[p] /\ hphase[c] = "run"
-                                   THEN "down" ELSE hphase[c]]
-            ELSE UNCHANGED <<running, hphase>>
+  /\ st' = [st EXCEPT ![p] = "down"]
+  /\ alive' = [alive EXCEPT ![Ep(p)] = FALSE]
+  /\ net' = [net EXCEPT ![Ep(p)][InDir(p)] = <<>>]
+  /\ Ends(p)
   /\ UNCHANGED <<cEp, hOwner, hRef, hRes, target, expired, sentEp, started, dead>>
+  /\ UNCHANGED reg
+
+\* A server peer hears from the listener that another connection has its
+\* id (replaced/1): it says {:replaced, proof} to its client, Ends, and
+\* lingers with its link until the client closes or `linger` passes
+\* (Stop).
+Replaced(p) ==
+  /\ p \in evict
+  /\ st[p] = "up"
+  /\ st' = [st EXCEPT ![p] = "down"]
+  /\ net' = SendOn(net, p, [t |-> "replaced"])
+  /\ Ends(p)
+  /\ evict' = evict \ {p}
+  /\ UNCHANGED <<holder, over>>
+  /\ UNCHANGED <<cEp, alive, hOwner, hRef, hRes, target, expired, sentEp, started, dead>>
+
+\* The client reads {:replaced, proof} on the connection it is on, and
+\* believes it: it Ends, and dials no more.
+ClientReplaced ==
+  /\ st[Client] = "up"
+  /\ net[cEp]["toC"] # <<>> /\ Head(net[cEp]["toC"]).t = "replaced"
+  /\ st' = [st EXCEPT ![Client] = "replaced"]
+  /\ alive' = [alive EXCEPT ![cEp] = FALSE]
+  /\ net' = [net EXCEPT ![cEp]["toC"] = <<>>]
+  /\ Ends(Client)
+  /\ UNCHANGED <<cEp, hOwner, hRef, hRes, target, expired, sentEp, started, dead>>
+  /\ UNCHANGED reg
 
 \* Noticing a dead connection: the step the peer is owed fairness for.
 Notice(p) == st[p] = "up" /\ ~alive[Ep(p)] /\ Down(p)
 
-\* A server peer's exit_soon/1 then handle_info(:stop).
+\* A server peer's exit_soon/1 then handle_info(:stop). One that lingered
+\* closes its link now.
 Stop(p) ==
   /\ p \in Servers
   /\ st[p] = "down"
   /\ st' = [st EXCEPT ![p] = "gone"]
-  /\ UNCHANGED <<cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
+  /\ alive' = [alive EXCEPT ![p] = FALSE]
+  /\ UNCHANGED <<cEp, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 -----------------------------------------------------------------------------
 (* Callers (Hermetic.call/3 and safely/1 in lib/hermetic.ex) *)
@@ -230,6 +389,7 @@ Issue(c, p) ==
             /\ UNCHANGED outcome
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  expired, sentEp, started, peerAns, dead>>
+  /\ UNCHANGED reg
 
 \* Time passes past `by`.
 Expire(c) ==
@@ -239,6 +399,7 @@ Expire(c) ==
   /\ expired' = [expired EXCEPT ![c] = TRUE]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 \* The caller's own GenServer.call timeout (timeout + 1 s) exits, and
 \* safely/1 makes it {:error, :timeout}. Not fair: C1 must hold without it.
@@ -251,6 +412,7 @@ GiveUp(c) ==
   /\ outcome' = [outcome EXCEPT ![c] = "timeout_caller"]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, dead>>
+  /\ UNCHANGED reg
 
 \* The server peer it called exited with the request still in its mailbox:
 \* the call exits, and safely/1 says :interrupted.
@@ -261,6 +423,7 @@ CallerExit(c) ==
   /\ outcome' = [outcome EXCEPT ![c] = IF @ = "none" /\ ~dead[c] THEN "interrupted_exit" ELSE @]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  target, expired, sentEp, started, peerAns, dead>>
+  /\ UNCHANGED reg
 
 \* The caller's process exits while it waits (killed, say).
 CallerDie(c) ==
@@ -270,6 +433,7 @@ CallerDie(c) ==
   /\ dead' = [dead EXCEPT ![c] = TRUE]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome>>
+  /\ UNCHANGED reg
 
 -----------------------------------------------------------------------------
 (* The asking peer: handle_call({:call, message, by}, ...), one action for *)
@@ -282,6 +446,7 @@ RequestDown(c) ==
   /\ Answer(c, "disconnected", c)
   /\ UNCHANGED <<net, nextRef, pending, sentEp>>
   /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
+  /\ UNCHANGED reg
 
 \* Waited in the mailbox past its deadline: :timeout, nothing sent.
 RequestLate(c) ==
@@ -290,6 +455,7 @@ RequestLate(c) ==
   /\ Answer(c, "timeout_unsent", c)
   /\ UNCHANGED <<net, nextRef, pending, sentEp>>
   /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
+  /\ UNCHANGED reg
 
 \* Calls.next/1 says busy: max_waiting calls wait already. Nothing sent.
 RequestBusy(c) ==
@@ -299,6 +465,7 @@ RequestBusy(c) ==
   /\ Answer(c, "busy", c)
   /\ UNCHANGED <<net, nextRef, pending, sentEp>>
   /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
+  /\ UNCHANGED reg
 
 \* Calls.next/1 gives a ref; the call is sent under it; Calls.asked/4.
 RequestSend(c) ==
@@ -314,6 +481,7 @@ RequestSend(c) ==
        /\ sentEp' = [sentEp EXCEPT ![c] = Ep(p)]
   /\ UNCHANGED <<peerAns, outcome>>
   /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired, started, dead>>
+  /\ UNCHANGED reg
 
 HandleRequest(c) == RequestDown(c) \/ RequestLate(c) \/ RequestBusy(c) \/ RequestSend(c)
 
@@ -333,6 +501,7 @@ Timeout(c) ==
                    ELSE net
   /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes,
                  target, expired, sentEp, started, dead>>
+  /\ UNCHANGED reg
 
 \* handle_info({:DOWN, ...}) for a caller's monitor: Calls.gone/2 takes its
 \* call (forget_caller/2). No reply: there is no one to give it to; and
@@ -348,6 +517,7 @@ CallerGone(c) ==
   /\ cs' = [cs EXCEPT ![c] = "done"]
   /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes,
                  target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 -----------------------------------------------------------------------------
 (* A frame arrives (handle_info for transport data, then arrived/2), one *)
@@ -371,6 +541,7 @@ DeliverRun(p) ==
        /\ started' = [started EXCEPT ![f.g] = TRUE]
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hRes, cs, target, expired, sentEp,
                  peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 \* arrived({:call, ref, message}) at max_calls: {:fail, ref, :busy}.
 DeliverBusy(p) ==
@@ -380,6 +551,7 @@ DeliverBusy(p) ==
        net' = SendOn(Rest(p), p, [t |-> "ans", ref |-> f.ref, g |-> f.g, why |-> "busy"])
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 \* arrived({:reply | :fail, ref, _}) for a call that waits: Calls.answered/2
 \* takes it, and its caller is answered.
@@ -394,6 +566,7 @@ DeliverAnswer(p) ==
        /\ Answer(x.call, f.why, f.g)
   /\ UNCHANGED <<st, cEp, alive, running, hphase, hOwner, hRef, hRes, target, expired,
                  sentEp, started, dead>>
+  /\ UNCHANGED reg
 
 \* The same for a ref that waits no more (it timed out, or its caller
 \* went): Calls.answered/2 finds nothing, and it is dropped.
@@ -403,6 +576,7 @@ DeliverLate(p) ==
   /\ net' = Rest(p)
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, running, hphase, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 \* The handler running under ref r for peer process p, if any.
 RunningAs(p, r) == {c \in running[p] : hOwner[c] = p /\ hRef[c] = r}
@@ -421,6 +595,7 @@ DeliverCancel(p) ==
             ELSE UNCHANGED <<running, hphase>>
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 Deliver(p) == DeliverRun(p) \/ DeliverBusy(p) \/ DeliverAnswer(p) \/ DeliverLate(p)
               \/ DeliverCancel(p)
@@ -435,6 +610,7 @@ HandlerFinish(c) ==
   /\ hphase' = [hphase EXCEPT ![c] = "ans"]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hOwner, hRef,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 \* It dies without answering (a linked exit, say): only its DOWN.
 HandlerDie(c) ==
@@ -442,6 +618,7 @@ HandlerDie(c) ==
   /\ hphase' = [hphase EXCEPT ![c] = "down"]
   /\ UNCHANGED <<st, cEp, alive, net, nextRef, pending, running, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 HandlerEnd(c) == HandlerFinish(c) \/ HandlerDie(c)
 
@@ -465,6 +642,7 @@ HandlerDeadline(c) ==
   /\ hphase' = [hphase EXCEPT ![c] = IF @ = "run" THEN "down" ELSE @]
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 \* handle_info({:answer, task, frame}).
 HandleAnswer(c) ==
@@ -478,6 +656,7 @@ HandleAnswer(c) ==
   /\ hphase' = [hphase EXCEPT ![c] = "down"]
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 \* handle_info({:DOWN, ...}) for a handler: handler_down/2.
 HandleDown(c) ==
@@ -491,14 +670,16 @@ HandleDown(c) ==
   /\ hphase' = [hphase EXCEPT ![c] = "done"]
   /\ UNCHANGED <<st, cEp, alive, nextRef, pending, hOwner, hRef, hRes,
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
+  /\ UNCHANGED reg
 
 -----------------------------------------------------------------------------
 
 Next ==
-  \/ Connect \/ ClientUp
+  \/ Connect \/ ClientUp \/ Abandon \/ ClientReplaced
   \/ \E e \in Epochs : Drop(e)
   \/ \E p \in Procs :
        \/ Down(p) \/ Stop(p)
+       \/ ServerReady(p) \/ ServerHere(p) \/ Overtaken(p) \/ HandshakeEnd(p) \/ Replaced(p)
        \/ DeliverRun(p) \/ DeliverBusy(p) \/ DeliverAnswer(p) \/ DeliverLate(p)
        \/ DeliverCancel(p)
   \/ \E c \in Calls :
@@ -511,9 +692,13 @@ Next ==
 
 \* Weak fairness for the peers' own steps, handlers ending, time passing and
 \* the runtime's monitors. None for the network (Connect, Drop), for a
-\* spontaneous Down, for callers calling, giving up or exiting.
+\* spontaneous Down, for callers calling, giving up or exiting. A server
+\* that has not come up does not stay so: it reads :here, is overtaken, or
+\* is closed at handshake_timeout (a client that is up may have calls
+\* waiting on it).
 Fairness ==
   /\ WF_vars(ClientUp)
+  /\ \A e \in Servers : WF_vars(ServerHere(e) \/ Overtaken(e) \/ HandshakeEnd(e))
   /\ \A p \in Procs : WF_vars(Deliver(p)) /\ WF_vars(Notice(p)) /\ WF_vars(Stop(p))
   /\ \A c \in Calls :
        /\ WF_vars(HandleRequest(c)) /\ WF_vars(Timeout(c)) /\ WF_vars(Expire(c))
@@ -531,7 +716,9 @@ Visible(v) ==
     [] OTHER                  -> v
 
 TypeOK ==
-  /\ st \in [Procs -> {"down", "dialing", "up", "idle", "gone"}]
+  /\ st \in [Procs -> {"down", "dialing", "up", "idle", "gone", "shaking", "arriving", "replaced"}]
+  /\ st[Client] \in {"down", "dialing", "up", "replaced"}
+  /\ holder \in 0..MaxEpoch /\ evict \subseteq Servers /\ over \subseteq Servers
   /\ cEp \in 0..MaxEpoch
   /\ cs \in [Calls -> {"idle", "queued", "sent", "done"}]
   /\ hphase \in [Calls -> {"none", "run", "ans", "down", "done"}]
@@ -596,6 +783,24 @@ CancelOwn ==
     IN f.t = "cancel" =>
          /\ (outcome[f.g] # "none" \/ dead[f.g])
          /\ ((p = Client => cEp = e) => \A c \in RunningAs(p, f.ref) : c = f.g)
+
+\* The model's connections are all one run of one client, so nothing can
+\* supersede it: it is never told :replaced. (Told so, a client stops for
+\* good.) With the id taken before :ready (HereFirst = FALSE), a
+\* handshake the client gave up on evicts the connection it is on; and
+\* without Overtake, so does a :here read late.
+NeverReplaced == st[Client] # "replaced"
+
+\* One connection holds the id: every server peer that is up and is not
+\* the listener's has been told so, or is about to hear.
+OneHolder == \A e \in Servers : (st[e] = "up" /\ e # holder) => e \in evict
+
+\* Arriving is not up: a server that has not read :here holds no call,
+\* runs no handler, and is not the listener's.
+ArrivingHoldsNothing ==
+  \A e \in Servers : st[e] \in {"shaking", "arriving"} =>
+    /\ pending[e] = {} /\ running[e] = {}
+    /\ HereFirst => holder # e
 
 \* A number is never used twice by one peer process: next only grows.
 RefsNeverReused == [][\A p \in Procs : nextRef'[p] >= nextRef[p]]_vars

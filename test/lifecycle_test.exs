@@ -122,7 +122,7 @@ defmodule Hermetic.LifecycleTest do
     proxy = start_supervised!({Proxy, to: port})
     _client = connect(Proxy.port(proxy))
 
-    old = Hermetic.whereis(listener, "c")
+    old = Hermetic.Test.Listening.whereis(listener, "c")
     first = Task.async(fn -> Hermetic.call(old, {:ask, 1, 600}, 3_000) end)
     assert_receive {:asked, 1}, 1_000
 
@@ -135,7 +135,7 @@ defmodule Hermetic.LifecycleTest do
              is_pid(new) and new != old
            end)
 
-    new = Hermetic.whereis(listener, "c")
+    new = Hermetic.Test.Listening.whereis(listener, "c")
     # The new server peer numbers its calls from 0 again.
     assert {:ok, {:echo, 2}} = Hermetic.call(new, {:ask, 2, 1_500}, 3_000)
   end
@@ -154,7 +154,7 @@ defmodule Hermetic.LifecycleTest do
   test "a cast handler that kills the inbox does not leave the peer with a dead inbox" do
     {listener, port} = listen()
     client = connect(port)
-    server = Hermetic.whereis(listener, "c")
+    server = Hermetic.Test.Listening.whereis(listener, "c")
     Hermetic.monitor(client)
     assert_receive {:hermetic, ^client, :up}
 

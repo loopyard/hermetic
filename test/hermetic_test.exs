@@ -99,7 +99,7 @@ defmodule HermeticTest do
       assert :ok = Hermetic.cast(peer, {:note, "hello"})
       assert_receive {:note, "hello"}
 
-      server_side = Hermetic.whereis(listener, :node_1)
+      server_side = Hermetic.Test.Listening.whereis(listener, :node_1)
       assert :ok = Hermetic.cast(server_side, {:revoke, "a.example"})
       assert_receive {:revoked, "a.example"}
     end
@@ -277,7 +277,7 @@ defmodule HermeticTest do
       assert {:error, :not_shared} = Hermetic.call(grown, {:grant, "a", "sjc"})
       assert {:ok, {:you, _}} = Hermetic.call(grown, :whoami)
 
-      [{_, server}] = Hermetic.peers(listener)
+      [{_, server}] = Hermetic.Test.Listening.peers(listener)
       assert Hermetic.info(server).shared == shared
       assert :ok = Hermetic.cast(server, {:revoke, "a"})
     end
@@ -454,7 +454,7 @@ defmodule HermeticTest do
       assert Hermetic.info(second).status == :up
       assert {:error, :disconnected} = Hermetic.call(first, {:grant, "a"})
       assert {:ok, {:granted, 1}} = Hermetic.call(second, {:grant, "a"})
-      assert Hermetic.whereis(listener, "node-1") |> is_pid()
+      assert Hermetic.Test.Listening.whereis(listener, "node-1") |> is_pid()
     end
   end
 

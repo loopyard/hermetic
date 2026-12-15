@@ -8,7 +8,7 @@ defmodule Hermetic.Handshake do
 
   ## On the wire
 
-      client -> server   {:hello, 3, contract_name, fingerprint, nonce}
+      client -> server   {:hello, 4, contract_name, fingerprint, nonce}
       server -> client   {:welcome, fingerprint, hello_bytes, nonce, proof} | {:refused, reason}
       client -> server   {:proof, proof, bytes of {hello, shape | nil, instance, window}}
       server -> client   {:ready, bytes of {shape | nil, window}, proof}
@@ -18,11 +18,16 @@ defmodule Hermetic.Handshake do
   how many bytes of them as they come on the wire, the side that says it
   holds unhandled (`Hermetic.Casts`).
 
+  then the first frame on the connection, which the server waits for
+  before it takes the client's id from whoever held it:
+
+      client -> server   :here
+
   and once the connection is up, one frame more is proven:
 
       server -> client   {:replaced, proof}
 
-  The `3` is the handshake's own revision. Each hello travels as the bytes
+  The `4` is the handshake's own revision. Each hello travels as the bytes
   of its term, so its proof can be checked before it is decoded. Until the
   handshake is done, frames are capped at `max_hello` (64 KB), and nothing
   from a side that hasn't proven itself is decoded: its frames are read as
@@ -72,6 +77,17 @@ defmodule Hermetic.Handshake do
   (nil when the fingerprints are the same), so neither shape can be
   swapped on the way.
 
+  **here** proves nothing by itself: it is the first frame on a
+  connection whose handshake is done, sent by the peer
+  (`Hermetic.Peer.Core`), not here. A server's handshake can finish
+  after its client gave up on it (a slow `authenticate:`, a `:ready`
+  that came too late); a server that took the id then would evict the
+  connection the client is really on. So `server/5` only asks whether
+  the run may come in (`callbacks.admit`), and the id is taken when
+  `:here` is read. Over TLS only the client that did this handshake can
+  say it. Over plain TCP, whoever can write to the connection can, as
+  they can say anything else after the handshake: see docs/security.md.
+
   **refused** is bare, and taken as no more than a failed dial, except for
   `{:refused, :replaced, proof}` (label `refused`, over T and
   `"replaced"`): it stops a client for good, so it is believed only under
@@ -109,7 +125,9 @@ defmodule Hermetic.Handshake do
   #   3: the window is {count, bytes}; calls carry their deadline and can
   #      be cancelled ({:call, ref, message, left}, {:cancel, ref}); the
   #      revision is in T.
-  @revision 3
+  #   4: the client's first frame after :ready is :here, and the server
+  #      takes its id (replacing whoever held it) only on reading it.
+  @revision 4
   @any 0xFFFFFFFF
 
   @typedoc "What both sides' proofs cover: canonical bytes, see the moduledoc."
@@ -121,7 +139,7 @@ defmodule Hermetic.Handshake do
   @typedoc "The server's side effects, run once the client has proven itself."
   @type callbacks :: %{
           authenticate: (map() -> {:ok, term(), map()} | {:error, term()}),
-          register: (term(), binary() | nil -> :ok | {:error, term()})
+          admit: (term(), binary() | nil -> :ok | {:error, term()})
         }
 
   # ---- the client ----
@@ -310,8 +328,11 @@ defmodule Hermetic.Handshake do
   reads the client's hello, welcomes it under this side's proof, and
   checks the client's proof before decoding anything else of its. Then
   `callbacks.authenticate` with the client's hello, and
-  `callbacks.register` with the id it gave and the client's instance, and
-  last `:ready`. Reads within 5 s a step.
+  `callbacks.admit` with the id it gave and the client's instance (is
+  this a run the listener has replaced?), and last `:ready`. Nothing is
+  registered here: what it gives carries the client's `instance`, for
+  the peer to register with once the client has said `:here`. Reads
+  within 5 s a step.
 
   Sends no refusal itself: `{:refuse, frame, reason}` is the frame to
   send the client (`{:refused, reason}`, or `{:refused, :replaced, proof}`
@@ -325,6 +346,7 @@ defmodule Hermetic.Handshake do
              shared: shared(),
              their_hello: map(),
              id: term(),
+             instance: binary(),
              assigns: map(),
              transcript: transcript(),
              window: window(),
@@ -353,7 +375,7 @@ defmodule Hermetic.Handshake do
            :ok <- Codec.hello(contract.__hermetic__(:hello)[:client], their),
            {:ok, id, assigns} <- callbacks.authenticate.(their),
            :ok <-
-             callbacks.register.(id, instance)
+             callbacks.admit.(id, instance)
              |> replaced_with_proof(secret, transcript),
            shape =
              Codec.encode(
@@ -366,6 +388,7 @@ defmodule Hermetic.Handshake do
            shared: shared,
            their_hello: their,
            id: id,
+           instance: instance,
            assigns: assigns,
            transcript: transcript,
            window: window,

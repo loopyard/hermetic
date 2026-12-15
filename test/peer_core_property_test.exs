@@ -17,7 +17,13 @@ defmodule Hermetic.PeerCorePropertyTest do
     * a handler is started once, stopped at most once, and never while
       gone; no more than `max_calls` run; every one the core holds lives;
     * a frame is sent only by a connection that was up when the event
-      came, and only while there is a writer;
+      came, and only while there is a writer; but for the two frames
+      that are said as a connection changes: a client's `:here`, as it
+      comes up, and `{:replaced, proof}` from a server turned away as it
+      arrived;
+    * a server is up only once its client has said `:here` and the
+      listener has taken it (`:register`, asked once), and until then it
+      runs nothing and answers no one but with `:disconnected`;
     * every caller is answered at most once, and the callers not yet
       answered are exactly those the core still holds (calls waiting,
       syncs waiting), so when a connection is down none is left without
@@ -27,8 +33,7 @@ defmodule Hermetic.PeerCorePropertyTest do
     * the link is closed once, the inbox and the writer stopped once, and
       nothing is asked of one that is not there;
     * once stopped, nothing is left: no link, no inbox, no writer, no
-      handler running, no sync waiting. (Calls still waiting then are
-      told nothing: their callers see the peer go.)
+      handler running, no call or sync waiting: every caller was told.
   """
   use ExUnit.Case, async: true
   use ExUnitProperties
@@ -88,6 +93,10 @@ defmodule Hermetic.PeerCorePropertyTest do
       writer: false,
       dialing: false,
       handshaking: false,
+      # A server: it has asked the listener for its id.
+      registered: false,
+      # The listener's answer to :register, while it has not come.
+      answer: nil,
       # Messages the peer sent itself, not yet taken.
       mail: [],
       # Callers not yet answered, and those answered.
@@ -161,6 +170,17 @@ defmodule Hermetic.PeerCorePropertyTest do
     end
   end
 
+  # Arriving: mostly what a real client says first, :here; now and then
+  # anything else.
+  defp event({:frame, a, b}, %{arriving: true}, %{link: true} = peer) do
+    envelope =
+      if rem(a, 5) == 0,
+        do: Enum.at([{:call, 0, {:grant, "h"}, nil}, {:ping, 0, 0}, {:here}, :hello], rem(b, 4)),
+        else: :here
+
+    {:plain, {:data, Codec.encode(envelope), peer.now}}
+  end
+
   defp event({:frame, a, b}, core, %{link: true} = peer) do
     received = if core.receiving, do: core.receiving.received, else: 0
     sent = if core.sending, do: core.sending.next, else: 0
@@ -212,7 +232,10 @@ defmodule Hermetic.PeerCorePropertyTest do
           {if(rem(b, 2) == 0, do: :ping, else: :pong), received, rem(b, sent + 1)}
 
         38 ->
-          Enum.at([{:replaced, "mac"}, :hello, {:call, :x, 1, 2}, {:ack}, {:cast, 1}], rem(b, 5))
+          Enum.at(
+            [{:replaced, "mac"}, :hello, {:call, :x, 1, 2}, {:ack}, {:cast, 1}, :here],
+            rem(b, 6)
+          )
 
         39 ->
           {:ping, rem(b, 4), rem(b, sent + 2)}
@@ -281,7 +304,19 @@ defmodule Hermetic.PeerCorePropertyTest do
     end
   end
 
-  defp event({:replaced, _, _}, _core, %{role: :server}), do: {:plain, :replaced}
+  # The listener's answer, when it did not come at once: now, late, or
+  # more than once (only the first is one the core still waits for).
+  defp event({:replaced, a, _}, _core, %{role: :server, answer: answer} = peer)
+       when answer != nil and rem(a, 3) == 1,
+       do: {:plain, {:registered, answer, peer.now}}
+
+  defp event({:replaced, a, _}, _core, %{role: :server}),
+    do: {:plain, if(rem(a, 3) == 0, do: :overtaken, else: :replaced)}
+
+  # Told so by anyone at all: a client stops for good, wherever it is.
+  defp event({:replaced, a, _}, _core, %{role: :client}) when rem(a, 4) == 0,
+    do: {:plain, :replaced}
+
   defp event({:reaper, _, _}, _core, _peer), do: {:plain, {:reaper_down, :killed}}
 
   defp event({:terminate, a, _}, _core, _peer),
@@ -345,7 +380,20 @@ defmodule Hermetic.PeerCorePropertyTest do
 
   defp effect({:send, envelope, bytes}, peer, before, event) do
     assert peer.writer, "sent with no writer: #{inspect(envelope)}"
-    assert before.status == :up, "sent on a connection that was not up, at #{inspect(event)}"
+
+    case {envelope, event} do
+      # A client's first frame, as it comes up.
+      {:here, {:armed, _}} ->
+        assert before.role == :client and before.status == :down
+
+      # A server turned away as it arrived, or replaced while up.
+      {{:replaced, _}, {:replaced_proof, _}} ->
+        assert before.role == :server
+
+      _ ->
+        assert before.status == :up, "sent on a connection that was not up, at #{inspect(event)}"
+    end
+
     assert bytes == Codec.encode(envelope)
     peer
   end
@@ -445,6 +493,38 @@ defmodule Hermetic.PeerCorePropertyTest do
     %{peer | inbox: true, writer: true}
   end
 
+  defp effect(:open_writer, peer, before, _) do
+    assert peer.link and not peer.inbox and not peer.writer
+    assert before.arriving, "a writer alone for a connection that was not arriving"
+    %{peer | writer: true}
+  end
+
+  # Asked once, by a server that has read :here. The peer does not wait
+  # for the answer: mostly it comes at once, taken or now and then turned
+  # away; sometimes later, among whatever else happens meanwhile, or never.
+  defp effect(:register, peer, before, event) do
+    assert before.role == :server and before.arriving and before.status == :down
+    assert match?({:data, _, _}, event)
+    refute peer.registered, "registered twice"
+
+    result =
+      case rem(peer.callers + MapSet.size(peer.timers), 7) do
+        0 -> {:error, :replaced}
+        1 -> {:error, :overtaken}
+        2 -> {:error, :closing}
+        _ -> :ok
+      end
+
+    if rem(peer.callers + peer.now, 4) == 0,
+      do: %{peer | registered: true, answer: result},
+      else: %{peer | registered: true, forced: peer.forced ++ [{:registered, result, peer.now}]}
+  end
+
+  defp effect(:kill_connector, peer, _, _) do
+    assert peer.dialing, "stopped a connector that is not there"
+    %{peer | dialing: false}
+  end
+
   defp effect(:close, peer, _, _) do
     assert peer.link, "closed a link that is not there"
     %{peer | link: false}
@@ -506,8 +586,27 @@ defmodule Hermetic.PeerCorePropertyTest do
   defp holds!(core, peer, event, effects) do
     at = "after #{inspect(event)} (effects #{inspect(effects, limit: 12)})"
 
-    assert Core.phase(core) in ~w(connecting backing_off waiting handshaking up lingering
-                                  replaced stopping draining stopped)a
+    assert Core.phase(core) in ~w(connecting backing_off waiting handshaking arriving up
+                                  lingering replaced stopping draining stopped)a
+
+    # A server is up only by way of :here and the listener; arriving, it
+    # is not up, and has its link and its deadline.
+    if core.role == :server and core.status == :up,
+      do: assert(peer.registered, "a server up that never registered, #{at}")
+
+    if core.arriving do
+      assert core.role == :server and core.status == :down and core.link and core.deadline
+
+      # (Its deadline just passed: it is stopping, and terminate/2 is next.)
+      assert :handshake_timeout in peer.timers or event == :handshake_timeout,
+             "arriving with no deadline, #{at}"
+
+      refute peer.inbox or peer.writer, "arriving with an inbox or a writer, #{at}"
+    end
+
+    # Replaced is final for a client: nothing of a dial is left.
+    if core.status == :replaced,
+      do: refute(peer.dialing or core.dialing, "replaced, and still dialing, #{at}")
 
     running = for {handler, _} <- Running.handlers(core.running), do: handler
     assert length(running) <= core.running.limit, "more than max_calls run, #{at}"
@@ -525,10 +624,8 @@ defmodule Hermetic.PeerCorePropertyTest do
       for({_ref, {_who, {from, _, _, _}}} <- core.calls.waiting, do: from) ++
         for {_id, {from, _, _}} <- core.syncs, do: from
 
-    unless core.stopped do
-      assert Enum.sort(held) == Enum.sort(peer.asked),
-             "callers waiting and callers held differ, #{at}"
-    end
+    assert Enum.sort(held) == Enum.sort(peer.asked),
+           "callers waiting and callers held differ, #{at}"
 
     # No timer outlives what it times.
     unless core.stopped do
@@ -561,8 +658,7 @@ defmodule Hermetic.PeerCorePropertyTest do
       assert core.link and core.writer and core.sending != nil and core.receiving != nil
       assert peer.link and peer.inbox and peer.writer, "up without its link or helpers, #{at}"
     else
-      assert held == [] or core.stopped,
-             "callers left waiting on a connection that is down, #{at}"
+      assert held == [], "callers left waiting on a connection that is down, #{at}"
 
       assert running == [], "handlers kept by a connection that is down, #{at}"
 

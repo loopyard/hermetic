@@ -161,7 +161,7 @@ defmodule Hermetic.IdentityTest do
 
     assert_received {:server_is, "hq"}
     assert {:ok, {:you, "main-street", :paid}} = Hermetic.call(peer, :me)
-    assert is_pid(Hermetic.whereis(listener, "main-street"))
+    assert is_pid(Hermetic.Test.Listening.whereis(listener, "main-street"))
   end
 
   test "a machine with no certificate, or one from another root, gets nowhere", context do
@@ -260,7 +260,7 @@ defmodule Hermetic.IdentityTest do
     {:ok, listener} = listen(identity: context.hq)
     {:up, peer} = connect(listener, identity: context.shop)
     refute :erlang.term_to_binary(:sys.get_status(peer)) =~ context.shop.key
-    server = Hermetic.whereis(listener, "main-street")
+    server = Hermetic.Test.Listening.whereis(listener, "main-street")
     refute :erlang.term_to_binary(:sys.get_status(server)) =~ context.hq.key
   end
 

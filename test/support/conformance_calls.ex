@@ -79,7 +79,12 @@ defmodule Hermetic.Conformance.Calls do
     same("Calls.gone/2 of the caller of #{c}", [{ref, c}], taken, Map.put(tables, p, table))
   end
 
-  defp act(impl, _, askers, %{"a" => "Down", "p" => p}, before, _now, tables) do
+  # The client, told :replaced: its calls end as at any other end.
+  defp act(impl, limit, askers, %{"a" => "ClientReplaced"}, before, now, tables),
+    do: act(impl, limit, askers, %{"a" => "Down", "p" => 0}, before, now, tables)
+
+  defp act(impl, _, askers, %{"a" => a, "p" => p}, before, _now, tables)
+       when a in ~w(Down Replaced) do
     p = key(p)
 
     if p in askers do
@@ -100,7 +105,8 @@ defmodule Hermetic.Conformance.Calls do
   defp act(_, _, _, %{"a" => a}, _before, _now, tables)
        when a in ~w(Connect ClientUp Drop Stop Issue Expire GiveUp CallerExit RequestDown
                     RequestLate CallerDie DeliverRun DeliverBusy HandlerFinish HandlerDie
-                    HandleAnswer HandleDown DeliverCancel HandlerDeadline),
+                    HandleAnswer HandleDown DeliverCancel HandlerDeadline Abandon
+                    ServerReady ServerHere Overtaken HandshakeEnd),
        do: {:ok, tables}
 
   defp act(_, _, _, action, _before, _now, _tables),
