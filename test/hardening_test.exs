@@ -37,7 +37,7 @@ defmodule Hermetic.HardeningTest do
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)})
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -130,7 +130,7 @@ defmodule Hermetic.HardeningTest do
     test "both sides that hold it connect, and handlers get the assigns authenticate gave" do
       {_listener, port} = listen(secret: @secret)
       peer = dial(port, secret: @secret)
-      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
       assert {:ok, {:you, "node-1", :paid}} = Hermetic.call(peer, :me)
     end
 
@@ -138,8 +138,8 @@ defmodule Hermetic.HardeningTest do
       {_listener, port} = listen(secret: @secret)
       wrong = dial(port, secret: :crypto.strong_rand_bytes(32))
       none = dial(port, [])
-      refute eventually(fn -> Hermetic.info(wrong).status == :up end, 15)
-      refute Hermetic.info(none).status == :up
+      refute eventually(fn -> Hermetic.Test.Peers.info(wrong).status == :up end, 15)
+      refute Hermetic.Test.Peers.info(none).status == :up
     end
 
     test "a client never talks to a server that cannot prove it" do
@@ -147,7 +147,7 @@ defmodule Hermetic.HardeningTest do
         listen(authenticate: fn _ -> flunk("the client finished a handshake") end)
 
       peer = dial(port, secret: @secret)
-      refute eventually(fn -> Hermetic.info(peer).status == :up end, 15)
+      refute eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end, 15)
     end
 
     test "never crosses the wire, and a proof from one handshake is no use in another" do
@@ -206,12 +206,12 @@ defmodule Hermetic.HardeningTest do
   end
 
   describe "the API" do
-    test "monitor tells how it is now, as a message, then each change" do
+    test "watch tells how it is now, as a message, then each change" do
       {_listener, port} = listen([])
       peer = dial(port, [])
-      assert eventually(fn -> Hermetic.info(peer).status == :up end)
-      :ok = Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, :up}
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
+      peer_ref = Hermetic.watch(peer)
+      assert_receive {:hermetic, ^peer_ref, :up}
     end
 
     test "a peer that is not running is :disconnected, never an exit" do
@@ -223,9 +223,9 @@ defmodule Hermetic.HardeningTest do
 
       assert {:error, :disconnected} = Hermetic.call(peer, :me)
       assert {:error, :disconnected} = Hermetic.cast(peer, {:shout, "hi"})
-      assert %{status: :down} = Hermetic.info(peer)
-      assert :ok = Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, :down}
+      assert {:error, :disconnected} = Hermetic.info(peer)
+      peer_ref = Hermetic.watch(peer)
+      assert_receive {:hermetic, ^peer_ref, :down}
     end
 
     test "broadcast reaches every connected peer" do
@@ -265,9 +265,9 @@ defmodule Hermetic.HardeningTest do
         )
 
       peer = dial(port, [])
-      assert eventually(fn -> Hermetic.info(peer).status == :up end)
-      Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, :up}
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
+      peer_ref = Hermetic.watch(peer)
+      assert_receive {:hermetic, ^peer_ref, :up}
 
       results = for i <- 1..50, do: {i, Hermetic.cast(peer, {:shout, "#{i}"})}
       sent = for {i, :ok} <- results, do: "#{i}"
@@ -279,8 +279,8 @@ defmodule Hermetic.HardeningTest do
       # Every cast it was told :ok on is handled, in order, and the
       # connection stays up through it.
       for text <- sent, do: assert_receive({:shouted, ^text}, 3_000)
-      refute_received {:hermetic, ^peer, _}
-      assert Hermetic.info(peer).status == :up
+      refute_received {:hermetic, ^peer_ref, _}
+      assert Hermetic.Test.Peers.info(peer).status == :up
     end
 
     test "a sender that ignores the window is closed :overloaded, not queued" do

@@ -143,18 +143,22 @@ end
 Write that last line first. The useful question is never "did it work",
 it's "what do we do while it doesn't".
 
-To react to the connection coming and going, monitor it. The first message
-arrives at once with how it is now:
+To react to the connection coming and going, watch it. The first message
+arrives at once with how it is now, and each one after carries the
+reference `watch/1` gave:
 
 ```elixir
 def init(_) do
-  :ok = Hermetic.monitor(Relay.Mothership)
-  {:ok, %{}}
+  {:ok, %{mothership: Hermetic.watch(Relay.Mothership)}}
 end
 
-def handle_info({:hermetic, _peer, :up}, state), do: {:noreply, refresh_everything(state)}
-def handle_info({:hermetic, _peer, _down}, state), do: {:noreply, state}
+def handle_info({:hermetic, ref, :up}, %{mothership: ref} = state),
+  do: {:noreply, refresh_everything(state)}
+
+def handle_info({:hermetic, _ref, _down}, state), do: {:noreply, state}
 ```
+
+A watch by name goes on when the client's supervisor starts it again.
 
 ## 4. Testing
 
@@ -179,7 +183,7 @@ test "a revoke closes the server at once" do
   start_supervised!(
     {Hermetic.Client,
      name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
-     host: "127.0.0.1", port: Hermetic.port(listener), secret: secret,
+     host: "127.0.0.1", port: Hermetic.address(listener), secret: secret,
      hello: %{node: "test", region: "sjc"}}
   )
   # ...

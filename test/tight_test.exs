@@ -99,7 +99,7 @@ defmodule Hermetic.TightTest do
 
   defp listen(opts \\ []) do
     {:ok, l} = Hermetic.listen(server(opts))
-    {l, Hermetic.port(l)}
+    {l, Hermetic.address(l)}
   end
 
   defp connect(port, opts \\ []) do
@@ -108,7 +108,7 @@ defmodule Hermetic.TightTest do
     c
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp eventually(fun, tries \\ 100) do
     cond do
@@ -190,10 +190,10 @@ defmodule Hermetic.TightTest do
 
       # A connection replaced by a newer one under the same id.
       r1 = connect(port, hello: %{id: "r"})
-      :ok = Hermetic.monitor(r1)
-      assert_receive {:hermetic, ^r1, :up}
+      r1_ref = Hermetic.watch(r1)
+      assert_receive {:hermetic, ^r1_ref, :up}
       r2 = connect(port, hello: %{id: "r"})
-      assert_receive {:hermetic, ^r1, :replaced}, 2_000
+      assert_receive {:hermetic, ^r1_ref, :replaced}, 2_000
 
       # A client mid-reconnect: what it dialed took the connection and
       # says nothing, so its handshake waits.
@@ -244,7 +244,7 @@ defmodule Hermetic.TightTest do
       writing = connect(deaf_port, hello: %{id: "w"}, socket: [sndbuf: 8_192])
       deaf_socket = Task.await(shaking)
       for _ <- 1..4, do: Hermetic.cast(writing, {:blob, :binary.copy("x", 900_000)})
-      assert Hermetic.info(writing).send_queue > 0
+      assert Hermetic.Test.Peers.info(writing).send_queue > 0
 
       Process.sleep(300)
 
@@ -290,10 +290,10 @@ defmodule Hermetic.TightTest do
 
       {:ok, r1} = Hermetic.connect(mem.(hello: %{id: "r"}))
       assert eventually(fn -> up?(r1) end)
-      :ok = Hermetic.monitor(r1)
-      assert_receive {:hermetic, ^r1, :up}
+      r1_ref = Hermetic.watch(r1)
+      assert_receive {:hermetic, ^r1_ref, :up}
       {:ok, r2} = Hermetic.connect(mem.(hello: %{id: "r"}))
-      assert_receive {:hermetic, ^r1, :replaced}, 2_000
+      assert_receive {:hermetic, ^r1_ref, :replaced}, 2_000
 
       {:ok, stuck} = Hermetic.connect(mem.(hello: %{id: "hang"}, connect_timeout: 60_000))
 
@@ -375,8 +375,8 @@ defmodule Hermetic.TightTest do
     test "the pid and the name callers hold keep working for port, peers, whereis and broadcast" do
       name = :"tight_#{System.unique_integer([:positive])}"
       {:ok, l} = Hermetic.listen(server(name: name))
-      port = Hermetic.port(name)
-      assert port == Hermetic.port(l)
+      port = Hermetic.address(name)
+      assert port == Hermetic.address(l)
       c = connect(port)
 
       assert [{"c", s}] = Hermetic.Test.Listening.peers(name)
@@ -640,12 +640,12 @@ defmodule Hermetic.TightTest do
       c = connect(port)
       caller = spawn(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
       _handler = hanging()
-      assert Hermetic.info(c).pending == 1
+      assert Hermetic.Test.Peers.info(c).pending == 1
 
       Process.exit(caller, :kill)
 
-      assert eventually(fn -> Hermetic.info(c).pending == 0 end),
-             "still pending: #{inspect(Hermetic.info(c).pending)}"
+      assert eventually(fn -> Hermetic.Test.Peers.info(c).pending == 0 end),
+             "still pending: #{inspect(Hermetic.Test.Peers.info(c).pending)}"
 
       # The connection carries on.
       assert {:ok, :done} = Hermetic.call(c, :quick)
@@ -666,8 +666,8 @@ defmodule Hermetic.TightTest do
       secret = :crypto.strong_rand_bytes(32)
       {l, port} = listen(secret: secret)
       c = connect(port, secret: secret, hello: %{id: "x"})
-      :ok = Hermetic.monitor(c)
-      assert_receive {:hermetic, ^c, :up}
+      c_ref = Hermetic.watch(c)
+      assert_receive {:hermetic, ^c_ref, :up}
       s = Hermetic.Test.Listening.whereis(l, "x")
       %{reaper: reaper, inbox: inbox} = :sys.get_state(s)
 
@@ -677,7 +677,7 @@ defmodule Hermetic.TightTest do
       send(s, :replaced)
       :erlang.resume_process(s)
 
-      assert_receive {:hermetic, ^c, status}, 2_000
+      assert_receive {:hermetic, ^c_ref, status}, 2_000
       assert status == :replaced, "the client heard #{inspect(status)}, not :replaced"
       GenServer.stop(c)
       GenServer.stop(l)
@@ -689,10 +689,10 @@ defmodule Hermetic.TightTest do
       for i <- 1..30 do
         id = "x#{i}"
         old = connect(port, hello: %{id: id})
-        :ok = Hermetic.monitor(old)
-        assert_receive {:hermetic, ^old, :up}
+        old_ref = Hermetic.watch(old)
+        assert_receive {:hermetic, ^old_ref, :up}
         new = connect(port, hello: %{id: id})
-        assert_receive {:hermetic, ^old, status}, 2_000
+        assert_receive {:hermetic, ^old_ref, status}, 2_000
         assert status == :replaced, "round #{i}: the old client heard #{inspect(status)}"
         GenServer.stop(old)
         GenServer.stop(new)
@@ -720,13 +720,13 @@ defmodule Hermetic.TightTest do
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",
-        port: Hermetic.port(listener),
+        port: Hermetic.address(listener),
         hello: %{id: "runner"},
         max_waiting: 2
       )
 
-    Hermetic.monitor(peer)
-    assert_receive {:hermetic, ^peer, :up}, 2_000
+    peer_ref = Hermetic.watch(peer)
+    assert_receive {:hermetic, ^peer_ref, :up}, 2_000
 
     # Hold the peer still so three calls are in its mailbox together.
     :sys.suspend(peer)
@@ -737,6 +737,6 @@ defmodule Hermetic.TightTest do
     answers = Task.await_many(tasks)
     assert Enum.count(answers, &match?({:ok, _}, &1)) == 2
     assert Enum.count(answers, &(&1 == {:error, :busy})) == 1
-    assert Hermetic.info(peer).pending == 0
+    assert Hermetic.Test.Peers.info(peer).pending == 0
   end
 end

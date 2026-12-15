@@ -36,7 +36,7 @@ defmodule Hermetic.FuzzTest do
         id: make_ref()
       )
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -235,7 +235,7 @@ defmodule Hermetic.FuzzTest do
 
     {id, honest} = dial(port, opts)
 
-    assert eventually(fn -> Hermetic.info(honest).status == :up end),
+    assert eventually(fn -> Hermetic.Test.Peers.info(honest).status == :up end),
            "an honest client was not served"
 
     assert {:ok, {:you, "honest", :paid}} = Hermetic.call(honest, :me)
@@ -246,7 +246,7 @@ defmodule Hermetic.FuzzTest do
   # afterwards counts only what the wire made.
   defp warm(listener, port, opts) do
     {id, honest} = dial(port, opts)
-    assert eventually(fn -> Hermetic.info(honest).status == :up end)
+    assert eventually(fn -> Hermetic.Test.Peers.info(honest).status == :up end)
     {:ok, _} = Hermetic.call(honest, :me)
     s = open(port)
 

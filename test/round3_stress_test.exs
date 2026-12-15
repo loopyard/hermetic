@@ -82,7 +82,7 @@ defmodule Hermetic.Round3StressTest do
     end
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp private_dir do
     dir = Path.join(System.tmp_dir!(), "hermetic-r3-#{System.unique_integer([:positive])}")

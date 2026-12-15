@@ -240,8 +240,13 @@ defmodule Hermetic.WholeTest do
     )
   end
 
+  # The ledger counts by peer: what a watch says is filed under the pid
+  # it watches, not under the watch's reference.
+  defp watching(pid), do: Process.put({:watching, Hermetic.watch(pid)}, pid)
+
   defp drain(acc) do
     receive do
+      {:hermetic, ref, event} -> drain([{:hermetic, Process.get({:watching, ref}), event} | acc])
       message -> drain([message | acc])
     after
       0 -> Enum.reverse(acc)
@@ -262,7 +267,7 @@ defmodule Hermetic.WholeTest do
       end
 
     state = dial(state)
-    Leaks.until(2_000, fn -> Hermetic.info(client(state)).status == :up end)
+    Leaks.until(2_000, fn -> Hermetic.Test.Peers.info(client(state)).status == :up end)
     state
   end
 
@@ -296,7 +301,7 @@ defmodule Hermetic.WholeTest do
     case Listening.start(opts) do
       {:ok, listener} ->
         own(listener)
-        %{state | listener: listener, where: Hermetic.port(listener)}
+        %{state | listener: listener, where: Hermetic.address(listener)}
 
       {:error, reason} ->
         problem(
@@ -372,7 +377,7 @@ defmodule Hermetic.WholeTest do
     {:ok, client} = Hermetic.connect(opts)
     Process.unlink(client)
     own(client)
-    :ok = Hermetic.monitor(client)
+    watching(client)
     %{state | clients: [client | state.clients], watched: MapSet.put(state.watched, client)}
   end
 
@@ -395,7 +400,7 @@ defmodule Hermetic.WholeTest do
   # have.
   defp model(state, cmd) do
     peers = Hermetic.peers(state.listener)
-    status = Hermetic.info(client(state)).status
+    status = Hermetic.Test.Peers.info(client(state)).status
 
     state =
       if length(peers) > 1,
@@ -474,7 +479,7 @@ defmodule Hermetic.WholeTest do
 
   defp command(:wait_up, state) do
     if state.mode == :pass,
-      do: Leaks.until(1_000, fn -> Hermetic.info(client(state)).status == :up end)
+      do: Leaks.until(1_000, fn -> Hermetic.Test.Peers.info(client(state)).status == :up end)
 
     state
   end
@@ -583,7 +588,7 @@ defmodule Hermetic.WholeTest do
     if MapSet.member?(state.watched, pid) do
       state
     else
-      :ok = Hermetic.monitor(pid)
+      watching(pid)
       %{state | watched: MapSet.put(state.watched, pid)}
     end
   end
@@ -666,7 +671,7 @@ defmodule Hermetic.WholeTest do
   # noticed may be :interrupted (it may have run): that is a right answer,
   # checked as any other, and the next is asked.
   defp settle(state, live, deadline, tried) do
-    statuses = Enum.map(live, &Hermetic.info(&1).status)
+    statuses = Enum.map(live, &Hermetic.Test.Peers.info(&1).status)
 
     settled? =
       Enum.count(statuses, &(&1 == :up)) == 1 and Enum.all?(statuses, &(&1 in [:up, :replaced]))
@@ -678,7 +683,7 @@ defmodule Hermetic.WholeTest do
           "after the faults stopped, no client settled up and answering: " <>
             "#{inspect(Enum.zip(live, statuses))}, calls tried: #{inspect(Enum.reverse(tried))}" <>
             "\n    #{inspect(Enum.map(live, &insides/1), limit: :infinity)}" <>
-            "\n    listener at #{inspect(Hermetic.port(state.listener))}: #{inspect(Hermetic.peers(state.listener))}"
+            "\n    listener at #{inspect(Hermetic.address(state.listener))}: #{inspect(Hermetic.peers(state.listener))}"
         )
 
       settled? ->

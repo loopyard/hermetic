@@ -1,23 +1,22 @@
 defmodule Hermetic.Running do
-  @moduledoc """
-  The calls this side is answering on one connection, as data: which
-  handler runs which call, by the call's number. No process, no timers:
-  `Hermetic.Peer` does what these functions say.
-
-  The other side numbers its calls, and a real peer's numbers only grow on
-  a connection (`Hermetic.Calls`). So a number seen is never run again:
-  `seen/2` refuses one that isn't higher than every number before it, and
-  a call can't be made to run twice by saying it twice.
-
-  What it keeps true, each one checked in test/running_test.exs:
-
-    * no more than `limit` (`max_calls:`) run at once;
-    * a number runs at most once, by one handler;
-    * a handler is taken out exactly once, however its call ends:
-      it answered or died (`finish/2`), its caller cancelled it
-      (`cancel/2`), or its time ran out (`expire/2`); and after that the
-      other two find nothing.
-  """
+  @moduledoc false
+  # The calls this side is answering on one connection, as data: which
+  # handler runs which call, by the call's number. No process, no timers:
+  # `Hermetic.Peer` does what these functions say.
+  #
+  # The other side numbers its calls, and a real peer's numbers only grow on
+  # a connection (`Hermetic.Calls`). So a number seen is never run again:
+  # `seen/2` refuses one that isn't higher than every number before it, and
+  # a call can't be made to run twice by saying it twice.
+  #
+  # What it keeps true, each one checked in test/running_test.exs:
+  #
+  #   * no more than `limit` (`max_calls:`) run at once;
+  #   * a number runs at most once, by one handler;
+  #   * a handler is taken out exactly once, however its call ends:
+  #     it answered or died (`finish/2`), its caller cancelled it
+  #     (`cancel/2`), or its time ran out (`expire/2`); and after that the
+  #     other two find nothing.
 
   @type ref :: non_neg_integer()
 

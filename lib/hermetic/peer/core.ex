@@ -1,98 +1,98 @@
 defmodule Hermetic.Peer.Core do
-  @moduledoc """
-  What one end of one connection decides, as data: `handle/2` takes what
-  happened (an event) and gives back what the connection is now and what
-  is to be done about it (effects, in order). No process, no clock, no
-  socket, no log: `Hermetic.Peer` turns each message into an event, and
-  does what the effects say.
-
-  Time comes in with the events that need it (`now`, in milliseconds).
-  Processes, monitors and timers are never held here: each is named by a
-  tag this module makes up (`{:call_timeout, 7}`, `{:watcher, pid}`, a
-  handler's number), and the peer keeps which real one each tag stands
-  for. The dice for the wait before a redial are a seed handed in at the
-  start (`:rand.uniform_s/1`).
-
-  It decides by the rules that were already data: `Hermetic.Calls` (the
-  calls this side waits on), `Hermetic.Running` (the calls it answers),
-  `Hermetic.Casts` (casts, each way), `Hermetic.Outbox` (what the writer
-  holds) and `Hermetic.Backoff`; and it asks the contract
-  (`Hermetic.Codec`) what may be said.
-
-  ## Events
-
-  How a connection comes and goes:
-
-    * `:start`: the peer has started.
-    * `:connect`: the wait before a redial is over.
-    * `{:connected, done}`: the client's dial and handshake are done.
-    * `{:not_connected, reason}`: they failed (also a connector that ended
-      without saying).
-    * `{:accepted, link}`: a server peer was given its socket.
-    * `{:handshaken, result}`: the server's handshake ended, with
-      `{:ok, done}`, `{:refused, reason}` or `{:error, reason}`.
-    * `:handshaker_down`, `:handshake_timeout`.
-    * `{:armed, now}`: the link is ready to read. A client is up, and
-      says `:here` before anything else. A server is not: it is arriving,
-      and waits for that `:here`.
-    * `{:registered, result, now}`: the listener's answer to `:register`,
-      asked when an arriving server read `:here`: `:ok` (it is up, and
-      whoever held its id before is replaced), `{:error, :replaced}` (a
-      run the listener has replaced), `{:error, :overtaken}` (another
-      connection under its id said `:here` first) or `{:error, :closing}`.
-    * `:overtaken`: the same, said by the listener before this one's
-      `:here` came.
-    * `{:link_down, reason}`: the link closed or failed.
-    * `{:send_failed, reason}`, `:outbox_over`, `{:written, bytes}`,
-      `{:writer_exit, reason}`: from and about the writer.
-    * `:replaced`, `{:replaced_proof, frame}`, `{:replaced_verified,
-      boolean}`: another connection took this one's identity (the proof
-      is made and checked by the peer: it needs the secret).
-    * `:stop`, `{:reaper_down, reason}`, `{:terminate, reason}`,
-      `:drained`: the peer ending.
-
-  What is asked of it, and what arrives:
-
-    * `{:watch, from, pid}`: `Hermetic.monitor/1`.
-    * `{:request, from, request, now}`: a call, a cast or a sync
-      (`{:call, message, by}`, `{:cast, message, by}`, `{:sync, by}`).
-    * `{:data, bytes, now}`: a frame, as it came.
-    * `{:heartbeat, now}`, `{:call_timeout, ref}`, `{:sync_timeout, id}`,
-      `{:handler_timeout, handler}`, `{:cast_timeout, clock, name}`:
-      timers.
-    * `{:answer, handler, frame, complaint}`, `{:handler_down, handler}`:
-      a handler of the other side's call ended.
-    * `{:handled, seq, complaint}`, `{:inbox_exit, reason}`: the inbox.
-    * `{:gone, tag}`: a process monitored under `tag` is gone.
-
-  ## Effects
-
-  `{:send, envelope, bytes}`, `:outbox_over`, `{:reply, from, answer}`,
-  `{:start_timer, tag, ms}`, `{:cancel_timer, tag}`,
-  `{:monitor, tag, pid}`, `{:demonitor, tag}`,
-  `{:start_handler, handler, ref, entry, message}`,
-  `{:kill_handler, handler}`, `{:inbox, {:cast, seq, message} | {:skip,
-  seq}}`, `{:tell, pids, what}`, `:dial`, `{:handshake, link}`, `:arm`,
-  `:open` (start the inbox and the writer), `:close`, `:kill_inbox`,
-  `:kill_writer`, `{:read_next, big?}`, `{:verify_replaced, mac}`,
-  `:prove_replaced`, `:register` (ask the listener for this connection's
-  id; answered `{:registered, result, now}`), `:open_writer` (the writer
-  alone), `:kill_connector`, `{:log, level, text}`,
-  `{:telemetry, event, meta, args}`, `:stop_soon`, `{:stop, reason}`,
-  `{:drain, ms}`, `{:flush, ms}`.
-
-  ## Where it is
-
-  `phase/1` names it: `:connecting`, `:backing_off` (a client waiting to
-  dial again), `:waiting` (a server, for its socket), `:handshaking`,
-  `:arriving` (a server whose handshake is done, until its client says
-  `:here`: not registered, not up, and nothing of the client's run),
-  `:up`, `:lingering` (a server replaced, until its client has read so),
-  `:replaced` (a client told so: it dials no more), `:stopping`,
-  `:draining` (stopping in order, its handlers given their grace), and
-  `:stopped`. `status` is what watchers and `info` are told of that:
-  `:up`, `:down` or `:replaced`.
-  """
+  @moduledoc false
+  # What one end of one connection decides, as data: `handle/2` takes what
+  # happened (an event) and gives back what the connection is now and what
+  # is to be done about it (effects, in order). No process, no clock, no
+  # socket, no log: `Hermetic.Peer` turns each message into an event, and
+  # does what the effects say.
+  #
+  # Time comes in with the events that need it (`now`, in milliseconds).
+  # Processes, monitors and timers are never held here: each is named by a
+  # tag this module makes up (`{:call_timeout, 7}`, `{:watcher, pid}`, a
+  # handler's number), and the peer keeps which real one each tag stands
+  # for. The dice for the wait before a redial are a seed handed in at the
+  # start (`:rand.uniform_s/1`).
+  #
+  # It decides by the rules that were already data: `Hermetic.Calls` (the
+  # calls this side waits on), `Hermetic.Running` (the calls it answers),
+  # `Hermetic.Casts` (casts, each way), `Hermetic.Outbox` (what the writer
+  # holds) and `Hermetic.Backoff`; and it asks the contract
+  # (`Hermetic.Codec`) what may be said.
+  #
+  # ## Events
+  #
+  # How a connection comes and goes:
+  #
+  #   * `:start`: the peer has started.
+  #   * `:connect`: the wait before a redial is over.
+  #   * `{:connected, done}`: the client's dial and handshake are done.
+  #   * `{:not_connected, reason}`: they failed (also a connector that ended
+  #     without saying).
+  #   * `{:accepted, link}`: a server peer was given its socket.
+  #   * `{:handshaken, result}`: the server's handshake ended, with
+  #     `{:ok, done}`, `{:refused, reason}` or `{:error, reason}`.
+  #   * `:handshaker_down`, `:handshake_timeout`.
+  #   * `{:armed, now}`: the link is ready to read. A client is up, and
+  #     says `:here` before anything else. A server is not: it is arriving,
+  #     and waits for that `:here`.
+  #   * `{:registered, result, now}`: the listener's answer to `:register`,
+  #     asked when an arriving server read `:here`: `:ok` (it is up, and
+  #     whoever held its id before is replaced), `{:error, :replaced}` (a
+  #     run the listener has replaced), `{:error, :overtaken}` (another
+  #     connection under its id said `:here` first) or `{:error, :closing}`.
+  #   * `:overtaken`: the same, said by the listener before this one's
+  #     `:here` came.
+  #   * `{:link_down, reason}`: the link closed or failed.
+  #   * `{:send_failed, reason}`, `:outbox_over`, `{:written, bytes}`,
+  #     `{:writer_exit, reason}`: from and about the writer.
+  #   * `:replaced`, `{:replaced_proof, frame}`, `{:replaced_verified,
+  #     boolean}`: another connection took this one's identity (the proof
+  #     is made and checked by the peer: it needs the secret).
+  #   * `:stop`, `{:reaper_down, reason}`, `{:terminate, reason}`,
+  #     `:drained`: the peer ending.
+  #
+  # What is asked of it, and what arrives:
+  #
+  #   * `{:watch, from, pid}`: `Hermetic.watch/1`, for the process
+  #     (`Hermetic.Watch`) that watches on a caller's behalf.
+  #   * `{:request, from, request, now}`: a call, a cast or a sync
+  #     (`{:call, message, by}`, `{:cast, message, by}`, `{:sync, by}`).
+  #   * `{:data, bytes, now}`: a frame, as it came.
+  #   * `{:heartbeat, now}`, `{:call_timeout, ref}`, `{:sync_timeout, id}`,
+  #     `{:handler_timeout, handler}`, `{:cast_timeout, clock, name}`:
+  #     timers.
+  #   * `{:answer, handler, frame, complaint}`, `{:handler_down, handler}`:
+  #     a handler of the other side's call ended.
+  #   * `{:handled, seq, complaint}`, `{:inbox_exit, reason}`: the inbox.
+  #   * `{:gone, tag}`: a process monitored under `tag` is gone.
+  #
+  # ## Effects
+  #
+  # `{:send, envelope, bytes}`, `:outbox_over`, `{:reply, from, answer}`,
+  # `{:start_timer, tag, ms}`, `{:cancel_timer, tag}`,
+  # `{:monitor, tag, pid}`, `{:demonitor, tag}`,
+  # `{:start_handler, handler, ref, entry, message}`,
+  # `{:kill_handler, handler}`, `{:inbox, {:cast, seq, message} | {:skip,
+  # seq}}`, `{:tell, pids, what}`, `:dial`, `{:handshake, link}`, `:arm`,
+  # `:open` (start the inbox and the writer), `:close`, `:kill_inbox`,
+  # `:kill_writer`, `{:read_next, big?}`, `{:verify_replaced, mac}`,
+  # `:prove_replaced`, `:register` (ask the listener for this connection's
+  # id; answered `{:registered, result, now}`), `:open_writer` (the writer
+  # alone), `:kill_connector`, `{:log, level, text}`,
+  # `{:telemetry, event, meta, args}`, `:stop_soon`, `{:stop, reason}`,
+  # `{:drain, ms}`, `{:flush, ms}`.
+  #
+  # ## Where it is
+  #
+  # `phase/1` names it: `:connecting`, `:backing_off` (a client waiting to
+  # dial again), `:waiting` (a server, for its socket), `:handshaking`,
+  # `:arriving` (a server whose handshake is done, until its client says
+  # `:here`: not registered, not up, and nothing of the client's run),
+  # `:up`, `:lingering` (a server replaced, until its client has read so),
+  # `:replaced` (a client told so: it dials no more), `:stopping`,
+  # `:draining` (stopping in order, its handlers given their grace), and
+  # `:stopped`. `status` is what watchers and `info` are told of that:
+  # `:up`, `:down` or `:replaced`.
 
   alias Hermetic.{Backoff, Calls, Casts, Codec, Outbox, Running}
 
@@ -984,8 +984,13 @@ defmodule Hermetic.Peer.Core do
             # :timeout: its handler ran past the other side's call_timeout
             # and was stopped. As for a call that timed out here, it may
             # have run.
-            :fail when reply in [:refused, :busy, :no_route, :raised, :bad_reply, :timeout] ->
+            :fail when reply in [:refused, :no_route, :raised, :bad_reply, :timeout] ->
               {:error, reply}
+
+            # Its max_calls were running: its word, not this side's
+            # knowledge, so not the :busy that says nothing was sent.
+            :fail when reply === :busy ->
+              {:error, {:remote, :busy}}
 
             :fail ->
               {:error, :failed}

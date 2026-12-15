@@ -1,15 +1,14 @@
 defmodule Hermetic.Backoff do
-  @moduledoc """
-  How long a client waits before it dials again, and when it starts again
-  from the shortest wait. Pure, so the rules can be checked apart from
-  the clock and the dice.
-
-  The wait is "full jitter": anywhere from the floor (`min`) up to a cap
-  that doubles with each failed dial (`min`, `2 * min`, `4 * min`, ...)
-  until it reaches `max`. So clients that lost the same server at the
-  same moment spread out across the whole wait, instead of coming back
-  together at its midpoint.
-  """
+  @moduledoc false
+  # How long a client waits before it dials again, and when it starts again
+  # from the shortest wait. Pure, so the rules can be checked apart from
+  # the clock and the dice.
+  #
+  # The wait is "full jitter": anywhere from the floor (`min`) up to a cap
+  # that doubles with each failed dial (`min`, `2 * min`, `4 * min`, ...)
+  # until it reaches `max`. So clients that lost the same server at the
+  # same moment spread out across the whole wait, instead of coming back
+  # together at its midpoint.
 
   @doc """
   The wait before dial number `attempt` (0 for the first after a drop),

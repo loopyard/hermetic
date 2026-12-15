@@ -33,7 +33,7 @@ defmodule Hermetic.SecurityTest do
         id: make_ref()
       )
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -100,7 +100,7 @@ defmodule Hermetic.SecurityTest do
     test "never shows the secret in a peer's status or crash report" do
       {_listener, port} = listen(secret: @secret)
       client = dial(port, secret: @secret)
-      assert eventually(fn -> Hermetic.info(client).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
       refute inspect(:sys.get_status(client), limit: :infinity) =~ @secret
     end
   end
@@ -184,7 +184,7 @@ defmodule Hermetic.SecurityTest do
       {:ok, welcome} = :gen_tcp.recv(up, 0, 2_000)
       :ok = :gen_tcp.send(c, welcome)
       assert {:error, :closed} = :gen_tcp.recv(c, 0, 1_000)
-      refute Hermetic.info(client).status == :up
+      refute Hermetic.Test.Peers.info(client).status == :up
     end
 
     test "over TLS, one in the middle can't use a handshake it relays" do
@@ -252,7 +252,7 @@ defmodule Hermetic.SecurityTest do
       # The client found the server's proof didn't hold for its own TLS
       # session, and closed without sending its hello or a proof.
       assert {:error, _} = proof
-      refute Hermetic.info(client).status == :up
+      refute Hermetic.Test.Peers.info(client).status == :up
     end
   end
 

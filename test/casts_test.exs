@@ -48,7 +48,7 @@ defmodule Hermetic.CastsTest do
             transport: :tcp,
             anyone: true,
             host: "127.0.0.1",
-            port: Hermetic.port(listener),
+            port: Hermetic.address(listener),
             hello: %{id: "runner"},
             backoff_ms: {5_000, 5_000}
           ]
@@ -56,16 +56,16 @@ defmodule Hermetic.CastsTest do
 
     # Watched once it is up: monitor says how it is at once, and a :down
     # from before the first connection would pass for a later one.
-    assert eventually(fn -> Hermetic.info(peer).status == :up end)
-    Hermetic.monitor(peer)
-    assert_receive {:hermetic, ^peer, :up}, 2_000
+    assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
+    peer_ref = Hermetic.watch(peer)
+    assert_receive {:hermetic, ^peer_ref, :up}, 2_000
     peer
   end
 
   # A socket that has shaken hands, to say what a real peer never would.
   defp raw(listener) do
     {:ok, s} =
-      :gen_tcp.connect(~c"127.0.0.1", Hermetic.port(listener), [
+      :gen_tcp.connect(~c"127.0.0.1", Hermetic.address(listener), [
         :binary,
         packet: 4,
         active: false
@@ -110,12 +110,12 @@ defmodule Hermetic.CastsTest do
       peer = dial(listener)
 
       for n <- 1..5, do: assert(:ok = Hermetic.cast(peer, {:shout, "#{n}"}))
-      assert Hermetic.info(peer).unacknowledged > 0
+      assert Hermetic.Test.Peers.info(peer).unacknowledged > 0
       assert :ok = Hermetic.sync(peer)
 
       # All five had been handled by the time sync said so.
       for text <- ~w(1 2 3 4 5), do: assert_received({:shouted, ^text})
-      assert Hermetic.info(peer).unacknowledged == 0
+      assert Hermetic.Test.Peers.info(peer).unacknowledged == 0
     end
 
     test "sync with nothing sent is :ok at once; to a peer that is down, :disconnected" do
@@ -124,7 +124,7 @@ defmodule Hermetic.CastsTest do
       assert :ok = Hermetic.sync(peer)
 
       GenServer.stop(listener)
-      assert_receive {:hermetic, ^peer, :down}, 2_000
+      assert_receive {:hermetic, _, :down}, 2_000
       assert {:error, :disconnected} = Hermetic.sync(peer)
     end
 
@@ -132,7 +132,7 @@ defmodule Hermetic.CastsTest do
       listener = listen(0)
       peer = dial(listener)
       assert :ok = Hermetic.cast(peer, {:shout, "one"})
-      assert eventually(fn -> Hermetic.info(peer).unacknowledged == 0 end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).unacknowledged == 0 end)
       assert_received {:shouted, "one"}
     end
   end
@@ -150,8 +150,8 @@ defmodule Hermetic.CastsTest do
       [{"runner", server}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(server, :kill)
 
-      assert_receive {:hermetic, ^peer, {:unacknowledged, back}}, 2_000
-      assert_receive {:hermetic, ^peer, :down}, 2_000
+      assert_receive {:hermetic, _, {:unacknowledged, back}}, 2_000
+      assert_receive {:hermetic, _, :down}, 2_000
 
       # Handed back: the end of what was sent, in order.
       assert back != []
@@ -188,7 +188,7 @@ defmodule Hermetic.CastsTest do
       Process.sleep(50)
       GenServer.stop(listener)
       assert {:error, :interrupted} = Task.await(waiting)
-      assert_receive {:hermetic, ^peer, {:unacknowledged, [_ | _]}}
+      assert_receive {:hermetic, _, {:unacknowledged, [_ | _]}}
     end
 
     test "a peer that stops says so too; with nothing unacknowledged, nothing is said" do
@@ -196,15 +196,15 @@ defmodule Hermetic.CastsTest do
       peer = dial(listener)
       :ok = Hermetic.cast(peer, {:shout, "kept"})
       GenServer.stop(peer)
-      assert_receive {:hermetic, ^peer, {:unacknowledged, [{:shout, "kept"}]}}
-      assert_receive {:hermetic, ^peer, :down}
+      assert_receive {:hermetic, _, {:unacknowledged, [{:shout, "kept"}]}}
+      assert_receive {:hermetic, _, :down}
 
       quiet = dial(listen(0))
       :ok = Hermetic.cast(quiet, {:shout, "done"})
       :ok = Hermetic.sync(quiet)
       GenServer.stop(quiet)
-      assert_receive {:hermetic, ^quiet, :down}
-      refute_received {:hermetic, ^quiet, {:unacknowledged, _}}
+      assert_receive {:hermetic, _, :down}
+      refute_received {:hermetic, _, {:unacknowledged, _}}
     end
 
     test "the next connection starts again from one" do
@@ -215,8 +215,8 @@ defmodule Hermetic.CastsTest do
 
       [{"runner", server}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(server, :kill)
-      assert_receive {:hermetic, ^peer, :down}, 2_000
-      assert_receive {:hermetic, ^peer, :up}, 2_000
+      assert_receive {:hermetic, _, :down}, 2_000
+      assert_receive {:hermetic, _, :up}, 2_000
 
       :ok = Hermetic.cast(peer, {:shout, "after"})
       assert :ok = Hermetic.sync(peer)
@@ -234,7 +234,7 @@ defmodule Hermetic.CastsTest do
       assert {:error, :busy} = Hermetic.cast(peer, {:shout, "5"})
 
       # The connection is still up: nothing was closed, nothing lost.
-      assert Hermetic.info(peer).status == :up
+      assert Hermetic.Test.Peers.info(peer).status == :up
       assert :ok = Hermetic.sync(peer)
       assert :ok = Hermetic.cast(peer, {:shout, "6"})
       assert :ok = Hermetic.sync(peer)
@@ -371,11 +371,11 @@ defmodule Hermetic.CastsTest do
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
-          port: Hermetic.port(listener),
+          port: Hermetic.address(listener),
           assigns: %{test: test, side: :client}
         )
 
-      assert eventually(fn -> Hermetic.info(client).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
       server = Hermetic.Test.Listening.whereis(listener, "c")
 
       tasks =

@@ -27,11 +27,11 @@ With no `transport:`, the link is now TLS 1.3. `transport: :local` and `transpor
 
 ## Casts are acknowledged, and can be turned away
 
-Before, `cast/2` was `:ok` and that was all anyone knew. Now the receiver acknowledges each cast once its handler has run, and a sender may hold only so many unacknowledged.
+Before, a cast was `:ok` and that was all anyone knew. Now the receiver acknowledges each cast once its handler has run, and a sender may hold only so many unacknowledged.
 
-- `cast/2` can answer `{:error, :busy}`: the window is full (`max_casts`, `max_cast_bytes`) or the send queue is (`max_send_queue`). Nothing was sent. Decide what the caller does: drop, wait, or try again.
-- `cast/2` can answer `{:error, {:invalid, :too_big}}` for a cast bigger than the whole byte window.
-- When a connection ends, whoever called `monitor/1` is sent `{:hermetic, peer, {:unacknowledged, casts}}`, oldest first, before `{:hermetic, peer, :down}`. These may or may not have been handled. Hermetic does not send them again; an application that must not lose them does, and makes its handlers safe to run twice. A catch-all clause for `{:hermetic, _, _}` already swallows this message, which means losing those casts silently, as before.
+- `cast/3` can answer `{:error, :busy}`: the window is full (`max_casts`, `max_cast_bytes`) or the send queue is (`max_send_queue`). Nothing was sent. Decide what the caller does: drop, wait, or try again.
+- `cast/3` can answer `{:error, {:invalid, :too_big}}` for a cast bigger than the whole byte window.
+- When a connection ends, whoever called `watch/1` is sent `{:hermetic, ref, {:unacknowledged, casts}}`, oldest first, before `{:hermetic, ref, :down}`. These may or may not have been handled. Hermetic does not send them again; an application that must not lose them does, and makes its handlers safe to run twice. A catch-all clause for `{:hermetic, _, _}` already swallows this message, which means losing those casts silently, as before.
 - `sync/2` waits until every cast sent so far has been handled.
 
 ## A big `max_frame:` is still one setting
@@ -51,7 +51,7 @@ A cast handler that does slow work in place (a long write, a call to something t
 
 A second connection under the same id still replaces the first. It now does so only once its client has finished the handshake and said so, so a connection attempt the client gave up on can no longer push out the one that works. Nothing to change in the application. Between a client's `:up` and the listener showing it in `peers/1` there is now one more frame's wait.
 
-`{:hermetic, peer, :replaced}` still means this client has been told to stop for good, and it will not dial again.
+`{:hermetic, ref, :replaced}` still means this client has been told to stop for good, and it will not dial again.
 
 ## What a call can answer
 
@@ -60,7 +60,7 @@ Loopyard makes no calls today. For when it does:
 | Answer | The handler |
 |---|---|
 | `{:error, :disconnected}`, `:busy`, `:not_shared`, `{:invalid, _}` | did not run: nothing was sent |
-| `{:error, :refused}`, `:no_route` | did not run: the other side turned it away |
+| `{:error, :refused}`, `{:remote, :busy}`, `:no_route` | did not run: the other side turned it away |
 | `{:error, :timeout}`, `:interrupted` | may have run |
 | `{:error, :raised}`, `:bad_reply` | ran, and failed |
 
@@ -68,7 +68,7 @@ A caller waiting when its peer is stopped is now answered, not left to see the p
 
 ## The listener is a supervisor
 
-`Hermetic.Listener.start_link/1` still returns a pid that can be registered and given to `peers/1`, `whereis/2`, `port/1`, `broadcast/2` and `stop/1`. It is a supervisor now, so `:sys.get_state/1` on it shows nothing useful. Those functions answer `[]`, `nil` or `{:error, :disconnected}` for a listener that is gone; they no longer exit the caller.
+`Hermetic.Listener.start_link/1` still returns a pid that can be registered and given to `peers/1`, `whereis/2`, `address/1`, `broadcast/2` and `stop/1`. It is a supervisor now, so `:sys.get_state/1` on it shows nothing useful. Those functions answer `[]`, `nil` or `{:error, :disconnected}` for a listener that is gone; they no longer exit the caller.
 
 A listener killed outright and restarted by its supervisor waits up to two seconds for its own remains to let go of the address.
 
@@ -76,7 +76,7 @@ A listener killed outright and restarted by its supervisor waits up to two secon
 
 1. Both ends start. A refused option names itself in the error.
 2. A client connects, and the listener shows it in `peers/1`.
-3. Cut the link (stop the server, or the network): the client says `:down`, then `:up` by itself, and the application's own resend, if it has one, runs.
+3. Cut the link (stop the server, or the network): the client's watch says `:down`, then `:up` by itself, and the application's own resend, if it has one, runs.
 4. Start a second client under the same id: the first is told `:replaced` and stays down.
 5. An old client against the new server is refused, and says so in its log.
 6. Attach to telemetry if it matters: `[:hermetic, :connection, :up | :down | :replaced]`, `[:hermetic, :refused]`, `[:hermetic, :cast, :unacknowledged]`, `[:hermetic, :handler, :failed | :timeout]`.
@@ -110,3 +110,19 @@ These change what an application writes, not what goes on the wire: a peer with 
 | `Hermetic.listen/1` | `{Hermetic.Listener, opts}` as a child (`Hermetic.Listener.start_link/1`, `child_spec/1`) | As above. `Hermetic.listen/1` stays, a thin alias of `Hermetic.Listener.start_link/1` |
 | The types `Hermetic.peer()` and `Hermetic.listener()` were `pid()` | `GenServer.server()` | A child is reached by its `name:` (an atom or `{:via, _, _}`), which `call/3`, `cast/2`, `broadcast/2` and `monitor/1` already took |
 | A listener's registrar, peer supervisor and acceptor were fixed children | Added as it starts, the registrar `restart: :temporary, significant: true`; the listener ends when it does | So no supervisor keeps the options a literal secret was given in. Nothing an application calls changed |
+| `:ok = Hermetic.monitor(peer)`, then `{:hermetic, pid_or_name, event}` | `ref = Hermetic.watch(peer)`, then `{:hermetic, ref, event}`; match on `ref` | The old message carried the name for a peer that wasn't running and the pid for one that was, so matching on either worked only sometimes. A reference, as `Process.monitor/1` gives |
+| A monitor could not be undone | `Hermetic.unwatch(ref)`, which also takes the watch's messages out of the mailbox | What can be started can be stopped |
+| `monitor/1` twice sent everything twice | Each `watch/1` is its own reference; within one, a status comes only when it changes (`:down` never twice in a row) | |
+| A peer killed outright said nothing to its monitors | Its watchers hear `:down` | The watch monitors the peer itself; nothing of a killed peer's runs to say so |
+| A monitor was lost when the client's supervisor restarted it | A watch by name goes on with the new process: `:up` comes again when it connects | The README promised it, and it wasn't so |
+| `Hermetic.port(listener)` | `Hermetic.address(listener)`; the same answer (a port, a `:local` path or a `:memory` address, or nil) | It is not always a port |
+| `Hermetic.info(peer)`: the map, `%{status: :down}` for a peer not running, `%{status: :unresponsive}` for a busy one | `{:ok, info}`, `{:error, :disconnected}` or `{:error, :timeout}`. A running peer that isn't connected is still `{:ok, %{status: :down}}` | One shape: two maps with different keys made `info.link` crash on one of them |
+| `Hermetic.cast(peer, message)` waited for a busy peer 5 s, fixed | `Hermetic.cast(peer, message, timeout)`; the default is still 5,000 ms | A hidden limit |
+| A bad timeout: `call/3` answered `{:error, {:invalid, :timeout}}`, `sync/2` raised `FunctionClauseError` | `call/3`, `cast/3` and `sync/2` all raise `ArgumentError` | It is a mistake in the code, not something the network did |
+| `{:error, :busy}` from `call/3`, whichever side was full | `{:error, :busy}`: this side was full and sent nothing. `{:error, {:remote, :busy}}`: the other side said its `max_calls` were running and it did not run the call. A clause matching `{:error, :busy}` no longer sees the second | "Nothing was sent" was the untrusted peer's word in the second case. The wire is unchanged: it still sends `{:fail, ref, :busy}` |
+| `Hermetic.stop/1` swallowed every exit | `:ok` for a process not running or one that ended in order meanwhile (`:normal`, `:shutdown`); it exits if the process crashed while stopping, or was killed | A crash in a stop was hidden |
+| `Hermetic.Peer`, `Peer.Core`, `Calls`, `Casts`, `Codec`, `Canonical`, `Handshake`, `Outbox`, `Running`, `Backoff`, `Listener.Registry`, `Listener.Admission` in the docs | Internal (`@moduledoc false`): still there, no longer documented or promised | A published module is a promise. Code that calls one of them directly should stop |
+
+A name no process has still answers `{:error, :disconnected}` from `call/3`, `cast/3` and `sync/2`, as a client being restarted does, so a misspelt name is a call that never works. Check the names in a test.
+
+To find Loopyard's uses: `Hermetic.monitor(`, `{:hermetic, ` in `handle_info` and `receive`, `Hermetic.port(`, `Hermetic.info(`, and any `{:error, :busy}` after a `call`.

@@ -256,7 +256,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp server_for(listener) do
     [{_, server}] = Hermetic.Test.Listening.peers(listener)
@@ -271,28 +271,28 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {_, l1} = listen(address: at, contract: Plus, router: PlusServer)
       client = dial(address: at, contract: Plus, router: PlusClient)
       assert eventually(fn -> up?(client) end)
-      assert Hermetic.info(client).shared == :all
+      assert Hermetic.Test.Peers.info(client).shared == :all
       assert {:ok, :ok} = Hermetic.call(client, :ask2)
 
-      Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :up}
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
       :ok = stop_supervised(l1)
-      assert_receive {:hermetic, ^client, :down}, 2_000
+      assert_receive {:hermetic, ^client_ref, :down}, 2_000
 
       # The server comes back older: Base doesn't know :ask2 or :announce.
       {listener, l2} = listen(address: at, contract: Base, router: BaseServer)
-      assert_receive {:hermetic, ^client, :up}, 3_000
-      assert Hermetic.info(client).shared == [:ask, :data, :tell]
-      assert Hermetic.info(server_for(listener)).shared == [:ask, :data, :tell]
+      assert_receive {:hermetic, ^client_ref, :up}, 3_000
+      assert Hermetic.Test.Peers.info(client).shared == [:ask, :data, :tell]
+      assert Hermetic.Test.Peers.info(server_for(listener)).shared == [:ask, :data, :tell]
       assert {:error, :not_shared} = Hermetic.call(client, :ask2)
       assert {:ok, :ok} = Hermetic.call(client, :ask)
 
       # And back to the same shape: everything again.
       :ok = stop_supervised(l2)
-      assert_receive {:hermetic, ^client, :down}, 2_000
+      assert_receive {:hermetic, ^client_ref, :down}, 2_000
       {_, _} = listen(address: at, contract: Plus, router: PlusServer)
-      assert_receive {:hermetic, ^client, :up}, 3_000
-      assert Hermetic.info(client).shared == :all
+      assert_receive {:hermetic, ^client_ref, :up}, 3_000
+      assert Hermetic.Test.Peers.info(client).shared == :all
       assert {:ok, :ok} = Hermetic.call(client, :ask2)
     end
 
@@ -315,15 +315,15 @@ defmodule Hermetic.ShapesConcurrencyTest do
           end)
         end
 
-      Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :up}
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
       Process.sleep(100)
       :ok = stop_supervised(l1)
       # The new server starts at once, perhaps before the client has seen
       # the old connection go.
       {_, _} = listen(address: at, contract: Base, router: BaseServer)
-      assert_receive {:hermetic, ^client, :down}, 2_000
-      assert_receive {:hermetic, ^client, :up}, 3_000
+      assert_receive {:hermetic, ^client_ref, :down}, 2_000
+      assert_receive {:hermetic, ^client_ref, :up}, 3_000
       Process.sleep(200)
       :atomics.put(stop, 1, 1)
 
@@ -353,17 +353,17 @@ defmodule Hermetic.ShapesConcurrencyTest do
       client = dial(address: at, contract: Plus, router: PlusClient)
       assert eventually(fn -> up?(client) end)
 
-      Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :up}
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
       task = Task.async(fn -> Hermetic.call(client, :ask2, 5_000) end)
       :ok = stop_supervised(l1)
       assert Task.await(task) in [{:ok, :ok}, {:error, :interrupted}]
 
       # The listener's server peers end just after it does: wait until the
       # client has seen its connection go before the new server starts.
-      assert_receive {:hermetic, ^client, :down}, 2_000
+      assert_receive {:hermetic, ^client_ref, :down}, 2_000
       {_, _} = listen(address: at, contract: Base, router: BaseServer)
-      assert_receive {:hermetic, ^client, :up}, 3_000
+      assert_receive {:hermetic, ^client_ref, :up}, 3_000
       assert {:error, :not_shared} = Hermetic.call(client, :ask2)
     end
   end
@@ -375,7 +375,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {listener, _} =
         listen(transport: :tcp, anyone: true, port: 0, contract: Plus, router: PlusServer)
 
-      port = Hermetic.port(listener)
+      port = Hermetic.address(listener)
       before = length(Process.list())
 
       kinds = [{Base, BaseClient}, {Plus, PlusClient}, {Changed, ChangedClient}]
@@ -406,14 +406,16 @@ defmodule Hermetic.ShapesConcurrencyTest do
       }
 
       for {contract, c} <- clients do
-        assert Hermetic.info(c).shared == expected[contract]
+        assert Hermetic.Test.Peers.info(c).shared == expected[contract]
       end
 
       # The server's side of each agrees with the client's.
       server_shared =
-        listener |> Hermetic.peers() |> Enum.map(fn {_, s} -> Hermetic.info(s).shared end)
+        listener
+        |> Hermetic.peers()
+        |> Enum.map(fn {_, s} -> Hermetic.Test.Peers.info(s).shared end)
 
-      client_shared = Enum.map(clients, fn {_, c} -> Hermetic.info(c).shared end)
+      client_shared = Enum.map(clients, fn {_, c} -> Hermetic.Test.Peers.info(c).shared end)
       assert Enum.sort(server_shared) == Enum.sort(client_shared)
 
       # Every one shares :tell; only Plus shares :announce.
@@ -460,16 +462,16 @@ defmodule Hermetic.ShapesConcurrencyTest do
 
       old = dial(address: at, contract: Base, router: BaseClient)
       assert eventually(fn -> up?(old) end)
-      Hermetic.monitor(old)
-      assert_receive {:hermetic, ^old, :up}
+      old_ref = Hermetic.watch(old)
+      assert_receive {:hermetic, ^old_ref, :up}
 
       new = dial(address: at, contract: Plus, router: PlusClient)
       assert eventually(fn -> up?(new) end)
-      assert_receive {:hermetic, ^old, :replaced}, 2_000
+      assert_receive {:hermetic, ^old_ref, :replaced}, 2_000
 
       assert eventually(fn ->
                match?([{"same-id", _}], Hermetic.peers(listener)) and
-                 Hermetic.info(server_for(listener)).shared == :all
+                 Hermetic.Test.Peers.info(server_for(listener)).shared == :all
              end)
 
       assert {:ok, 1} = Hermetic.broadcast(listener, {:announce, "to the new one"})
@@ -530,7 +532,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {listener, _} = listen(address: at, contract: Base, router: BaseServer)
       client = dial(address: at, contract: ServerSide, router: ServerSideClient)
       assert eventually(fn -> up?(client) end)
-      assert Hermetic.info(client).shared == [:tell]
+      assert Hermetic.Test.Peers.info(client).shared == [:tell]
 
       assert {:error, :not_shared} = Hermetic.call(client, :ask)
       assert {:error, :not_shared} = Hermetic.cast(client, {:data, "x"})
@@ -545,7 +547,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {_, _} = listen(transport: :local, path: path, contract: Plus, router: PlusServer)
       client = dial(transport: :local, path: path, contract: Base, router: BaseClient)
       assert eventually(fn -> up?(client) end)
-      assert Hermetic.info(client).shared == [:ask, :data, :tell]
+      assert Hermetic.Test.Peers.info(client).shared == [:ask, :data, :tell]
       assert {:ok, :ok} = Hermetic.call(client, :ask)
     end
 
@@ -555,7 +557,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {_, _} = listen(address: at, contract: Plus, router: PlusServer, secret: secret)
       client = dial(address: at, contract: Changed, router: ChangedClient, secret: secret)
       assert eventually(fn -> up?(client) end)
-      assert Hermetic.info(client).shared == [:data, :tell]
+      assert Hermetic.Test.Peers.info(client).shared == [:data, :tell]
     end
 
     test "two contracts with no messages: the same connects, a different hello is refused" do
@@ -563,7 +565,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {_, _} = listen(address: at, contract: Shapes.Empty, router: nil)
       same = dial(address: at, contract: Shapes.Empty, router: nil)
       assert eventually(fn -> up?(same) end)
-      assert Hermetic.info(same).shared == :all
+      assert Hermetic.Test.Peers.info(same).shared == :all
 
       other = dial(address: at, contract: Shapes.EmptyHello, router: nil)
       Process.sleep(300)
@@ -586,7 +588,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {_, _} = listen(address: at, contract: Shapes.NamedA, router: nil)
       c = dial(address: at, contract: Shapes.NamedB, router: nil)
       assert eventually(fn -> up?(c) end)
-      assert Hermetic.info(c).shared == :all
+      assert Hermetic.Test.Peers.info(c).shared == :all
     end
 
     test "nested pins that differ refuse the connection" do
@@ -718,7 +720,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
         dial(address: at, contract: Shapes.BigPlus, router: nil, max_hello_bytes: 1_000_000)
 
       assert eventually(fn -> up?(grown) end)
-      assert length(Hermetic.info(grown).shared) == 300
+      assert length(Hermetic.Test.Peers.info(grown).shared) == 300
     end
 
     # RED. Contract.diff/2 ignores the hello, so the check docs/evolving.md
@@ -772,7 +774,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
     test "info/1 doesn't claim a shared set while down" do
       # Never connected.
       lonely = dial(address: address(), contract: Base, router: BaseClient)
-      never = Hermetic.info(lonely)
+      {:ok, never} = Hermetic.info(lonely)
       assert never.status == :down
 
       # Connected to a narrower server, which then went away.
@@ -780,11 +782,11 @@ defmodule Hermetic.ShapesConcurrencyTest do
       {_, l} = listen(address: at, contract: Base, router: BaseServer)
       client = dial(address: at, contract: Plus, router: PlusClient)
       assert eventually(fn -> up?(client) end)
-      Hermetic.monitor(client)
-      assert_receive {:hermetic, ^client, :up}
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
       :ok = stop_supervised(l)
-      assert_receive {:hermetic, ^client, :down}, 2_000
-      dropped = Hermetic.info(client)
+      assert_receive {:hermetic, ^client_ref, :down}, 2_000
+      {:ok, dropped} = Hermetic.info(client)
       assert dropped.status == :down
 
       assert {never.shared, dropped.shared} == {nil, nil},

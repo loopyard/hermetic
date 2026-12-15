@@ -55,14 +55,14 @@ defmodule Hermetic.ArrivingTest do
   defp dial(opts) do
     defaults = [contract: Greeting, hello: %{id: "runner"}, backoff_ms: {20, 50}]
     c = start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
-    :ok = Hermetic.monitor(c)
+    Hermetic.watch(c)
     c
   end
 
   defp up(c) do
     receive do
-      {:hermetic, ^c, :up} -> :ok
-      {:hermetic, ^c, :down} -> up(c)
+      {:hermetic, _, :up} -> :ok
+      {:hermetic, _, :down} -> up(c)
     after
       5_000 -> flunk("never came up")
     end
@@ -109,9 +109,9 @@ defmodule Hermetic.ArrivingTest do
 
       assert Hermetic.peers(l) == [{"runner", live}]
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(c, :me)
-      assert Hermetic.info(c).status == :up
-      refute_received {:hermetic, ^c, :replaced}
-      refute_received {:hermetic, ^c, :down}
+      assert Hermetic.Test.Peers.info(c).status == :up
+      refute_received {:hermetic, _, :replaced}
+      refute_received {:hermetic, _, :down}
     end
 
     test "evicts no one when it was another run's: a client started after it stays up" do
@@ -134,7 +134,7 @@ defmodule Hermetic.ArrivingTest do
 
       assert Hermetic.peers(l) == [{"runner", live}]
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(new, :me)
-      assert Hermetic.info(new).status == :up
+      assert Hermetic.Test.Peers.info(new).status == :up
       refute_received {:hermetic, ^new, :replaced}
     end
   end
@@ -142,7 +142,7 @@ defmodule Hermetic.ArrivingTest do
   describe "a connection that has its :ready and has not said :here" do
     test "evicts nothing, and is closed at handshake_timeout" do
       l = listen(tcp() ++ [handshake_timeout: 400])
-      port = Hermetic.port(l)
+      port = Hermetic.address(l)
 
       c = dial(transport: :tcp, anyone: true, host: "127.0.0.1", port: port)
       up(c)
@@ -157,15 +157,15 @@ defmodule Hermetic.ArrivingTest do
 
       assert Hermetic.peers(l) == [{"runner", live}]
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(c, :me)
-      refute_received {:hermetic, ^c, :replaced}
-      refute_received {:hermetic, ^c, :down}
+      refute_received {:hermetic, _, :replaced}
+      refute_received {:hermetic, _, :down}
       assert until(fn -> server_peers(l) == [live] end)
       assert Listening.state(l).admission.handshaking == %{}
     end
 
     test "is held to max_handshakes until it says :here" do
       l = listen(tcp() ++ [max_handshakes: 1, handshake_timeout: 5_000])
-      port = Hermetic.port(l)
+      port = Hermetic.address(l)
 
       {s, {:ready, nil}} =
         Wire.handshake(port, contract: Greeting, hello: %{id: "a"}, here: false)
@@ -183,7 +183,7 @@ defmodule Hermetic.ArrivingTest do
 
     test "that has said :here does not wait on a listener slow to answer, and a listener that answers late registers no one who has gone" do
       l = listen(tcp() ++ [handshake_timeout: 2_000])
-      port = Hermetic.port(l)
+      port = Hermetic.address(l)
 
       c = dial(transport: :tcp, anyone: true, host: "127.0.0.1", port: port)
       up(c)
@@ -204,7 +204,7 @@ defmodule Hermetic.ArrivingTest do
       # would do neither, and a listener stopping its peers would wait on
       # each for as long.
       assert until(fn -> :sys.get_state(arriving).registering != nil end)
-      assert %{status: :down} = Hermetic.info(arriving)
+      assert {:ok, %{status: :down}} = Hermetic.info(arriving)
       gone(arriving)
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
 
@@ -213,14 +213,14 @@ defmodule Hermetic.ArrivingTest do
       :ok = :sys.resume(registrar)
       assert Hermetic.peers(l) == [{"runner", live}]
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(c, :me)
-      refute_received {:hermetic, ^c, :replaced}
-      refute_received {:hermetic, ^c, :down}
+      refute_received {:hermetic, _, :replaced}
+      refute_received {:hermetic, _, :down}
       assert Listening.state(l).admission.handshaking == %{}
     end
 
     test "is closed by any frame but :here, as not an envelope" do
       l = listen(tcp())
-      port = Hermetic.port(l)
+      port = Hermetic.address(l)
 
       for frame <- [{:call, 0, :me, nil}, {:ping, 0, 0}, {:cast, 1, {:shout, "hi"}}, {:here}, 7] do
         {s, {:ready, nil}} =
@@ -245,7 +245,7 @@ defmodule Hermetic.ArrivingTest do
       on_exit(fn -> :telemetry.detach({__MODULE__, self()}) end)
 
       l = listen(tcp())
-      port = Hermetic.port(l)
+      port = Hermetic.address(l)
 
       {s, {:ready, nil}} =
         Wire.handshake(port, contract: Greeting, hello: %{id: "seen"}, here: false)
@@ -253,7 +253,7 @@ defmodule Hermetic.ArrivingTest do
       assert [arriving] = server_peers(l)
       assert Hermetic.peers(l) == []
       assert Hermetic.whereis(l, "seen") == nil
-      assert Hermetic.info(arriving).status == :down
+      assert Hermetic.Test.Peers.info(arriving).status == :down
       assert {:error, :disconnected} = Hermetic.call(arriving, :me)
       # (The handler hears every test's connections: this one's id only.)
       refute_received {:connection_up, :server, "seen"}
@@ -262,12 +262,12 @@ defmodule Hermetic.ArrivingTest do
       assert_receive {:connection_up, :server, "seen"}, 2_000
       assert Hermetic.peers(l) == [{"seen", arriving}]
       assert Hermetic.whereis(l, "seen") == arriving
-      assert Hermetic.info(arriving).status == :up
+      assert Hermetic.Test.Peers.info(arriving).status == :up
     end
 
     test "is closed, having evicted no one, when another connection under its id says :here first" do
       l = listen(tcp())
-      port = Hermetic.port(l)
+      port = Hermetic.address(l)
 
       {first, {:ready, nil}} =
         Wire.handshake(port, contract: Greeting, hello: %{id: "w"}, here: false)

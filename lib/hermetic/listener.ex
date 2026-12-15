@@ -15,7 +15,7 @@ defmodule Hermetic.Listener do
       ]
 
   Its pid or `name:` is what `Hermetic.broadcast/2`, `Hermetic.peers/1`,
-  `Hermetic.whereis/2` and `Hermetic.port/1` take. Each peer it starts is
+  `Hermetic.whereis/2` and `Hermetic.address/1` take. Each peer it starts is
   the process you `Hermetic.call/3` and `Hermetic.cast/2` to talk to that
   client.
 
@@ -79,7 +79,7 @@ defmodule Hermetic.Listener do
 
   @doc """
   Start a listener linked to the caller. Gives `{:ok, pid}` once it is
-  listening, so `Hermetic.port/1` says where.
+  listening, so `Hermetic.address/1` says where.
 
   The options are checked here, before anything is started: a mistake (a
   misspelled option, one only a client takes, a limit that isn't a

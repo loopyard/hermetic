@@ -132,15 +132,15 @@ defmodule Hermetic.IdentityTest do
             contract: Greeting,
             transport: :tls,
             host: "127.0.0.1",
-            port: Hermetic.port(listener),
+            port: Hermetic.address(listener),
             hello: %{id: "whatever I say"}
           ]
       )
 
-    Hermetic.monitor(peer)
+    peer_ref = Hermetic.watch(peer)
 
     receive do
-      {:hermetic, ^peer, :up} -> {:up, peer}
+      {:hermetic, ^peer_ref, :up} -> {:up, peer}
     after
       1_500 -> {:not_up, peer}
     end

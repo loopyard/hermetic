@@ -494,8 +494,8 @@ defmodule Hermetic.Contract do
   @doc """
   The contract's name, as peers know it: the module's, or `name:`.
 
-      Hermetic.Contract.name(Relay.Protocol)
-      #=> "Relay.Protocol"
+      iex> Hermetic.Contract.name(Relay.Protocol)
+      "Relay.Protocol"
   """
   @spec name(module()) :: String.t()
   def name(contract), do: contract.__hermetic__(:name)
@@ -505,28 +505,34 @@ defmodule Hermetic.Contract do
   it, its fields in order, and a call's replies. Field types are as
   `type!/3` leaves them, with their options sorted and defaults left out.
 
-      %{grant: %{kind: :call, name: :grant, from: :client,
-                 fields: [host: {:string, [max: 253]}, key: {:binary, [max: 64]}],
-                 replies: %{granted: [grant: {:binary, [max: 4096]}], refused: []}}}
+      iex> Hermetic.Contract.messages(Relay.Protocol).grant
+      %{kind: :call, name: :grant, from: :client,
+        fields: [host: {:string, [max: 253]}, key: {:binary, [max: 64]}],
+        replies: %{granted: [grant: {:binary, [max: 4096]}], refused: []}}
+
+      iex> Hermetic.Contract.messages(Relay.Protocol).revoke.from
+      :server
   """
   @spec messages(module()) :: %{atom() => message_info()}
   def messages(contract), do: contract.__hermetic__(:messages)
 
   @doc """
-  What `contract` is, as a peer is sent it (see `shape/4`): what `diff/2`
-  and `shared/2` compare. Keep the shape of a contract that is in
-  production, and a test can `diff/2` a change against it.
+  What `contract` is, as a peer is sent it: its name, and a digest of its
+  pins, its hellos and each message. A digest is a hash of the exact
+  canonical bytes, so `1` and `1.0`, or an atom and a tuple, never pass
+  for each other. Each message costs about 30 bytes plus its name, under
+  a cap of 48,000 bytes for the whole shape.
+
+  It is what `diff/2` and `shared/2` compare. Keep the shape of a contract
+  that is in production, and a test can `diff/2` a change against it.
   """
   @spec shape(module()) :: shape()
   def shape(contract), do: contract.__hermetic__(:shape)
 
-  @doc """
-  What a contract is, as a peer is sent it: its name, and a digest of its
-  pins, its hellos and each message. A digest is a hash of the exact
-  canonical bytes (`Hermetic.Canonical`), so `1` and `1.0`, or an atom and
-  a tuple, never pass for each other. Each message costs about 30 bytes
-  plus its name, under a cap of 48,000 bytes for the whole shape.
-  """
+  @doc false
+  # The shape (shape/1) made from its parts, as a contract module is
+  # compiled: each digest a hash of the exact canonical bytes
+  # (Hermetic.Canonical).
   @spec shape(String.t(), term(), [Hermetic.Codec.entry()], %{role() => fields() | nil}) ::
           shape()
   def shape(name, pins, messages, hellos) do
@@ -548,6 +554,9 @@ defmodule Hermetic.Contract do
   two they share nothing, and a changed hello can refuse peers built
   before it. For a test that a change still shares what peers already in
   production use (see docs/evolving.md).
+
+      iex> Hermetic.Contract.diff(Relay.Protocol, Relay.Protocol)
+      %{same?: true, shared: ["grant", "revoke"], changed: [], only_left: [], only_right: []}
   """
   @spec diff(module() | shape(), module() | shape()) :: diff()
   def diff(left, right) do
@@ -571,6 +580,10 @@ defmodule Hermetic.Contract do
   A short hash of a contract's shape, given the contract module or its
   shape. Peers send it when they connect: the same fingerprint is the
   same contract.
+
+      iex> Hermetic.Contract.fingerprint(Relay.Protocol) ==
+      ...>   Hermetic.Contract.fingerprint(Hermetic.Contract.shape(Relay.Protocol))
+      true
   """
   @spec fingerprint(module() | shape()) :: String.t()
   def fingerprint(contract) when is_atom(contract), do: contract.__hermetic__(:fingerprint)
@@ -585,6 +598,9 @@ defmodule Hermetic.Contract do
   What `contract` and a peer whose shape is `theirs` can say to each
   other: the names of the messages both describe exactly alike. Refused
   when the names or pins differ, or nothing is shared.
+
+      iex> Hermetic.Contract.shared(Relay.Protocol, Hermetic.Contract.shape(Relay.Protocol))
+      {:ok, MapSet.new([:grant, :revoke])}
   """
   @spec shared(module(), term()) ::
           {:ok, MapSet.t(atom())} | {:error, :contract_mismatch | :wrong_contract}

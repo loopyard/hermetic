@@ -15,13 +15,14 @@ defmodule Hermetic.Client do
          hello: %{shop: "Main Street"}}
       ]
 
-  The client is the process you `Hermetic.call/3`, `Hermetic.cast/2` and
-  `Hermetic.monitor/1`, by its pid or its `name:`. It dials in the
+  The client is the process you `Hermetic.call/3`, `Hermetic.cast/3` and
+  `Hermetic.watch/1`, by its pid or its `name:`. It dials in the
   background: `start_link/1` returns at once, before anything is
   connected, and a call while it is down answers `{:error,
   :disconnected}` without waiting. When the connection drops it dials
   again, waiting longer each time (`backoff_ms:`), for as long as it
-  runs. `Hermetic.monitor/1` says when it is up and when it is down.
+  runs. `Hermetic.watch/1` says when it is up and when it is down, and
+  a watch by `name:` goes on across the client's restarts.
 
   A client told `:replaced` (another connection took its id) dials no
   more: it keeps running, down, until it is restarted.

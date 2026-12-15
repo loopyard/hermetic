@@ -71,7 +71,7 @@ defmodule Hermetic.Round5Test do
     end
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp private_dir do
     dir = Path.join(System.tmp_dir!(), "hermetic-r5-#{System.unique_integer([:positive])}")
@@ -134,7 +134,7 @@ defmodule Hermetic.Round5Test do
         end)
 
       assert back,
-             "after its second drop the client is #{inspect(Hermetic.info(c).status)}, " <>
+             "after its second drop the client is #{inspect(Hermetic.Test.Peers.info(c).status)}, " <>
                "the listener holds #{inspect(Hermetic.peers(listener))}"
     end
 
@@ -199,7 +199,7 @@ defmodule Hermetic.Round5Test do
 
       {:ok, b} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(b) end)
-      assert eventually(fn -> Hermetic.info(a).status == :replaced end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(a).status == :replaced end)
 
       # A crashes and is restarted: a new run, a new instance.
       Process.exit(a, :kill)
@@ -210,7 +210,7 @@ defmodule Hermetic.Round5Test do
 
       [{:a, a2, _, _}] = Supervisor.which_children(sup)
       assert eventually(fn -> up?(a2) end)
-      assert eventually(fn -> Hermetic.info(b).status == :replaced end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(b).status == :replaced end)
       assert eventually(fn -> [{"c", _}] = Hermetic.peers(listener) end)
       Supervisor.stop(sup)
     end
@@ -257,12 +257,12 @@ defmodule Hermetic.Round5Test do
         Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {300, 300}))
 
       assert eventually(fn -> up?(c) end)
-      :ok = Hermetic.monitor(c)
-      assert_receive {:hermetic, ^c, :up}
+      c_ref = Hermetic.watch(c)
+      assert_receive {:hermetic, ^c_ref, :up}
 
       [{"c", s}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(s, :kill)
-      assert_receive {:hermetic, ^c, :down}, 2_000
+      assert_receive {:hermetic, ^c_ref, :down}, 2_000
 
       # As if this run had been replaced and missed the frame (a stuck
       # send, a lost frame): its instance is retired for its id, which a
@@ -275,9 +275,9 @@ defmodule Hermetic.Round5Test do
         &%{&1 | retired: Map.put(&1.retired, "c", [instance])}
       )
 
-      assert eventually(fn -> Hermetic.info(c).status == :replaced end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(c).status == :replaced end)
 
-      assert_receive {:hermetic, ^c, :replaced},
+      assert_receive {:hermetic, ^c_ref, :replaced},
                      500,
                      "the client stopped for good (status :replaced) and its watcher heard nothing"
     end

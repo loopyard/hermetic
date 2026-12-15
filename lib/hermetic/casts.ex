@@ -1,48 +1,47 @@
 defmodule Hermetic.Casts do
-  @moduledoc """
-  The rules of casts on one connection, as data: no processes, no sockets.
-
-  A cast is not answered, so nothing says it arrived. These rules are what
-  lets a sender know anyway, and they are an old design: Liskov and
-  Shrira's call-streams (1988), with a window as AMQP 1.0 grants credit.
-  The model in `formal/tla/Casts.tla` checks them in every order a
-  connection can drop.
-
-  On each connection, each way:
-
-    * **Numbered.** The sender numbers its casts 1, 2, 3. The receiver
-      takes them only in that order: a number skipped is a gap, and ends
-      the connection, so nothing is handled past a hole.
-    * **Acknowledged.** The receiver says the highest number it has
-      *handled* (`{:ack, n}`, and on every heartbeat), never one it has
-      only received. Acknowledgements are cumulative.
-    * **Windowed, in casts and in bytes.** Each side says in the
-      handshake how many casts, and how many bytes of them as they go on
-      the wire, it will hold unhandled (`max_casts:`, `max_cast_bytes:`).
-      A sender keeps within the smaller of that and its own two limits,
-      so it never holds more than its own limits say, whatever the other
-      side claims. A cast that would take it past either is told
-      `{:error, :busy}` and nothing is sent, before anything is lost; a
-      cast bigger than the whole byte window could never be sent, and is
-      `{:error, :too_big}`.
-    * **Handed back.** When the connection ends, the sender still holds
-      every cast not acknowledged, in order, and is given them.
-
-  Not acknowledged is not the same as not handled. A cast can be handled
-  and its acknowledgement lost with the connection; no protocol can tell
-  the sender which (Saltzer, Reed and Clark, "End-to-End Arguments",
-  1984). So what is handed back *may* have been handled, and what was
-  acknowledged *was*. Nothing is resent here: whether to say it again is
-  for the application, which knows whether twice is harmless.
-
-  A cast's size is the bytes of its frame as written: the sender counts
-  the bytes it writes, the receiver the bytes it reads, the same bytes.
-  So a sender that keeps to its window never takes the receiver past its
-  own: what the receiver holds unhandled is a part of what the sender
-  holds unacknowledged.
-
-  A new connection starts both ways again from 1.
-  """
+  @moduledoc false
+  # The rules of casts on one connection, as data: no processes, no sockets.
+  #
+  # A cast is not answered, so nothing says it arrived. These rules are what
+  # lets a sender know anyway, and they are an old design: Liskov and
+  # Shrira's call-streams (1988), with a window as AMQP 1.0 grants credit.
+  # The model in `formal/tla/Casts.tla` checks them in every order a
+  # connection can drop.
+  #
+  # On each connection, each way:
+  #
+  #   * **Numbered.** The sender numbers its casts 1, 2, 3. The receiver
+  #     takes them only in that order: a number skipped is a gap, and ends
+  #     the connection, so nothing is handled past a hole.
+  #   * **Acknowledged.** The receiver says the highest number it has
+  #     *handled* (`{:ack, n}`, and on every heartbeat), never one it has
+  #     only received. Acknowledgements are cumulative.
+  #   * **Windowed, in casts and in bytes.** Each side says in the
+  #     handshake how many casts, and how many bytes of them as they go on
+  #     the wire, it will hold unhandled (`max_casts:`, `max_cast_bytes:`).
+  #     A sender keeps within the smaller of that and its own two limits,
+  #     so it never holds more than its own limits say, whatever the other
+  #     side claims. A cast that would take it past either is told
+  #     `{:error, :busy}` and nothing is sent, before anything is lost; a
+  #     cast bigger than the whole byte window could never be sent, and is
+  #     `{:error, :too_big}`.
+  #   * **Handed back.** When the connection ends, the sender still holds
+  #     every cast not acknowledged, in order, and is given them.
+  #
+  # Not acknowledged is not the same as not handled. A cast can be handled
+  # and its acknowledgement lost with the connection; no protocol can tell
+  # the sender which (Saltzer, Reed and Clark, "End-to-End Arguments",
+  # 1984). So what is handed back *may* have been handled, and what was
+  # acknowledged *was*. Nothing is resent here: whether to say it again is
+  # for the application, which knows whether twice is harmless.
+  #
+  # A cast's size is the bytes of its frame as written: the sender counts
+  # the bytes it writes, the receiver the bytes it reads, the same bytes.
+  # So a sender that keeps to its window never takes the receiver past its
+  # own: what the receiver holds unhandled is a part of what the sender
+  # holds unacknowledged.
+  #
+  # A new connection starts both ways again from 1.
 
   @typedoc "What one side holds of the casts it has sent on a connection."
   @type sender :: %{

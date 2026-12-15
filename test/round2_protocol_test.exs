@@ -29,7 +29,7 @@ defmodule Hermetic.Round2ProtocolTest do
         id: make_ref()
       )
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do

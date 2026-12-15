@@ -88,7 +88,7 @@ defmodule Hermetic.Round4Test do
     end
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   defp private_dir do
     dir = Path.join(System.tmp_dir!(), "hermetic-r4-#{System.unique_integer([:positive])}")
@@ -353,16 +353,16 @@ defmodule Hermetic.Round4Test do
 
       assert eventually(fn -> up?(b) end)
       [{_, server_b}] = Hermetic.Test.Listening.peers(listener)
-      Hermetic.monitor(b)
-      assert_receive {:hermetic, ^b, :up}
+      b_ref = Hermetic.watch(b)
+      assert_receive {:hermetic, ^b_ref, :up}
 
       # A wakes after its server peer's send has timed out.
       Process.sleep(2_000)
       :erlang.resume_process(a)
       Process.sleep(1_500)
 
-      b_status = Hermetic.info(b).status
-      a_status = Hermetic.info(a).status
+      b_status = Hermetic.Test.Peers.info(b).status
+      a_status = Hermetic.Test.Peers.info(a).status
 
       assert b_status == :up and Hermetic.whereis(listener, "x") == server_b,
              "the replacement is #{inspect(b_status)}; the replaced client is #{inspect(a_status)}"
@@ -494,7 +494,7 @@ defmodule Hermetic.Round4Test do
           reason =
             case started do
               {:ok, l} ->
-                port = Hermetic.port(l)
+                port = Hermetic.address(l)
 
                 {:ok, s} =
                   :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
@@ -884,7 +884,7 @@ defmodule Hermetic.Round4Test do
       Process.exit(listen, :kill)
       assert_receive {:EXIT, ^l, {:shutdown, {:not_accepting, :killed}}}, 1_000
       assert eventually(fn -> not Process.alive?(s) end)
-      assert eventually(fn -> Hermetic.info(c).status == :down end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(c).status == :down end)
     end
   end
 end

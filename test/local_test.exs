@@ -54,10 +54,10 @@ defmodule Hermetic.LocalTest do
     test "carries calls between two programs on one machine" do
       path = Path.join(private_dir(), "hermetic.sock")
       {:ok, listener} = listen(transport: :local, path: path)
-      assert Hermetic.port(listener) == path
+      assert Hermetic.address(listener) == path
 
       peer = dial(transport: :local, path: path)
-      assert eventually(fn -> Hermetic.info(peer).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
     end
 
@@ -94,8 +94,8 @@ defmodule Hermetic.LocalTest do
       {:ok, _} = listen(transport: :local, path: path, secret: @secret)
       right = dial(transport: :local, path: path, secret: @secret)
       wrong = dial(transport: :local, path: path, secret: :crypto.strong_rand_bytes(32))
-      assert eventually(fn -> Hermetic.info(right).status == :up end)
-      refute Hermetic.info(wrong).status == :up
+      assert eventually(fn -> Hermetic.Test.Peers.info(right).status == :up end)
+      refute Hermetic.Test.Peers.info(wrong).status == :up
     end
   end
 

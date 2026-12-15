@@ -84,7 +84,7 @@ defmodule Hermetic.Round3HandshakeTest do
         id: make_ref()
       )
 
-    {listener, Hermetic.port(listener)}
+    {listener, Hermetic.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -464,7 +464,7 @@ defmodule Hermetic.Round3HandshakeTest do
           :ok = :gen_tcp.send(s, frame)
           # The client hangs up; it sends nothing of its own.
           assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
-          send(self(), {:status, Hermetic.info(client).status, Process.alive?(client)})
+          send(self(), {:status, Hermetic.Test.Peers.info(client).status, Process.alive?(client)})
         end)
 
       :gen_tcp.close(fake)
@@ -622,7 +622,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
       case result do
         {:ok, listener} ->
-          path = Hermetic.port(listener)
+          path = Hermetic.address(listener)
           GenServer.stop(listener)
           assert Path.dirname(path) == private
 
@@ -652,7 +652,7 @@ defmodule Hermetic.Round3HandshakeTest do
         )
 
       client = dial(port, contract: Hold)
-      assert eventually(fn -> Hermetic.info(client).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
       [{_id, server}] = Hermetic.Test.Listening.peers(listener)
       {listener, client, server}
     end
@@ -724,7 +724,7 @@ defmodule Hermetic.Round3HandshakeTest do
         assert_receive {:call_stop, :raised}, 1_000
 
         assert Process.alive?(server)
-        assert Hermetic.info(client).status == :up
+        assert Hermetic.Test.Peers.info(client).status == :up
         assert :ok = Hermetic.cast(client, {:note, "still here"})
         assert_receive {:note, "still here"}, 1_000
       after
@@ -761,16 +761,16 @@ defmodule Hermetic.Round3HandshakeTest do
         )
 
       client = dial(port, contract: Hold)
-      assert eventually(fn -> Hermetic.info(client).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
       spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
       assert_receive {:holding, first}, 1_000
-      assert {:error, :busy} = Hermetic.call(client, :hold, 1_000)
+      assert {:error, {:remote, :busy}} = Hermetic.call(client, :hold, 1_000)
 
       # The connection ends; its handler goes, and the next one has the slot.
       [{_, server}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(server, :kill)
       assert eventually(fn -> not Process.alive?(first) end)
-      assert eventually(fn -> Hermetic.info(client).status == :up end, 200)
+      assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end, 200)
 
       spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
       assert_receive {:holding, second}, 2_000
@@ -809,7 +809,7 @@ defmodule Hermetic.Round3HandshakeTest do
     test "isn't in :sys.get_status of the listener, or of its peers' supervisor" do
       {listener, port} = listen(secret: @secret)
       client = dial(port, secret: @secret)
-      assert eventually(fn -> Hermetic.info(client).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
 
       refute inspect(:sys.get_status(listener), limit: :infinity, printable_limit: :infinity) =~
                @secret

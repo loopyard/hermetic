@@ -70,7 +70,8 @@ defmodule Hermetic.LayersTest do
     Hermetic.Options,
     Inspect.Hermetic.Options,
     Hermetic.Peer,
-    Hermetic.Telemetry
+    Hermetic.Telemetry,
+    Hermetic.Watch
   ]
 
   @layers [

@@ -1,6 +1,6 @@
 defmodule Hermetic do
   @moduledoc """
-  Call, cast and monitor between Elixir applications that do not trust
+  Call, cast and watch between Elixir applications that do not trust
   each other.
 
   This is not distributed Erlang, and does not use it: the two are never
@@ -11,45 +11,50 @@ defmodule Hermetic do
   Two Elixir applications agree on a contract (`Hermetic.Contract`): the
   messages each may send, their fields and types, and the replies to each
   call. One listens, the other dials. After that it feels like Erlang:
-  `call/3` with a timeout, `cast/2`, `monitor/1`. Anything not in the
+  `call/3` with a timeout, `cast/3`, `watch/1`. Anything not in the
   contract is refused before your code sees it, and neither side can make
   the other do anything it did not declare.
 
-      # both sides
-      defmodule Relay.Protocol do
+  The README's coffee shops, in short. Both sides depend on one contract:
+
+      defmodule Coffee.Protocol do
         use Hermetic.Contract
-        hello [region: {:string, max: 32}], from: :client
-        call :grant, [host: :string], from: :client, reply: [granted: [until: :integer], refused: []]
-        cast :revoke, [host: :string], from: :server
+        hello [shop: {:string, max: 32}], from: :client
+
+        call :charge, [card: {:string, max: 19}, cents: {:integer, min: 1, max: 50_000}],
+          from: :client,
+          reply: [approved: [balance: :integer], declined: [reason: {:one_of, [:no_such_card, :not_enough]}]]
+
+        cast :price, [item: {:string, max: 32}, cents: {:integer, min: 0, max: 10_000}], from: :server
       end
 
-      # the side that listens: in the mothership's supervision tree
-      defmodule Mothership.Router do
-        use Hermetic.Router, contract: Relay.Protocol, role: :server
-        call :grant, Grants, :issue
-      end
+  Headquarters listens, in its supervision tree:
 
       children = [
         {Hermetic.Listener,
-         name: Mothership.Relays, contract: Relay.Protocol, router: Mothership.Router,
-         port: 4100, secret: {System, :fetch_env!, ["RELAY_SECRET"]},
-         authenticate: fn hello -> {:ok, hello.region} end}
+         name: Coffee.Shops, contract: Coffee.Protocol, router: Coffee.Headquarters,
+         port: 4100, secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
+         authenticate: fn hello -> {:ok, hello.shop} end}
       ]
 
-      # the side that dials: in each relay's supervision tree
+  Each shop dials, in its own:
+
       children = [
         {Hermetic.Client,
-         name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
-         host: "mothership.example", port: 4100,
-         secret: {System, :fetch_env!, ["RELAY_SECRET"]}, hello: %{region: "sjc"}}
+         name: Coffee.HQ, contract: Coffee.Protocol, router: Coffee.Shop,
+         host: "hq.example", port: 4100,
+         secret: {System, :fetch_env!, ["COFFEE_SECRET"]}, hello: %{shop: "Main Street"}}
       ]
 
-      {:ok, {:granted, until}} = Hermetic.call(Relay.Mothership, {:grant, "a.example"})
+      {:ok, {:approved, balance}} = Hermetic.call(Coffee.HQ, {:charge, card, 450})
+
+  Neither names a `transport:`, so the link is TLS 1.3, and the secret
+  proves each end to the other: no certificates to issue.
 
   The network does what networks do. A call answers `{:ok, reply}`,
   `{:error, reason}` (refused, busy, raised, a reply the contract does not
   allow), `{:error, :timeout}`, `{:error, :interrupted}` or
-  `{:error, :disconnected}`; a client reconnects by itself, and `monitor/1`
+  `{:error, :disconnected}`; a client reconnects by itself, and `watch/1`
   says when it is up or down.
 
   ## What an error tells you
@@ -58,21 +63,37 @@ defmodule Hermetic do
   back, and nothing can then say whether the other side acted on it. So an
   error says which of three things is true:
 
-    * **It never left.** `:disconnected` (the peer was down when asked),
-      `:not_shared`, `{:invalid, _}`. Nothing was sent; asking again is safe.
-    * **It was answered.** `:refused`, `:busy` and `:no_route` (the other
-      side did not run it), `:raised`, `:bad_reply` and `:failed` (it ran,
-      and failed).
+    * **It never left.** `:disconnected` (the peer was down when asked,
+      or no process has that name), `:busy` (this side's window, call
+      table or send queue is full), `:not_shared`, `{:invalid, _}`.
+      Nothing was sent; asking again is safe.
+    * **It was answered.** `:refused`, `{:remote, :busy}` and `:no_route`
+      (the other side says it did not run it), `:raised`, `:bad_reply` and
+      `:failed` (it ran, and failed).
     * **It may have happened.** `:timeout` and `:interrupted` (the
       connection, or the peer, ended while the call was waiting). The other
       side may have run it, or may yet. Ask again only if doing it twice is
       harmless, or ask the other side what it did.
+
+  `{:remote, :busy}` is the other side's word, not this side's knowledge:
+  it says it ran `max_calls:` already and turned the call away. A peer you
+  don't trust can say that of a call it ran.
+
+  ## A name with no process
+
+  A peer given by a name that no process has answers as a peer that is
+  down: `{:error, :disconnected}`. Hermetic can't tell a misspelt name from
+  a client its supervisor is restarting, and a call must never exit the
+  caller during a restart. So a typo in a name is a call that always
+  answers `:disconnected`:
+
+      iex> Hermetic.call(Coffee.HQQ, {:charge, "6012 0000 0000 0042", 450})
+      {:error, :disconnected}
+
+  Check the names your code uses in its tests, with `GenServer.whereis/1`.
   """
 
-  alias Hermetic.{Client, Listener}
-
-  # How long a cast waits for a busy peer to get to it.
-  @cast_ms 5_000
+  alias Hermetic.{Client, Listener, Watch}
 
   # How many peers a broadcast tells at a time.
   @broadcast_at_once 64
@@ -85,12 +106,12 @@ defmodule Hermetic do
   @type message :: atom() | tuple()
   @typedoc """
   Why a call or cast did not happen. It never left: `:disconnected`,
-  `:not_shared`, `{:invalid, _}`, and `:busy` when this side says it (a
-  full window, call table or send queue). It was answered, and did not
-  run: `:refused`, `:busy`, `:no_route`. It was answered, and may have
-  run part way: `:raised`, `:bad_reply`, `:failed`. It may have
-  happened: `:timeout` (here, or the other side's `call_handler_timeout:`),
-  `:interrupted`.
+  `:busy` (this side's window, call table or send queue is full),
+  `:not_shared`, `{:invalid, _}`. It was answered, and did not run, by
+  the other side's word: `:refused`, `{:remote, :busy}`, `:no_route`. It
+  was answered, and may have run part way: `:raised`, `:bad_reply`,
+  `:failed`. It may have happened: `:timeout` (here, or the other side's
+  `call_handler_timeout:`), `:interrupted`.
   """
   @type reason ::
           :timeout
@@ -98,29 +119,30 @@ defmodule Hermetic do
           | :disconnected
           | :refused
           | :busy
+          | {:remote, :busy}
           | :raised
           | :bad_reply
           | :failed
           | :no_route
           | :not_shared
           | {:invalid, term()}
-  @typedoc "What `info/1` gives."
-  @type info ::
-          %{
-            status: :up | :down | :replaced,
-            role: Hermetic.Contract.role(),
-            link: Hermetic.Transport.kind(),
-            id: term(),
-            contract: module(),
-            shared: :all | [atom()] | nil,
-            hello: map() | nil,
-            pending: non_neg_integer(),
-            running: non_neg_integer(),
-            unacknowledged: non_neg_integer(),
-            send_queue: non_neg_integer(),
-            quiet_ms: integer()
-          }
-          | %{status: :down | :unresponsive}
+  @typedoc "What `info/1` gives of a running peer."
+  @type info :: %{
+          status: :up | :down | :replaced,
+          role: Hermetic.Contract.role(),
+          link: Hermetic.Transport.kind(),
+          id: term(),
+          contract: module(),
+          shared: :all | [atom()] | nil,
+          hello: map() | nil,
+          pending: non_neg_integer(),
+          running: non_neg_integer(),
+          unacknowledged: non_neg_integer(),
+          send_queue: non_neg_integer(),
+          quiet_ms: integer()
+        }
+  @typedoc "What `watch/1` sends, after the reference it gave."
+  @type event :: :up | :down | :replaced | {:unacknowledged, [message()]}
 
   @doc """
   `Hermetic.Client.start_link/1`, for a script or a shell. In an
@@ -140,28 +162,31 @@ defmodule Hermetic do
 
   @doc """
   Ask, and wait up to `timeout` for the answer. Never exits: a peer that
-  is not running answers `{:error, :disconnected}`.
+  is not running, or a name no process has, answers `{:error,
+  :disconnected}` (see "A name with no process" above).
+
+      iex> Hermetic.call(:nobody, :ping)
+      {:error, :disconnected}
 
   `timeout` counts from now, not from when the peer gets to it: a call
   still waiting its turn when its time is up is never sent. What is left
   of it goes with the call, and the other side stops the handler when it
   runs out; a caller that times out or exits first tells the other side
-  to stop it at once. `{:error, :busy}` says it was not sent: the other
-  side runs `max_calls:` already, or this side waits on `max_waiting:`
-  calls, or holds `max_send_queue_bytes:` bytes not yet written.
+  to stop it at once.
+
+  `{:error, :busy}` says it was not sent: this side waits on
+  `max_waiting:` calls already, or holds `max_send_queue_bytes:` bytes not
+  yet written. `{:error, {:remote, :busy}}` says the other side answered
+  that it runs `max_calls:` already, and did not run this one.
+
+  A `timeout` that is not a non-negative integer or `:infinity` raises
+  `ArgumentError`, as it does for `cast/3` and `sync/2`.
   """
   @spec call(peer(), message(), timeout()) :: {:ok, message()} | {:error, reason()}
-  def call(peer, message, timeout \\ 5_000)
-
-  def call(peer, message, :infinity),
-    do: safely(fn -> GenServer.call(peer, {:call, message, :infinity}, :infinity) end)
-
-  def call(peer, message, timeout) when is_integer(timeout) and timeout >= 0 do
-    by = now() + timeout
-    safely(fn -> GenServer.call(peer, {:call, message, by}, timeout + 1_000) end)
+  def call(peer, message, timeout \\ 5_000) do
+    {by, wait} = deadline(timeout)
+    safely(fn -> GenServer.call(peer, {:call, message, by}, wait) end)
   end
-
-  def call(_peer, _message, _timeout), do: {:error, {:invalid, :timeout}}
 
   @doc """
   Tell, without an answer. `:ok` once it is on its way; checked against
@@ -169,14 +194,17 @@ defmodule Hermetic do
   it answers `{:error, :disconnected}`, and what it said must reach the
   other side some other way (the next time it asks, say).
 
+      iex> Hermetic.cast(:nobody, :ping)
+      {:error, :disconnected}
+
   `:ok` says it was queued for the connection's writer, not yet that the
-  other side handled it. What tells you is what follows (`Hermetic.Casts`):
+  other side handled it. What tells you is what follows:
 
     * The other side acknowledges each cast once its handler has run.
       `sync/2` waits for that.
     * If the connection ends first, every cast sent on it and not
       acknowledged is given back, oldest first, to whoever watches the
-      peer (`monitor/1`): `{:hermetic, pid, {:unacknowledged, casts}}`,
+      peer (`watch/1`): `{:hermetic, ref, {:unacknowledged, casts}}`,
       just before `:down`. The other side may have handled any of them
       (the acknowledgement can be what was lost), so say them again only
       if twice is harmless, or ask what it has. Nothing is resent for you.
@@ -188,47 +216,43 @@ defmodule Hermetic do
     * `{:error, {:invalid, :too_big}}` says it is bigger, on the wire,
       than the whole byte window: it can never be sent.
 
-  `{:error, :timeout}` says the peer was too busy to take it within 5
-  seconds, and it won't be sent later. A cast taken and then not written
+  `{:error, :timeout}` says the peer was too busy to take it within
+  `timeout`, and it won't be sent later. A cast taken and then not written
   (the connection ended first) is among those given back.
   """
-  @spec cast(peer(), message()) :: :ok | {:error, reason()}
-  def cast(peer, message) do
+  @spec cast(peer(), message(), timeout()) :: :ok | {:error, reason()}
+  def cast(peer, message, timeout \\ 5_000) do
     # The peer takes it only before `by`, and this waits a second past
     # that, as call/3 does: one taken just before `by` and answered a
     # moment later is :ok here, never :timeout and then handed back.
-    by = now() + @cast_ms
-    safely(fn -> GenServer.call(peer, {:cast, message, by}, @cast_ms + 1_000) end)
+    {by, wait} = deadline(timeout)
+    safely(fn -> GenServer.call(peer, {:cast, message, by}, wait) end)
   end
 
   @doc """
   Wait until the other side has handled every cast this peer has sent so
   far: `:ok`. If the connection ends first, `{:error, :interrupted}`
-  (and those casts are given back, see `cast/2`); if the peer is down,
+  (and those casts are given back, see `cast/3`); if the peer is down,
   `{:error, :disconnected}`; past `timeout`, `{:error, :timeout}`; with
   `max_waiting:` callers waiting already, `{:error, :busy}`.
 
       :ok = Hermetic.cast(hq, {:sale, till, cents})
       :ok = Hermetic.sync(hq)     # headquarters has it
 
-  As with `call/3`, the peer forgets a caller whose time is up.
+  As with `call/3`, the peer forgets a caller whose time is up, and a bad
+  `timeout` raises `ArgumentError`.
   """
   @spec sync(peer(), timeout()) ::
           :ok | {:error, :interrupted | :disconnected | :timeout | :busy}
-  def sync(peer, timeout \\ 5_000)
-
-  def sync(peer, :infinity),
-    do: safely(fn -> GenServer.call(peer, {:sync, :infinity}, :infinity) end)
-
-  def sync(peer, timeout) when is_integer(timeout) and timeout >= 0 do
-    by = now() + timeout
-    safely(fn -> GenServer.call(peer, {:sync, by}, timeout + 1_000) end)
+  def sync(peer, timeout \\ 5_000) do
+    {by, wait} = deadline(timeout)
+    safely(fn -> GenServer.call(peer, {:sync, by}, wait) end)
   end
 
   @doc """
   Cast `message` to every peer connected to `listener`. Gives how many it
   went to. Peers are told side by side, so one too busy to take it (see
-  `cast/2`) holds up no other. Two broadcasts from one process reach each
+  `cast/3`) holds up no other. Two broadcasts from one process reach each
   peer in the order they were made. A listener that is not running (or
   is stopping) answers `{:error, :disconnected}`, as a peer does.
   """
@@ -253,60 +277,94 @@ defmodule Hermetic do
   Stop a peer or a listener, in order, and return once it has stopped:
   a peer's calls being answered get `shutdown_grace_ms:` to finish (their
   answers are sent), and a listener stops its peers so first. `:ok`, and
-  `:ok` too for one that is not running. Never exits.
+  `:ok` too for one that is not running:
+
+      iex> Hermetic.stop(:nobody)
+      :ok
+
+  One that ends some other orderly way meanwhile (its supervisor stopped
+  it, with `:shutdown`) is stopped too: `:ok`. It exits, as
+  `GenServer.stop/3` does, only if the process crashed while stopping, or
+  was killed.
 
   A client stopped this way does not dial again. One started under your
   supervisor is better stopped through it.
   """
-  @spec stop(peer() | listener() | GenServer.name()) :: :ok
+  @spec stop(peer() | listener()) :: :ok
   def stop(peer_or_listener) do
     GenServer.stop(peer_or_listener, :normal, :infinity)
   catch
-    :exit, _ -> :ok
+    :exit, {reason, {GenServer, :stop, _}} = why ->
+      if stopped?(reason), do: :ok, else: exit(why)
   end
 
+  # Not running, or it ended in order (as asked, or as its supervisor
+  # asked meanwhile).
+  defp stopped?({reason, {:sys, :terminate, _}}), do: stopped?(reason)
+
+  defp stopped?(reason),
+    do: reason in [:noproc, :normal, :shutdown] or match?({:shutdown, _}, reason)
+
   @doc """
-  Be told whether `peer` is connected, now and whenever that changes:
-  `{:hermetic, pid, :up | :down | :replaced}`. The first message comes at
-  once, with how it is now, so there is one place to handle it. `:replaced`
-  means another connection took its identity; it then stops reconnecting.
-  A peer that is not running sends `:down` once.
+  Be told whether `peer` is connected, now and whenever that changes. Gives
+  a reference, and each message carries it:
+  `{:hermetic, ref, :up | :down | :replaced}`.
+
+      iex> ref = Hermetic.watch(:nobody)
+      iex> receive do
+      ...>   {:hermetic, ^ref, status} -> status
+      ...> end
+      :down
+      iex> Hermetic.unwatch(ref)
+      :ok
+
+  The first message comes at once, with how it is now, so there is one
+  place to handle it. After that a message comes only when it changes:
+  `:down` never twice in a row. `:replaced` means another connection took
+  its identity; it then stops reconnecting.
+
+  A peer that is killed outright is heard as `:down`. A watch by name
+  outlives the process it watches: a peer started again under that name
+  (by its supervisor, say) is watched again, and its `:up` comes as for
+  the first one. A peer watched by pid is gone for good once that process
+  is, and its watch ends after `:down`. A watch ends too with the process
+  that asked for it, and at `unwatch/1`.
 
   When a connection ends with casts sent on it and not acknowledged, they
-  come first: `{:hermetic, pid, {:unacknowledged, casts}}`, then the
-  change (see `cast/2`).
+  come first: `{:hermetic, ref, {:unacknowledged, casts}}`, then the
+  change (see `cast/3`).
   """
-  @spec monitor(peer()) :: :ok
-  def monitor(peer) do
-    case safely(fn -> GenServer.call(peer, {:monitor, self()}) end) do
-      :ok ->
-        :ok
-
-      # Not running, or it ended as this asked: it is down, and stays so.
-      {:error, reason} when reason in [:disconnected, :interrupted] ->
-        send(self(), {:hermetic, peer, :down})
-        :ok
-
-      # Busy: the request is still in its mailbox, and when it gets to it
-      # it sends how it is then.
-      {:error, :timeout} ->
-        :ok
-    end
-  end
+  @spec watch(peer()) :: reference()
+  def watch(peer), do: Watch.start(peer)
 
   @doc """
-  What a peer knows of itself: status, id, its contract and `shared:`
-  (`:all`, or the messages both sides share; nil while not connected), their hello, calls waiting, and `link:`, what carries it (`:memory`, `:local`, `:tcp`,
-  `:tls`), so an application can show which peers share its BEAM, its
-  machine, or neither. A peer that is not running is `%{status: :down}`; one too busy
-  to answer within 5 seconds is `%{status: :unresponsive}`.
+  Stop watching: no message with `ref` comes after this returns, and none
+  is left in the caller's mailbox. `:ok`, and `:ok` too for a watch that
+  has ended already. Call it from the process that called `watch/1`.
   """
-  @spec info(peer()) :: info()
+  @spec unwatch(reference()) :: :ok
+  def unwatch(ref) when is_reference(ref), do: Watch.stop(ref)
+
+  @doc """
+  What a running peer knows of itself: `{:ok, info}`, with its status,
+  id, its contract and `shared:` (`:all`, or the messages both sides
+  share; nil while not connected), their hello, calls waiting, and
+  `link:`, what carries it (`:memory`, `:local`, `:tcp`, `:tls`), so an
+  application can show which peers share its BEAM, its machine, or
+  neither.
+
+  A peer that is not running is `{:error, :disconnected}`; one too busy
+  to answer within 5 seconds is `{:error, :timeout}`.
+
+      iex> Hermetic.info(:nobody)
+      {:error, :disconnected}
+  """
+  @spec info(peer()) :: {:ok, info()} | {:error, :disconnected | :timeout}
   def info(peer) do
     case safely(fn -> GenServer.call(peer, :info) end) do
-      {:error, reason} when reason in [:disconnected, :interrupted] -> %{status: :down}
-      {:error, :timeout} -> %{status: :unresponsive}
-      info -> info
+      {:error, :interrupted} -> {:error, :disconnected}
+      {:error, reason} -> {:error, reason}
+      info -> {:ok, info}
     end
   end
 
@@ -331,11 +389,29 @@ defmodule Hermetic do
   defdelegate whereis(listener, id), to: Listener
 
   @doc """
-  Where a listener is: its port; for `:local` its path, for `:memory` its
-  address. nil for a listener that is not running; never exits.
+  Where a listener is: for `:tcp` and `:tls` its port, for `:local` its
+  path, for `:memory` its address: what a client is given to dial it.
+  nil for a listener that is not running; never exits.
+
+      iex> Hermetic.address(:no_listener)
+      nil
   """
-  @spec port(listener()) :: Hermetic.Transport.where() | nil
-  defdelegate port(listener), to: Listener
+  @spec address(listener()) :: Hermetic.Transport.where() | nil
+  def address(listener), do: Listener.port(listener)
+
+  # A timeout as call/3, cast/3 and sync/2 take it: when the peer stops
+  # taking the request (`by`), and how long the caller waits, a second
+  # past that, so one taken just before `by` is answered in time.
+  defp deadline(:infinity), do: {:infinity, :infinity}
+
+  defp deadline(timeout) when is_integer(timeout) and timeout >= 0,
+    do: {now() + timeout, timeout + 1_000}
+
+  defp deadline(timeout) do
+    raise ArgumentError,
+          "timeout must be a non-negative integer (milliseconds) or :infinity, got: " <>
+            inspect(timeout)
+  end
 
   # A peer that isn't there was never asked. One that ended while this
   # waited may have sent it first.

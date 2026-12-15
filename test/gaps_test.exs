@@ -65,7 +65,7 @@ defmodule Hermetic.GapsTest do
         contract: C,
         transport: :tcp,
         host: "127.0.0.1",
-        port: if(l, do: Hermetic.port(l)),
+        port: if(l, do: Hermetic.address(l)),
         secret: @secret,
         backoff_ms: {20, 100}
       ]
@@ -84,7 +84,7 @@ defmodule Hermetic.GapsTest do
     :exit, _ -> :ok
   end
 
-  defp up(c), do: eventually(fn -> Hermetic.info(c).status == :up end)
+  defp up(c), do: eventually(fn -> Hermetic.Test.Peers.info(c).status == :up end)
 
   defp eventually(fun, tries \\ 150) do
     cond do
@@ -285,7 +285,7 @@ defmodule Hermetic.GapsTest do
 
       c = connect(nil, transport: :local, path: path, port: nil, host: nil, secret: nil)
       assert {:error, :timeout} = :gen_tcp.accept(ls, 1_000)
-      assert Hermetic.info(c).status == :down
+      assert Hermetic.Test.Peers.info(c).status == :down
       :gen_tcp.close(ls)
     end
   end
@@ -373,7 +373,7 @@ defmodule Hermetic.GapsTest do
   describe "6. legacy handshake forms" do
     test "a proof carrying {hello, shape} or {hello, shape, instance} is refused" do
       l = listen(secret: nil, anyone: true)
-      port = Hermetic.port(l)
+      port = Hermetic.address(l)
 
       for said <- [{%{}, nil}, {%{}, nil, "run"}] do
         s = Wire.open(port)
@@ -402,7 +402,7 @@ defmodule Hermetic.GapsTest do
       :ok = Wire.welcome(s)
       :ok = Wire.send_term(s, {:ready, :erlang.term_to_binary(nil), nil})
       Process.sleep(300)
-      assert Hermetic.info(c).status == :down
+      assert Hermetic.Test.Peers.info(c).status == :down
     end
   end
 
@@ -417,8 +417,8 @@ defmodule Hermetic.GapsTest do
       inbox = :sys.get_state(server).inbox
       reaper = :sys.get_state(server).reaper
       client_reaper = :sys.get_state(c).reaper
-      Hermetic.monitor(c)
-      assert_receive {:hermetic, ^c, :up}
+      c_ref = Hermetic.watch(c)
+      assert_receive {:hermetic, ^c_ref, :up}
 
       for module <- [Hermetic.Peer, Hermetic.Listener.Acceptor] do
         {^module, bin, file} = :code.get_object_code(module)
@@ -435,7 +435,7 @@ defmodule Hermetic.GapsTest do
       assert Process.alive?(client_reaper)
       assert Process.alive?(server)
       assert Process.alive?(l)
-      refute_received {:hermetic, ^c, :down}
+      refute_received {:hermetic, ^c_ref, :down}
       assert {:ok, :pong} = Hermetic.call(c, :ping)
       assert :ok = Hermetic.cast(c, {:slow, 0})
       assert :ok = Hermetic.sync(c)
@@ -599,7 +599,7 @@ defmodule Hermetic.GapsTest do
 
       assert Hermetic.peers(l) == []
       assert Hermetic.whereis(l, :anyone) == nil
-      assert Hermetic.port(l) == nil
+      assert Hermetic.address(l) == nil
       assert Hermetic.broadcast(l, :ping) == {:error, :disconnected}
       assert :ok = Hermetic.stop(l)
     end

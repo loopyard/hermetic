@@ -760,7 +760,9 @@ defmodule Hermetic.WireDocTest do
     source = File.read!(@core)
     [_, list] = Regex.run(~r/:fail when reply in \[([^\]]+)\]/, source)
     {taken, _} = Code.eval_string("[" <> list <> "]")
-    assert Enum.sort(atoms("fail-reasons")) == Enum.sort(taken)
+    # :busy is taken too, and given to the caller as {:remote, :busy}.
+    busy = if source =~ ":fail when reply === :busy", do: [:busy], else: []
+    assert Enum.sort(atoms("fail-reasons")) == Enum.sort(taken ++ busy)
   end
 
   # ------------------------------------------------------------------ TLS

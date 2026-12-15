@@ -68,7 +68,7 @@ defmodule Hermetic.Round6Test do
     end
   end
 
-  defp up?(peer), do: Hermetic.info(peer).status == :up
+  defp up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
 
   # A's server peer stuck in a send (as round 4): A stops reading and the
   # server casts more than its end holds, so the :replaced frame never
@@ -155,7 +155,7 @@ defmodule Hermetic.Round6Test do
 
       assert eventually(fn -> up?(c) end),
              "one unauthenticated frame stopped the client for good: status " <>
-               inspect(Hermetic.info(c).status)
+               inspect(Hermetic.Test.Peers.info(c).status)
     end
   end
 
@@ -214,8 +214,8 @@ defmodule Hermetic.Round6Test do
       Process.sleep(1_500)
 
       assert up?(b) and Hermetic.whereis(listener, "x") == server_b2,
-             "the replacement is #{inspect(Hermetic.info(b).status)}; " <>
-               "the frozen client is #{inspect(Hermetic.info(a).status)}"
+             "the replacement is #{inspect(Hermetic.Test.Peers.info(b).status)}; " <>
+               "the frozen client is #{inspect(Hermetic.Test.Peers.info(a).status)}"
     end
 
     # Scenario: `retired` holds one instance per id, the last one
@@ -238,7 +238,7 @@ defmodule Hermetic.Round6Test do
       {:ok, b} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(b) end)
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
-      assert eventually(fn -> up?(c) and Hermetic.info(b).status == :replaced end)
+      assert eventually(fn -> up?(c) and Hermetic.Test.Peers.info(b).status == :replaced end)
       server_c = Hermetic.Test.Listening.whereis(listener, "x")
 
       Process.sleep(2_000)
@@ -246,8 +246,8 @@ defmodule Hermetic.Round6Test do
       Process.sleep(1_500)
 
       assert up?(c) and Hermetic.whereis(listener, "x") == server_c,
-             "the newest run is #{inspect(Hermetic.info(c).status)}; " <>
-               "the frozen client is #{inspect(Hermetic.info(a).status)}"
+             "the newest run is #{inspect(Hermetic.Test.Peers.info(c).status)}; " <>
+               "the frozen client is #{inspect(Hermetic.Test.Peers.info(a).status)}"
     end
 
     test "retired holds nothing once a replaced id's connections are all gone" do
@@ -256,7 +256,7 @@ defmodule Hermetic.Round6Test do
       {:ok, a} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(a) end)
       {:ok, b} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
-      assert eventually(fn -> up?(b) and Hermetic.info(a).status == :replaced end)
+      assert eventually(fn -> up?(b) and Hermetic.Test.Peers.info(a).status == :replaced end)
       GenServer.stop(b)
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
       assert eventually(fn -> map_size(Hermetic.Test.Listening.state(listener).retired) == 0 end)
@@ -287,11 +287,11 @@ defmodule Hermetic.Round6Test do
         Hermetic.Peer.start_link(client(transport: :memory, address: at, backoff_ms: {300, 300}))
 
       assert eventually(fn -> up?(c) end)
-      :ok = Hermetic.monitor(c)
-      assert_receive {:hermetic, ^c, :up}
+      c_ref = Hermetic.watch(c)
+      assert_receive {:hermetic, ^c_ref, :up}
       [{"x", s}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(s, :kill)
-      assert_receive {:hermetic, ^c, :down}, 2_000
+      assert_receive {:hermetic, ^c_ref, :down}, 2_000
 
       instance = :sys.get_state(c).instance
 
@@ -300,19 +300,19 @@ defmodule Hermetic.Round6Test do
         &%{&1 | retired: Map.put(&1.retired, "x", [instance])}
       )
 
-      assert_receive {:hermetic, ^c, :replaced}, 2_000
+      assert_receive {:hermetic, ^c_ref, :replaced}, 2_000
       assert_receive {:replaced_event, %{reason: :replaced}}, 500
-      refute_receive {:hermetic, ^c, _}, 800
+      refute_receive {:hermetic, ^c_ref, _}, 800
       refute_receive {:replaced_event, _}, 10
-      assert Hermetic.info(c).status == :replaced
+      assert Hermetic.Test.Peers.info(c).status == :replaced
       # A watcher arriving later is told how it is now.
       spawn_watcher =
         Task.async(fn ->
-          :ok = Hermetic.monitor(c)
-          receive(do: (m -> m))
+          ref = Hermetic.watch(c)
+          receive(do: ({:hermetic, ^ref, status} -> status))
         end)
 
-      assert {:hermetic, ^c, :replaced} = Task.await(spawn_watcher)
+      assert :replaced = Task.await(spawn_watcher)
       assert {:error, :disconnected} = Hermetic.call(c, :quick)
     end
   end

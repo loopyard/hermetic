@@ -108,22 +108,21 @@ defmodule Hermetic.WireTest do
   defp listen(opts \\ []) do
     {:ok, l} = Hermetic.listen(server(opts))
     on_exit(fn -> Hermetic.stop(l) end)
-    {l, Hermetic.port(l)}
+    {l, Hermetic.address(l)}
   end
 
-  # Connected, watched, and up: the first word from monitor/1 is :up.
+  # Connected, watched, and up: the first word from watch/1 is :up.
   defp connect(port, opts \\ []) do
     {:ok, c} = Hermetic.connect(client(port, opts))
     on_exit(fn -> Hermetic.stop(c) end)
-    :ok = Hermetic.monitor(c)
-    up(c)
+    up(Hermetic.watch(c))
     c
   end
 
-  defp up(c) do
+  defp up(ref) do
     receive do
-      {:hermetic, ^c, :up} -> :ok
-      {:hermetic, ^c, :down} -> up(c)
+      {:hermetic, ^ref, :up} -> :ok
+      {:hermetic, ^ref, :down} -> up(ref)
     after
       5_000 -> flunk("never came up")
     end
@@ -175,9 +174,9 @@ defmodule Hermetic.WireTest do
       first = handling()
 
       # Still up: nothing was closed as :overloaded.
-      assert %{status: :up, unacknowledged: 3} = Hermetic.info(c)
+      assert {:ok, %{status: :up, unacknowledged: 3}} = Hermetic.info(c)
       refute_received {:telemetry, [:hermetic, :connection, :down], _, _}
-      refute_received {:hermetic, ^c, :down}
+      refute_received {:hermetic, _, :down}
 
       # Handled, acknowledged, and there is room again.
       send(first, :go)
@@ -186,7 +185,7 @@ defmodule Hermetic.WireTest do
       assert :ok = Hermetic.cast(c, blob(30_000))
       send(handling(), :go)
       assert :ok = Hermetic.sync(c)
-      assert %{status: :up} = Hermetic.info(c)
+      assert {:ok, %{status: :up}} = Hermetic.info(c)
     end
 
     test "a sender holds no more casts than its own max_casts, whatever the other side announces" do
@@ -195,7 +194,7 @@ defmodule Hermetic.WireTest do
 
       for _ <- 1..5, do: assert(:ok = Hermetic.cast(c, blob(10)))
       assert {:error, :busy} = Hermetic.cast(c, blob(10))
-      assert %{unacknowledged: 5} = Hermetic.info(c)
+      assert {:ok, %{unacknowledged: 5}} = Hermetic.info(c)
     end
 
     test "a sender holds no more bytes than its own max_cast_bytes, whatever the other side announces" do
@@ -204,7 +203,7 @@ defmodule Hermetic.WireTest do
 
       for _ <- 1..3, do: assert(:ok = Hermetic.cast(c, blob(30_000)))
       assert {:error, :busy} = Hermetic.cast(c, blob(30_000))
-      assert %{unacknowledged: 3} = Hermetic.info(c)
+      assert {:ok, %{unacknowledged: 3}} = Hermetic.info(c)
     end
 
     test "a cast bigger than the whole byte window is {:invalid, :too_big}, never sent" do
@@ -212,7 +211,7 @@ defmodule Hermetic.WireTest do
       c = connect(port)
 
       assert {:error, {:invalid, :too_big}} = Hermetic.cast(c, blob(60_000))
-      assert %{status: :up, unacknowledged: 0} = Hermetic.info(c)
+      assert {:ok, %{status: :up, unacknowledged: 0}} = Hermetic.info(c)
 
       # Nothing reached the other side, and a cast that fits still goes.
       assert :ok = Hermetic.cast(c, blob(10))
@@ -319,7 +318,7 @@ defmodule Hermetic.WireTest do
   # of the peer until it says so (each answer is a round trip, no sleep).
   defp written(c, tries \\ 500) do
     cond do
-      Hermetic.info(c).send_queue == 0 -> true
+      Hermetic.Test.Peers.info(c).send_queue == 0 -> true
       tries == 0 -> false
       true -> written(c, tries - 1)
     end
@@ -359,8 +358,8 @@ defmodule Hermetic.WireTest do
         )
 
       [{_, s}] = Listening.peers(l)
-      :ok = Hermetic.monitor(s)
-      assert_receive {:hermetic, ^s, :up}
+      s_ref = Hermetic.watch(s)
+      assert_receive {:hermetic, ^s_ref, :up}
       blob = blob(1_500_000)
 
       # Each side casts a stream at the other at once: before, each peer
@@ -377,7 +376,7 @@ defmodule Hermetic.WireTest do
         if running == [] do
           {done, worst}
         else
-          {ms, infos} = timed(fn -> Enum.map([c, s], &Hermetic.info/1) end)
+          {ms, infos} = timed(fn -> Enum.map([c, s], &Hermetic.Test.Peers.info/1) end)
           assert Enum.all?(infos, &(&1.status == :up)), inspect(infos)
           {call_ms, answer} = timed(fn -> Hermetic.call(c, :quick, 2_000) end)
           assert answer == {:ok, :done}
@@ -400,7 +399,7 @@ defmodule Hermetic.WireTest do
 
       for p <- [c, s] do
         assert :ok = Hermetic.sync(p, 20_000)
-        assert %{status: :up} = Hermetic.info(p)
+        assert {:ok, %{status: :up}} = Hermetic.info(p)
       end
 
       refute_received {:hermetic, _, :down}
@@ -437,16 +436,16 @@ defmodule Hermetic.WireTest do
       assert {:error, :busy} = Hermetic.call(c, :quick, 1_000)
 
       # Still answering while its writer waits on the socket.
-      {ms, info} = timed(fn -> Hermetic.info(c) end)
+      {ms, info} = timed(fn -> Hermetic.Test.Peers.info(c) end)
       assert ms < 500 and info.status == :up
       assert info.send_queue == 5 * frame
       assert info.unacknowledged == 6
 
       # The writer can't finish within send_timeout: the connection ends,
       # and every cast taken is handed back, as when a peer wrote itself.
-      assert_receive {:hermetic, ^c, {:unacknowledged, back}}, 5_000
+      assert_receive {:hermetic, _, {:unacknowledged, back}}, 5_000
       assert length(back) == 6
-      assert_receive {:hermetic, ^c, :down}, 1_000
+      assert_receive {:hermetic, _, :down}, 1_000
     end
   end
 
@@ -467,7 +466,7 @@ defmodule Hermetic.WireTest do
 
   defp running(l) do
     case Hermetic.peers(l) do
-      [{_, s}] -> Hermetic.info(s).running
+      [{_, s}] -> Hermetic.Test.Peers.info(s).running
       _ -> :none
     end
   end
@@ -493,7 +492,7 @@ defmodule Hermetic.WireTest do
       # and every later call was :busy.
       assert until(fn -> running(l) == 0 end), "still running: #{running(l)}"
       assert {:ok, :done} = Hermetic.call(c, :quick)
-      assert %{pending: 0} = Hermetic.info(c)
+      assert {:ok, %{pending: 0}} = Hermetic.info(c)
     end
 
     test "a caller that dies while its call waits cancels it: the handler is stopped and its slot freed" do
@@ -655,8 +654,8 @@ defmodule Hermetic.WireTest do
 
       {:ok, c} = Hermetic.connect(client(port, connect_timeout: 60_000))
       on_exit(fn -> Hermetic.stop(c) end)
-      :ok = Hermetic.monitor(c)
-      assert_receive {:hermetic, ^c, :down}
+      c_ref = Hermetic.watch(c)
+      assert_receive {:hermetic, ^c_ref, :down}
       {:ok, s} = :gen_tcp.accept(listen, 2_000)
       {:ok, {:hello, _, _, _, _}} = Wire.recv_term(s, 2_000)
       connector = :sys.get_state(c).connector
@@ -664,10 +663,10 @@ defmodule Hermetic.WireTest do
       ref = Process.monitor(connector)
 
       send(c, :replaced)
-      assert_receive {:hermetic, ^c, :replaced}
+      assert_receive {:hermetic, ^c_ref, :replaced}
       assert_receive {:DOWN, ^ref, :process, ^connector, _}, 2_000
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
-      assert %{status: :replaced} = Hermetic.info(c)
+      assert {:ok, %{status: :replaced}} = Hermetic.info(c)
       assert :sys.get_state(c).connector == nil
       # Nothing dials again.
       assert {:error, :timeout} = :gen_tcp.accept(listen, 300)
@@ -682,8 +681,8 @@ defmodule Hermetic.WireTest do
       assert :ok = Hermetic.cast(c, blob(10))
       assert_receive {:stuck, handler}, 2_000
 
-      assert_receive {:hermetic, ^c, {:unacknowledged, [:stuck, {:blob, _}]}}, 3_000
-      assert_receive {:hermetic, ^c, :down}
+      assert_receive {:hermetic, _, {:unacknowledged, [:stuck, {:blob, _}]}}, 3_000
+      assert_receive {:hermetic, _, :down}
 
       assert_receive {:telemetry, [:hermetic, :handler, :timeout], %{count: 1},
                       %{what: :cast, message: :stuck, role: :server}}

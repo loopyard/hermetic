@@ -29,7 +29,7 @@ defmodule HermeticTest do
 
     id = make_ref()
     listener = start_supervised!({Hermetic.Listener, opts}, id: id)
-    {listener, Hermetic.port(listener), id}
+    {listener, Hermetic.address(listener), id}
   end
 
   defp connect(port, opts \\ []) do
@@ -49,7 +49,7 @@ defmodule HermeticTest do
       )
 
     peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
-    assert eventually(fn -> Hermetic.info(peer).status == :up end)
+    assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
     peer
   end
 
@@ -156,13 +156,13 @@ defmodule HermeticTest do
       assert {:ok, :done} = Hermetic.call(peer, {:slow, 0})
     end
 
-    test "past max_calls at once, the server says busy" do
+    test "past max_calls at once, the server says busy, and the caller is told it was the other side" do
       {_, port, _} = listen(max_calls: 1)
       peer = connect(port)
 
       task = Task.async(fn -> Hermetic.call(peer, {:slow, 300}) end)
       assert_receive {:slow_started, 300}, 1_000
-      assert {:error, :busy} = Hermetic.call(peer, {:slow, 0})
+      assert {:error, {:remote, :busy}} = Hermetic.call(peer, {:slow, 0})
       assert {:ok, :done} = Task.await(task)
     end
   end
@@ -261,15 +261,15 @@ defmodule HermeticTest do
       {_, port, _} = listen()
       assert {_, {:ready, nil}} = raw(port)
       peer = connect(port)
-      assert %{shared: :all, contract: V1} = Hermetic.info(peer)
+      assert {:ok, %{shared: :all, contract: V1}} = Hermetic.info(peer)
     end
 
     test "a grown contract: each side speaks what both describe alike" do
       {listener, port, _} = listen()
       grown = connect(port, contract: V2, router: nil)
-      assert eventually(fn -> Hermetic.info(grown).status == :up end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(grown).status == :up end)
 
-      shared = Hermetic.info(grown).shared
+      shared = Hermetic.Test.Peers.info(grown).shared
       assert :whoami in shared and :note in shared and :revoke in shared
       refute :grant in shared
 
@@ -278,7 +278,7 @@ defmodule HermeticTest do
       assert {:ok, {:you, _}} = Hermetic.call(grown, :whoami)
 
       [{_, server}] = Hermetic.Test.Listening.peers(listener)
-      assert Hermetic.info(server).shared == shared
+      assert Hermetic.Test.Peers.info(server).shared == shared
       assert :ok = Hermetic.cast(server, {:revoke, "a"})
     end
 
@@ -376,15 +376,15 @@ defmodule HermeticTest do
     test "a client reconnects by itself, and its watchers are told" do
       {_listener, port, id} = listen()
       peer = connect(port)
-      :ok = Hermetic.monitor(peer)
-      assert_receive {:hermetic, ^peer, :up}, 1_000
+      peer_ref = Hermetic.watch(peer)
+      assert_receive {:hermetic, ^peer_ref, :up}, 1_000
 
       stop_supervised!(id)
-      assert_receive {:hermetic, ^peer, :down}, 1_000
+      assert_receive {:hermetic, ^peer_ref, :down}, 1_000
       assert {:error, :disconnected} = Hermetic.call(peer, {:grant, "a"})
 
       listen(port: port)
-      assert_receive {:hermetic, ^peer, :up}, 2_000
+      assert_receive {:hermetic, ^peer_ref, :up}, 2_000
       assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
     end
 
@@ -414,15 +414,15 @@ defmodule HermeticTest do
           Keyword.merge(@fast, heartbeat_ms: 50, dead_after_ms: 300)
 
       peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
-      Hermetic.monitor(peer)
+      peer_ref = Hermetic.watch(peer)
 
       # First how it is now: down while it dials, or up if that was quick.
-      assert_receive {:hermetic, ^peer, now}
-      if now == :down, do: assert_receive({:hermetic, ^peer, :up}, 2_000)
-      assert_receive {:hermetic, ^peer, :down}, 1_000
+      assert_receive {:hermetic, ^peer_ref, now}
+      if now == :down, do: assert_receive({:hermetic, ^peer_ref, :up}, 2_000)
+      assert_receive {:hermetic, ^peer_ref, :down}, 1_000
 
       # And while it dials a server that never says welcome, it still answers at once.
-      assert eventually(fn -> Hermetic.info(peer).status == :down end)
+      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :down end)
       {micros, {:error, :disconnected}} = :timer.tc(fn -> Hermetic.call(peer, {:grant, "a"}) end)
       assert micros < 100_000
     end
@@ -444,14 +444,14 @@ defmodule HermeticTest do
       {listener, port, _} = listen(authenticate: fn hello -> {:ok, hello[:id]} end)
 
       first = connect(port, hello: %{id: "node-1"})
-      Hermetic.monitor(first)
+      first_ref = Hermetic.watch(first)
       second = connect(port, hello: %{id: "node-1"})
 
       # The first is told, and stays out: no swapping back and forth.
-      assert_receive {:hermetic, ^first, :replaced}, 1_000
+      assert_receive {:hermetic, ^first_ref, :replaced}, 1_000
       Process.sleep(300)
-      assert Hermetic.info(first).status == :replaced
-      assert Hermetic.info(second).status == :up
+      assert Hermetic.Test.Peers.info(first).status == :replaced
+      assert Hermetic.Test.Peers.info(second).status == :up
       assert {:error, :disconnected} = Hermetic.call(first, {:grant, "a"})
       assert {:ok, {:granted, 1}} = Hermetic.call(second, {:grant, "a"})
       assert Hermetic.Test.Listening.whereis(listener, "node-1") |> is_pid()
