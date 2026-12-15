@@ -1,0 +1,84 @@
+# Upgrading to handshake revision 4
+
+For whoever moves an application from an older Hermetic to this one. It was written for Loopyard, which pinned commit `07da4c6` (revision 2), and says what changes for an application like it.
+
+## Both ends move together
+
+The handshake's revision is 4. A peer on any other revision is refused at the hello with `:handshake`, and a client so refused keeps dialing at its backoff. Nothing else gets through: no call, no cast, not even a message telling it that it is out of date.
+
+So an application that tells old clients to update *over Hermetic* can no longer do that across this change. Loopyard's server casts `{:unwelcome, version}` to a runner it finds too old; a runner still on revision 2 will never hear it. Before deploying the server, decide how a machine with an old runner finds out. Its log will say the handshake was refused, over and over.
+
+Server and client usually pin Hermetic separately (Loopyard: `mix.exs` and `runner/mix.exs`). Change both pins in one commit.
+
+## What refuses to start now
+
+Each of these raises `ArgumentError` at start, with the reason, instead of misbehaving later.
+
+| What | Was | Now |
+|---|---|---|
+| An option Hermetic doesn't know | ignored | refused, with the nearest name it does know |
+| A client option on a listener (`host:`, `backoff:`, `connect_timeout:`), or a listener option on a client (`max_peers:`, `max_handshakes:`, `handshake_timeout:`, `backlog:`) | ignored | refused |
+| `secret:` under 32 bytes, or a list with an empty entry | accepted | refused |
+| No way to know the other end (no `secret:`, no `identity:`, no checked certificates) | accepted | refused, unless `anyone: true` |
+| A timeout of `:infinity` on an option | accepted | refused |
+| `max_send_queue:` said smaller than `max_frame:` | | refused |
+
+With no `transport:`, the link is now TLS 1.3. `transport: :local` and `transport: :memory` are unchanged. Plain TCP is `transport: :tcp`, and off loopback also needs `unencrypted: :network_encrypts`.
+
+## Casts are acknowledged, and can be turned away
+
+Before, `cast/2` was `:ok` and that was all anyone knew. Now the receiver acknowledges each cast once its handler has run, and a sender may hold only so many unacknowledged.
+
+- `cast/2` can answer `{:error, :busy}`: the window is full (`max_casts`, `max_cast_bytes`) or the send queue is (`max_send_queue`). Nothing was sent. Decide what the caller does: drop, wait, or try again.
+- `cast/2` can answer `{:error, {:invalid, :too_big}}` for a cast bigger than the whole byte window.
+- When a connection ends, whoever called `monitor/1` is sent `{:hermetic, peer, {:unacknowledged, casts}}`, oldest first, before `{:hermetic, peer, :down}`. These may or may not have been handled. Hermetic does not send them again; an application that must not lose them does, and makes its handlers safe to run twice. A catch-all clause for `{:hermetic, _, _}` already swallows this message, which means losing those casts silently, as before.
+- `sync/2` waits until every cast sent so far has been handled.
+
+## A big `max_frame:` is still one setting
+
+`max_cast_bytes` (16 MB) and `max_send_queue` (8 MB) default to at least one `max_frame`, so raising `max_frame:` alone still works: Loopyard's 96 MB frames need nothing more. Each connection can then hold up to that much waiting to be written, and that much unhandled, so count it against memory: `max_peers` times the two.
+
+## Handlers have deadlines
+
+| Handler | Limit | Past it |
+|---|---|---|
+| Of a call | the sooner of the caller's timeout and `call_timeout:` (60 s) | The handler is killed; the caller is told `:timeout` |
+| Of a cast | `cast_timeout:` (60 s) | The connection is closed as `:stuck`; the sender gets its unacknowledged casts back |
+
+A cast handler that does slow work in place (a long write, a call to something that blocks) will now end the connection. Hand slow work to another process and return, or raise `cast_timeout:`.
+
+## A connection is replaced only by one that is there
+
+A second connection under the same id still replaces the first. It now does so only once its client has finished the handshake and said so, so a connection attempt the client gave up on can no longer push out the one that works. Nothing to change in the application. Between a client's `:up` and the listener showing it in `peers/1` there is now one more frame's wait.
+
+`{:hermetic, peer, :replaced}` still means this client has been told to stop for good, and it will not dial again.
+
+## What a call can answer
+
+Loopyard makes no calls today. For when it does:
+
+| Answer | The handler |
+|---|---|
+| `{:error, :disconnected}`, `:busy`, `:not_shared`, `{:invalid, _}` | did not run: nothing was sent |
+| `{:error, :refused}`, `:no_route` | did not run: the other side turned it away |
+| `{:error, :timeout}`, `:interrupted` | may have run |
+| `{:error, :raised}`, `:bad_reply` | ran, and failed |
+
+A caller waiting when its peer is stopped is now answered, not left to see the peer exit.
+
+## The listener is a supervisor
+
+`Hermetic.Listener.start_link/1` still returns a pid that can be registered and given to `peers/1`, `whereis/2`, `port/1`, `broadcast/2` and `stop/1`. It is a supervisor now, so `:sys.get_state/1` on it shows nothing useful. Those functions answer `[]`, `nil` or `{:error, :disconnected}` for a listener that is gone; they no longer exit the caller.
+
+A listener killed outright and restarted by its supervisor waits up to two seconds for its own remains to let go of the address.
+
+## After upgrading, check
+
+1. Both ends start. A refused option names itself in the error.
+2. A client connects, and the listener shows it in `peers/1`.
+3. Cut the link (stop the server, or the network): the client says `:down`, then `:up` by itself, and the application's own resend, if it has one, runs.
+4. Start a second client under the same id: the first is told `:replaced` and stays down.
+5. An old client against the new server is refused, and says so in its log.
+6. Attach to telemetry if it matters: `[:hermetic, :connection, :up | :down | :replaced]`, `[:hermetic, :refused]`, `[:hermetic, :cast, :unacknowledged]`, `[:hermetic, :handler, :failed | :timeout]`.
+
+Limits and what happens at each are in [operations](operations.md).
