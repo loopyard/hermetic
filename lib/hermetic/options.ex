@@ -78,6 +78,31 @@ defmodule Hermetic.Options do
   @clients [:host, :backoff, :connect_timeout]
   @listeners [:max_peers, :max_handshakes, :handshake_timeout, :backlog]
 
+  # Bytes of casts held unhandled on one connection, and bytes handed to
+  # its writer and not yet written, when neither is said.
+  @cast_bytes 16 * 1_048_576
+  @send_queue 8 * 1_048_576
+
+  @doc """
+  `max_cast_bytes:` as said, or 16 MB, or one `max_frame:` if that is
+  more. Read here by everything that needs it (the handshake announces
+  it, the peer keeps to it), so the two can't differ.
+  """
+  @spec max_cast_bytes(keyword()) :: pos_integer()
+  def max_cast_bytes(opts),
+    do: Keyword.get(opts, :max_cast_bytes, at_least_a_frame(@cast_bytes, opts))
+
+  @doc "`max_send_queue:` as said, or 8 MB, or one `max_frame:` if that is more."
+  @spec max_send_queue(keyword()) :: pos_integer()
+  def max_send_queue(opts),
+    do: Keyword.get(opts, :max_send_queue, at_least_a_frame(@send_queue, opts))
+
+  # With a `max_frame:` bigger than the usual queue or cast window, the
+  # default for each is one frame: or the biggest message allowed could
+  # never be sent, and raising one limit would mean knowing of two more.
+  defp at_least_a_frame(default, opts),
+    do: max(default, Hermetic.Transport.Options.max_frame(opts))
+
   @doc "The largest `max_cast_bytes:` a side may say: 2^60."
   @spec max_window_bytes() :: pos_integer()
   def max_window_bytes, do: @max_window_bytes
