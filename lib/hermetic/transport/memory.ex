@@ -75,11 +75,24 @@ defmodule Hermetic.Transport.Memory do
     defp register(address, owner, tries) do
       case Registry.register(Hermetic.Memory, address, owner) do
         {:error, {:already_registered, pid}} = taken ->
-          if tries > 0 and not (Process.alive?(pid) and holder_alive?(address, pid)) do
-            Process.sleep(5)
-            register(address, owner, tries - 1)
-          else
-            taken
+          cond do
+            tries <= 0 or (Process.alive?(pid) and holder_alive?(address, pid)) ->
+              taken
+
+            true ->
+              # Wait for it to be gone, not for a time: a busy machine can
+              # take a while to get round to a process that is dying.
+              ref = Process.monitor(pid)
+
+              receive do
+                {:DOWN, ^ref, :process, _, _} -> :ok
+              after
+                30_000 -> Process.demonitor(ref, [:flush])
+              end
+
+              # The Registry hears of it a moment after.
+              Process.sleep(1)
+              register(address, owner, tries - 1)
           end
 
         ok ->
@@ -90,6 +103,8 @@ defmodule Hermetic.Transport.Memory do
     defp holder_alive?(address, pid) do
       case Registry.lookup(Hermetic.Memory, address) do
         [{^pid, owner}] when is_pid(owner) -> Process.alive?(owner)
+        # Gone since it was found there a moment ago: no one holds it now.
+        [] -> false
         _ -> true
       end
     end

@@ -267,12 +267,8 @@ defmodule Hermetic.Peer do
   defp send_queue(opts),
     do: Keyword.get(opts, :max_send_queue, at_least_a_frame(@send_queue, opts))
 
-  defp at_least_a_frame(default, opts) do
-    case Hermetic.Transport.Options.max_frame(opts) do
-      frame when is_integer(frame) -> max(default, frame)
-      _ -> default
-    end
-  end
+  defp at_least_a_frame(default, opts),
+    do: max(default, Hermetic.Transport.Options.max_frame(opts))
 
   @doc false
   # Everything about `opts` that can be wrong before a connection: a

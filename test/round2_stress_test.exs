@@ -1032,8 +1032,14 @@ defmodule Hermetic.Round2StressTest do
         at = address()
         listener = listen(address: at)
         clients = for _ <- 1..n, do: dial(address: at, hello: %{id: "same"})
-        Process.sleep(500)
+        # Settled when one is up and the rest have been told: a client
+        # overtaken while arriving dials again first, so it takes a moment.
+        settled = fn ->
+          statuses = Enum.map(clients, &Hermetic.info(&1).status)
+          Enum.count(statuses, &(&1 == :replaced)) == n - 1 and :up in statuses
+        end
 
+        eventually(settled, 500)
         statuses = Enum.map(clients, &Hermetic.info(&1).status)
         up = Enum.count(statuses, &(&1 == :up))
         assert up == 1, "#{up} up of #{n}: #{inspect(statuses)}"

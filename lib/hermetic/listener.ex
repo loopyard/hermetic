@@ -217,12 +217,14 @@ defmodule Hermetic.Listener.Registrar do
 
   defp listen(kind, opts, sup) do
     asked = {kind, Keyword.get(opts, :port, 0), Keyword.take(opts, [:ip, :address, :path])}
-    listen(kind, opts, sup, asked, nil)
+    listen(kind, opts, sup, asked, nil, true)
   end
 
   # `until`: nil until a predecessor has been seen going; from then, when
-  # to give up.
-  defp listen(kind, opts, sup, asked, until) do
+  # to give up. `again`: whether an address found taken by no one going
+  # is asked for once more: its holder can have been a predecessor that
+  # went between the link looking and this looking.
+  defp listen(kind, opts, sup, asked, until, again) do
     case Transport.listen(kind, Keyword.get(opts, :port, 0), opts) do
       {:ok, listen} ->
         {:ok, _} = Elixir.Registry.register(Hermetic.Listening, asked, sup)
@@ -236,12 +238,15 @@ defmodule Hermetic.Listener.Registrar do
           going != [] ->
             until = until || now + @address_ms
             gone(going, max(until - now, 0))
-            if now < until, do: listen(kind, opts, sup, asked, until), else: taken
+            if now < until, do: listen(kind, opts, sup, asked, until, again), else: taken
 
           # Its predecessor has gone; what it held follows a moment after.
           until != nil and now < until ->
             Process.sleep(@address_step)
-            listen(kind, opts, sup, asked, until)
+            listen(kind, opts, sup, asked, until, again)
+
+          again ->
+            listen(kind, opts, sup, asked, until, false)
 
           true ->
             taken
