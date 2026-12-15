@@ -267,7 +267,7 @@ defmodule Hermetic.Handshake do
   @max_window 1_000_000
   @max_window_bytes Hermetic.Options.max_window_bytes()
   defp window(opts),
-    do: {Keyword.get(opts, :max_casts, 1_000), Keyword.get(opts, :max_cast_bytes, 16 * 1_048_576)}
+    do: {Keyword.get(opts, :max_casts, 1_000), Hermetic.Options.max_cast_bytes(opts)}
 
   defguardp window?(window)
             when is_tuple(window) and tuple_size(window) == 2 and

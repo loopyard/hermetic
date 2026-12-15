@@ -143,8 +143,6 @@ defmodule Hermetic.Peer do
 
   # How long calls being answered may take to finish on an orderly stop.
   @grace 5_000
-  # Bytes of casts, as they came, held unhandled on one connection.
-  @cast_bytes 16 * 1_048_576
   # Connections a listener holds that are not yet up, and how long each
   # may take to get there.
   @handshakes 100
@@ -156,9 +154,6 @@ defmodule Hermetic.Peer do
   # after which it collects its garbage at once.
   @hibernate_ms 15_000
   @big_frame 65_536
-  # Bytes a connection may hand its writer and not yet see written, before
-  # a call or cast is told :busy (Hermetic.Outbox).
-  @send_queue 8 * 1_048_576
   # How long a stop waits for the writer to get the last frames out.
   @flush_ms 500
   # How often a writer says how far it has got, in bytes, while it has
@@ -228,7 +223,7 @@ defmodule Hermetic.Peer do
   def limits!(opts) do
     limits = %{
       shutdown_grace: Keyword.get(opts, :shutdown_grace, @grace),
-      max_cast_bytes: Keyword.get(opts, :max_cast_bytes, at_least_a_frame(@cast_bytes, opts)),
+      max_cast_bytes: Hermetic.Options.max_cast_bytes(opts),
       max_handshakes: Keyword.get(opts, :max_handshakes, @handshakes),
       handshake_timeout: Keyword.get(opts, :handshake_timeout, @handshake_ms)
     }
@@ -248,7 +243,7 @@ defmodule Hermetic.Peer do
     queue = send_queue(opts)
     frame = Hermetic.Transport.Options.max_frame(opts)
 
-    if is_integer(queue) and is_integer(frame) and queue < frame,
+    if queue < frame,
       do:
         raise(
           ArgumentError,
@@ -260,15 +255,7 @@ defmodule Hermetic.Peer do
     %{limits | max_handshakes: min(limits.max_handshakes, Keyword.get(opts, :max_peers, 1_000))}
   end
 
-  # With a `max_frame:` bigger than the usual queue or cast window, the
-  # default for each is one frame: or the biggest message allowed could
-  # never be sent, and raising one limit would mean having to know of two
-  # more. A limit that is said is kept as said.
-  defp send_queue(opts),
-    do: Keyword.get(opts, :max_send_queue, at_least_a_frame(@send_queue, opts))
-
-  defp at_least_a_frame(default, opts),
-    do: max(default, Hermetic.Transport.Options.max_frame(opts))
+  defp send_queue(opts), do: Hermetic.Options.max_send_queue(opts)
 
   @doc false
   # Everything about `opts` that can be wrong before a connection: a

@@ -9,7 +9,16 @@ defmodule Hermetic.FrameDefaultsTest do
 
   defmodule Contract do
     use Hermetic.Contract, name: :frame_defaults
-    cast(:note, [text: :string], from: :client)
+    cast(:note, [text: {:binary, max: 33_554_432}], from: :client)
+  end
+
+  defmodule Handlers do
+    def noted(text, peer), do: send(peer.assigns.test, {:noted, byte_size(text)})
+  end
+
+  defmodule Router do
+    use Hermetic.Router, contract: Contract, role: :server
+    cast(:note, Handlers, :noted, peer: true)
   end
 
   @big 32 * 1_048_576
@@ -26,6 +35,33 @@ defmodule Hermetic.FrameDefaultsTest do
 
     assert :sys.get_state(peer).core.limits.max_send_queue == @big
     assert Hermetic.info(peer).status == :up
+
+    Hermetic.stop(peer)
+    Hermetic.stop(listener)
+  end
+
+  test "a cast bigger than the usual window goes, with max_frame alone" do
+    test = self()
+
+    opts = options(max_frame: @big)
+
+    {:ok, listener} =
+      Hermetic.listen(
+        [
+          contract: Contract,
+          router: Router,
+          authenticate: fn _hello -> {:ok, "a", %{test: test}} end
+        ] ++ opts
+      )
+
+    {:ok, peer} = Hermetic.connect([contract: Contract] ++ opts)
+    :ok = Hermetic.monitor(peer)
+    assert_receive {:hermetic, ^peer, :up}, 5_000
+
+    # 20 MB: past the 16 MB a window is when nothing is said, under the frame.
+    text = String.duplicate("x", 20 * 1_048_576)
+    assert :ok = Hermetic.cast(peer, {:note, text})
+    assert_receive {:noted, 20_971_520}, 30_000
 
     Hermetic.stop(peer)
     Hermetic.stop(listener)
