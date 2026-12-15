@@ -469,6 +469,10 @@ defmodule Hermetic.PeerCoreTest do
 
       assert {_, [{:reply, _, {:error, :timeout}}]} =
                Core.handle(up(:client), cast(:a, {:note, "one"}, 5, 6))
+
+      # Nothing left is late too, as for a call or a sync (test/handback_test.exs).
+      assert {_, [{:reply, _, {:error, :timeout}}]} =
+               Core.handle(up(:client), cast(:a, {:note, "one"}, 5, 5))
     end
 
     test "that arrive go to the inbox in order, timed, and are acknowledged when handled" do

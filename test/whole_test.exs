@@ -137,7 +137,7 @@ defmodule Hermetic.WholeTest do
     assert problems == [] and leaks == %{} and crashes == [],
            """
            #{variant}, partly shared: #{partly_shared}
-           commands: #{inspect(cmds, limit: :infinity)}
+           commands: #{inspect(cmds, limit: :infinity, printable_limit: :infinity)}
 
            broken guarantees:
            #{Enum.map_join(problems, "\n", &("  - " <> &1))}
