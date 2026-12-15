@@ -18,15 +18,28 @@ Do(A, l) == A /\ vars' # vars /\ act' = l
 \* coin, tossed before the action is tried.
 Rarely(A, l) == RandomElement(1..16) = 1 /\ Do(A, l)
 
+\* A server notices a dead connection later than its client does, often
+\* enough after the client has come back on a new one: that is when the
+\* old server peer is still up to be told :replaced. Simulation only.
+Slowly(A, l) == RandomElement(1..4) = 1 /\ Do(A, l)
+
 TraceInit == Init /\ act = [a |-> "Init"]
 
 TraceNext ==
   \/ Do(Connect,  [a |-> "Connect"])
   \/ Do(ClientUp, [a |-> "ClientUp"])
+  \/ Rarely(Abandon, [a |-> "Abandon"])
+  \/ Do(ClientReplaced, [a |-> "ClientReplaced"])
   \/ \E e \in Epochs : Rarely(Drop(e), [a |-> "Drop", e |-> e])
   \/ \E p \in Procs :
+       \/ Do(ServerReady(p),  [a |-> "ServerReady", p |-> p])
+       \/ Do(ServerHere(p),   [a |-> "ServerHere", p |-> p])
+       \/ Do(Overtaken(p),    [a |-> "Overtaken", p |-> p])
+       \/ Rarely(HandshakeEnd(p), [a |-> "HandshakeEnd", p |-> p])
+       \/ Do(Replaced(p),     [a |-> "Replaced", p |-> p])
        \/ Rarely(Down(p),     [a |-> "Down", p |-> p])
-       \/ Do(Notice(p),       [a |-> "Down", p |-> p])
+       \/ (p = Client /\ Do(Notice(p), [a |-> "Down", p |-> p]))
+       \/ (p # Client /\ Slowly(Notice(p), [a |-> "Down", p |-> p]))
        \/ Do(Stop(p),         [a |-> "Stop", p |-> p])
        \/ Do(DeliverRun(p),    [a |-> "DeliverRun", p |-> p])
        \/ Do(DeliverBusy(p),   [a |-> "DeliverBusy", p |-> p])

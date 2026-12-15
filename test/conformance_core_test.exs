@@ -14,7 +14,8 @@ defmodule Hermetic.ConformanceCoreTest do
   alias Hermetic.Conformance
 
   # The actions a peer decides, each seen in some trace.
-  @actions ~w(Connect ClientUp Down Stop RequestDown RequestLate RequestBusy RequestSend
+  @actions ~w(Connect Abandon ServerReady ClientUp ServerHere Overtaken HandshakeEnd Replaced
+              Down Stop RequestDown RequestLate RequestBusy RequestSend
               Timeout CallerGone DeliverRun DeliverBusy DeliverAnswer DeliverLate
               DeliverCancel HandlerDeadline HandleAnswer HandleDown)
 

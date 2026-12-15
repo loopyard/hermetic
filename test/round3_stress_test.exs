@@ -327,7 +327,7 @@ defmodule Hermetic.Round3StressTest do
             )
 
           true = eventually(fn -> up?(c) end)
-          [{_, s}] = Hermetic.peers(listener)
+          [{_, s}] = Hermetic.Test.Listening.peers(listener)
           mc = Process.monitor(c)
           ms = Process.monitor(s)
           big = :binary.copy("x", 500_000)
@@ -893,7 +893,7 @@ defmodule Hermetic.Round3StressTest do
       assert eventually(fn -> up?(a) end)
       for _ <- 1..5, do: spawn(fn -> Hermetic.call(a, :hang, 60_000) end)
       first = hanging(5)
-      [{_, server_a}] = Hermetic.peers(listener)
+      [{_, server_a}] = Hermetic.Test.Listening.peers(listener)
 
       # A stops reading; the server application keeps casting to it.
       :erlang.suspend_process(a)

@@ -160,7 +160,7 @@ defmodule Hermetic.AuditTest do
 
     with {:ok, s} <- :ssl.handshake(s, 2_000),
          {:ok, frame} <- :ssl.recv(s, 0, 2_000),
-         {:hello, 3, _name, print, _nonce} = :erlang.binary_to_term(frame),
+         {:hello, 4, _name, print, _nonce} = :erlang.binary_to_term(frame),
          welcome =
            {:welcome, print, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil},
          :ok <- :ssl.send(s, :erlang.term_to_binary(welcome)),
@@ -721,7 +721,7 @@ defmodule Hermetic.AuditTest do
       assert_received {:client_saw, %{link: :ssl, certificate: ^der}}
 
       # The id is the certificate's, not a name the client chose to say.
-      assert [{id, _}] = Hermetic.peers(listener)
+      assert [{id, _}] = Hermetic.Test.Listening.peers(listener)
       assert id == :crypto.hash(:sha256, der)
 
       GenServer.stop(peer)

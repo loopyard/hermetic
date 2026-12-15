@@ -32,7 +32,16 @@ defmodule Hermetic.Peer.Core do
     * `{:handshaken, result}`: the server's handshake ended, with
       `{:ok, done}`, `{:refused, reason}` or `{:error, reason}`.
     * `:handshaker_down`, `:handshake_timeout`.
-    * `{:armed, now}`: the link is ready to read: the connection is up.
+    * `{:armed, now}`: the link is ready to read. A client is up, and
+      says `:here` before anything else. A server is not: it is arriving,
+      and waits for that `:here`.
+    * `{:registered, result, now}`: the listener's answer to `:register`,
+      asked when an arriving server read `:here`: `:ok` (it is up, and
+      whoever held its id before is replaced), `{:error, :replaced}` (a
+      run the listener has replaced), `{:error, :overtaken}` (another
+      connection under its id said `:here` first) or `{:error, :closing}`.
+    * `:overtaken`: the same, said by the listener before this one's
+      `:here` came.
     * `{:link_down, reason}`: the link closed or failed.
     * `{:send_failed, reason}`, `:outbox_over`, `{:written, bytes}`,
       `{:writer_exit, reason}`: from and about the writer.
@@ -66,7 +75,9 @@ defmodule Hermetic.Peer.Core do
   seq}}`, `{:tell, pids, what}`, `:dial`, `{:handshake, link}`, `:arm`,
   `:open` (start the inbox and the writer), `:close`, `:kill_inbox`,
   `:kill_writer`, `{:read_next, big?}`, `{:verify_replaced, mac}`,
-  `:prove_replaced`, `{:log, level, text}`,
+  `:prove_replaced`, `:register` (ask the listener for this connection's
+  id; answered `{:registered, result, now}`), `:open_writer` (the writer
+  alone), `:kill_connector`, `{:log, level, text}`,
   `{:telemetry, event, meta, args}`, `:stop_soon`, `{:stop, reason}`,
   `{:drain, ms}`, `{:flush, ms}`.
 
@@ -74,6 +85,8 @@ defmodule Hermetic.Peer.Core do
 
   `phase/1` names it: `:connecting`, `:backing_off` (a client waiting to
   dial again), `:waiting` (a server, for its socket), `:handshaking`,
+  `:arriving` (a server whose handshake is done, until its client says
+  `:here`: not registered, not up, and nothing of the client's run),
   `:up`, `:lingering` (a server replaced, until its client has read so),
   `:replaced` (a client told so: it dials no more), `:stopping`,
   `:draining` (stopping in order, its handlers given their grace), and
@@ -147,12 +160,16 @@ defmodule Hermetic.Peer.Core do
       dialing: false,
       deadline: false,
       handshaking: false,
+      # A server whose handshake is done, and whose client has not said
+      # `:here` yet: it holds no id, and has evicted no one.
+      arriving: false,
       # There is a link (a socket this peer owns), and a writer on it.
       link: false,
       writer: false,
       # Replaced, and waiting for the client to close.
       lingering: false,
-      # Asked of the peer, and not yet answered: :prove or :verify.
+      # Asked of the peer, and not yet answered: :prove, :verify or
+      # :register.
       awaiting: nil,
       draining: nil,
       stopped: false,
@@ -203,6 +220,7 @@ defmodule Hermetic.Peer.Core do
           | :backing_off
           | :waiting
           | :handshaking
+          | :arriving
           | :up
           | :lingering
           | :replaced
@@ -218,6 +236,7 @@ defmodule Hermetic.Peer.Core do
       core.status == :replaced -> :replaced
       core.dialing -> :connecting
       core.role == :client -> :backing_off
+      core.arriving -> :arriving
       core.handshaking -> :handshaking
       core.deadline -> :waiting
       true -> :stopping
@@ -250,6 +269,10 @@ defmodule Hermetic.Peer.Core do
   order. A connection that has stopped takes nothing more.
   """
   @spec handle(t(), event()) :: {t(), [effect()]}
+  # But what is asked of it: that never left.
+  def handle(%{stopped: true} = core, {:request, from, _request, _now}),
+    do: {core, [{:reply, from, {:error, :disconnected}}]}
+
   def handle(%{stopped: true} = core, _event), do: {core, []}
 
   def handle(core, event) do
@@ -279,16 +302,18 @@ defmodule Hermetic.Peer.Core do
   defp on(:connect, %{status: :down, role: :client, dialing: false} = core), do: dial(core)
   defp on(:connect, core), do: core
 
-  defp on({:connected, done}, core), do: linked(%{core | dialing: false}, done)
+  defp on({:connected, done}, %{dialing: true, status: :down} = core),
+    do: linked(%{core | dialing: false}, done)
+
+  # A dial this client no longer waits for (it was told :replaced while
+  # it dialed): its link is closed.
+  defp on({:connected, _done}, core), do: emit(core, :close)
 
   # Turned away as a connection already replaced: stop, as if told so.
+  defp on({:not_connected, _reason}, %{dialing: false} = core), do: core
+
   defp on({:not_connected, {:refused, :replaced}}, core) do
-    # down/2 tells only of a connection that was up; this one never came
-    # up, but the client stops for good, and its watchers must hear it.
-    %{core | dialing: false}
-    |> down(:replaced)
-    |> tell(:replaced)
-    |> telemetry(:connection, [:replaced, :replaced])
+    replaced(%{core | dialing: false})
   end
 
   defp on({:not_connected, reason}, core) do
@@ -307,17 +332,20 @@ defmodule Hermetic.Peer.Core do
   defp on({:accepted, _link}, core), do: core
 
   defp on({:handshaken, result}, core) do
-    core = %{core | handshaking: false, deadline: false}
+    core = %{core | handshaking: false}
 
     case result do
+      # The client has its :ready, and this server is arriving: it has
+      # the rest of its deadline to hear the client say :here. Until
+      # then it holds no id and is not up.
       {:ok, done} ->
-        linked(%{core | id: done.id, assigns: done.assigns}, done)
+        linked(%{core | arriving: true, id: done.id, assigns: done.assigns}, done)
 
       {:refused, reason} ->
-        core |> telemetry(:refused, [:hello, reason]) |> stop(:normal)
+        %{core | deadline: false} |> telemetry(:refused, [:hello, reason]) |> stop(:normal)
 
       {:error, _} ->
-        stop(core, :normal)
+        stop(%{core | deadline: false}, :normal)
     end
   end
 
@@ -335,9 +363,51 @@ defmodule Hermetic.Peer.Core do
 
   defp on(:handshake_timeout, core), do: core
 
-  defp on({:armed, now}, %{link: true, lingering: false, status: status} = core)
-       when status != :up,
-       do: went_up(core, now)
+  # A server's link is read for one frame, :here; it is up when the
+  # listener has taken it (`{:registered, :ok, now}`).
+  defp on({:armed, _now}, %{arriving: true} = core), do: core
+
+  # A client is up, and says it is there before anything else: nothing
+  # is handed to the writer before this.
+  defp on({:armed, now}, %{role: :client, link: true, status: :down} = core),
+    do: went_up(core, now)
+
+  # The listener has this connection under its id (and whoever held it
+  # is replaced): it is up.
+  defp on({:registered, :ok, now}, %{arriving: true, awaiting: :register} = core) do
+    %{core | arriving: false, awaiting: nil, deadline: false}
+    |> emit({:cancel_timer, :handshake_timeout})
+    |> went_up(now)
+    |> emit({:read_next, false})
+  end
+
+  # A run the listener has replaced since this one's handshake (a newer
+  # run took the id meanwhile): told so under proof, as a connection
+  # replaced while up is, and it lingers until the client has read it.
+  defp on({:registered, {:error, :replaced}, _now}, %{arriving: true, awaiting: :register} = core) do
+    %{
+      core
+      | arriving: false,
+        deadline: false,
+        awaiting: :prove,
+        writer: true,
+        outbox: Outbox.new(core.limits.max_send_queue)
+    }
+    |> emit({:cancel_timer, :handshake_timeout})
+    |> telemetry(:refused, [:hello, :replaced])
+    |> emit(:open_writer)
+    |> emit(:prove_replaced)
+  end
+
+  # Overtaken (another connection under its id said :here first), or
+  # the listener is going: closed, having evicted no one.
+  defp on({:registered, {:error, reason}, _now}, %{arriving: true, awaiting: :register} = core),
+    do: turned_away(core, reason)
+
+  defp on({:registered, _result, _now}, core), do: core
+
+  defp on(:overtaken, %{arriving: true} = core), do: turned_away(core, :overtaken)
+  defp on(:overtaken, core), do: core
 
   defp on({:armed, _now}, core), do: core
 
@@ -395,7 +465,7 @@ defmodule Hermetic.Peer.Core do
   # The proof is made (the peer holds the secret): it is said, and this
   # side lingers, reading and dropping whatever comes, until the client
   # closes (as it does on reading the frame) or `linger` passes.
-  defp on({:replaced_proof, frame}, %{awaiting: :prove, status: :up} = core) do
+  defp on({:replaced_proof, frame}, %{awaiting: :prove} = core) do
     core = send_frame(%{core | awaiting: nil}, frame)
     core = down(core, :replaced, :linger)
     emit(%{core | lingering: true}, {:start_timer, :stop, core.limits.linger})
@@ -460,7 +530,9 @@ defmodule Hermetic.Peer.Core do
     left = if by == :infinity, do: :infinity, else: by - now
 
     case outgoing(core, :call, message) do
-      {:ok, _entry} when left != :infinity and left < 0 ->
+      # Nothing left is late too (as for a sync): a call is never sent
+      # with no time for its handler to run in.
+      {:ok, _entry} when left != :infinity and left <= 0 ->
         reply(core, from, {:error, :timeout})
 
       {:ok, entry} ->
@@ -743,6 +815,16 @@ defmodule Hermetic.Peer.Core do
   defp on({:data, _data, _now}, %{lingering: true, link: true} = core),
     do: emit(core, {:read_next, false})
 
+  # Arriving: the one frame taken is :here, which asks the listener for
+  # this connection's id. Anything else, from a client that has its
+  # :ready, is no envelope: nothing of it is run, and it is closed.
+  defp on({:data, data, _now}, %{arriving: true, awaiting: nil, link: true} = core) do
+    case Codec.decode(data) do
+      {:ok, :here} -> emit(%{core | awaiting: :register}, :register)
+      _ -> turned_away(core, :not_here)
+    end
+  end
+
   defp on({:data, data, now}, %{link: true, status: :up} = core) do
     size = byte_size(data)
     core = %{core | last_heard: now}
@@ -794,6 +876,11 @@ defmodule Hermetic.Peer.Core do
   defp arrived({:call, ref, message, left}, core, _size)
        when is_integer(ref) and (left == nil or (is_integer(left) and left >= 0)) do
     case Running.seen(core.running, ref) do
+      # Nothing left of its caller's time: its number is taken, and it
+      # is not run. Its caller has stopped waiting, so nothing is said.
+      {:ok, running} when left === 0 ->
+        {:ok, %{core | running: running}}
+
       {:ok, running} ->
         core = %{core | running: running}
 
@@ -947,9 +1034,21 @@ defmodule Hermetic.Peer.Core do
         refusals: 0,
         failures: 0
     }
+    |> here()
     |> tell(:up)
     |> telemetry(:connection, [:up, nil])
   end
+
+  # The first frame a client sends on a connection: it has the server's
+  # :ready, and is there. Only then does the server take its id from
+  # whoever held it.
+  defp here(%{role: :client} = core), do: send_frame(core, :here)
+  defp here(core), do: core
+
+  # An arriving server that does not arrive: closed, with no one evicted
+  # and no one told but :telemetry.
+  defp turned_away(core, reason),
+    do: core |> telemetry(:refused, [:hello, reason]) |> down(reason)
 
   defp retry(core) do
     {min, max} = core.limits.backoff
@@ -968,27 +1067,18 @@ defmodule Hermetic.Peer.Core do
     writer = linger? and core.writer
     core = if core.writer and not writer, do: emit(core, :kill_writer), else: core
     core = stop_handlers(core)
-
-    # Sent, and never answered: the other side may have run them.
-    {waiting, calls} = Calls.ended(core.calls)
-
-    core =
-      :lists.foldl(
-        fn {ref, who, {from, entry, timed?, started}}, core ->
-          core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
-
-          core
-          |> emit({:demonitor, who})
-          |> reply(from, {:error, :interrupted})
-          |> telemetry(:call, [entry.name, started, {:error, :interrupted}])
-        end,
-        core,
-        waiting
-      )
+    core = interrupt(core)
 
     # A client told it was replaced stops: another process holds its
     # identity now, and fighting it back would only swap them forever.
     status = if core.role == :client and reason == :replaced, do: :replaced, else: :down
+
+    # For good, wherever it was: a dial under way is stopped, or it
+    # would come up after all.
+    core =
+      if status == :replaced and core.dialing,
+        do: emit(%{core | dialing: false}, :kill_connector),
+        else: core
 
     core =
       if core.status == :up do
@@ -1014,7 +1104,10 @@ defmodule Hermetic.Peer.Core do
       | status: status,
         up_at: nil,
         link: linger? and core.link,
-        calls: calls,
+        arriving: false,
+        # An arriving server's deadline was for its :here.
+        deadline: core.deadline and not core.arriving,
+        awaiting: nil,
         running: Running.new(core.running.limit),
         cast_clock: nil,
         writer: writer,
@@ -1048,6 +1141,17 @@ defmodule Hermetic.Peer.Core do
   # Told again (by the listener and by its reaper's work, in either
   # order) while it lingers: it is already saying so.
   defp replaced(%{lingering: true} = core), do: core
+
+  # A client that is not up (dialing, or waiting to): down/2 tells only
+  # of a connection that was up, but the client stops for good, and its
+  # watchers must hear it.
+  defp replaced(%{role: :client, status: :down} = core) do
+    core
+    |> down(:replaced)
+    |> tell(:replaced)
+    |> telemetry(:connection, [:replaced, :replaced])
+  end
+
   defp replaced(core), do: down(core, :replaced)
 
   defp stop(core, reason), do: emit(core, {:stop, reason})
@@ -1056,12 +1160,15 @@ defmodule Hermetic.Peer.Core do
 
   # The end. Stopped in order, the writer gets what it holds out
   # (:replaced, for one that lingers), within a bound. Calls this side
-  # still waits on are told nothing here: their callers see the peer go.
+  # still waits on were handed to the writer, so the other side may have
+  # run them: each is told :interrupted, as when a connection drops.
   defp finish(core, reason) do
     core =
       if orderly?(reason) and core.writer,
         do: emit(core, {:flush, core.limits.flush}),
         else: core
+
+    core = interrupt(core)
 
     core =
       if core.status == :up do
@@ -1082,6 +1189,9 @@ defmodule Hermetic.Peer.Core do
       core
       | stopped: true,
         status: :down,
+        arriving: false,
+        deadline: false,
+        awaiting: nil,
         link: false,
         writer: false,
         outbox: nil,
@@ -1091,6 +1201,25 @@ defmodule Hermetic.Peer.Core do
         running: Running.new(core.running.limit),
         syncs: %{}
     }
+  end
+
+  # Every call sent and never answered: the other side may have run it.
+  # Each caller is told so, once.
+  defp interrupt(core) do
+    {waiting, calls} = Calls.ended(core.calls)
+
+    :lists.foldl(
+      fn {ref, who, {from, entry, timed?, started}}, core ->
+        core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
+
+        core
+        |> emit({:demonitor, who})
+        |> reply(from, {:error, :interrupted})
+        |> telemetry(:call, [entry.name, started, {:error, :interrupted}])
+      end,
+      %{core | calls: calls},
+      waiting
+    )
   end
 
   defp stop_handlers(core) do

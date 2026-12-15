@@ -534,4 +534,41 @@ theorem t_retired_kept (reg id pid reaper inst : Term) (_cr : Term.Canonical reg
     simp [«retired_kept:ensures/5», hreg, hput, «kept_ok?/2», kp, Term.getMapKeys_single, lr, Term.true, Term.false,
       Erlang.erlang.«=:=/2»]
 
+theorem t_check_turned_away (reg id inst : Term) (_cr : Term.Canonical reg)
+    (requires : «check_turned_away:requires/3» reg id inst = .ok Term.true) :
+    ∃ bound : Nat, ∀ depth : Nat, bound ≤ depth →
+      Lynx.apply «check_turned_away:ensures/3» Erlang.program.fun_table depth reg id inst = .ok Term.true := by
+  refine ⟨0, fun depth _ => ?_⟩
+  simp only [Lynx.apply_eq]
+  generalize Dispatcher.ofTable Erlang.program.fun_table depth = d
+  obtain ⟨hr, ht⟩ := andAlso_true requires
+  obtain ⟨es, ids, pids, ret, away, m, rfl, li, lp, lr, la, lm⟩ := reg_shape _ hr
+  simp only [«turned_away?/3», «retired_of/2»] at ht
+  obtain ⟨hn, hm⟩ := andAlso_true ht
+  simp [Term.getMapKeys_single, lr, get3] at hm
+  simp [Erlang.erlang.«=/=/2», Term.true, Term.false] at hn
+  generalize hv : (Term.mapLookup ret id).getD Term.nil = v at hm
+  have hl : Erlang.erlang.«is_list/1» v = .ok (.atom "true") := by
+    cases v <;> simp [Erlang.lists.«member/2»] at hm ⊢ <;> rfl
+  simp [«check_turned_away:ensures/3», Elixir.Hermetic.Listener.Registry.«check/3», Term.getMapKeys_single,
+    lr, get3, hv, Elixir.Enum.«__in__/2», hm, hl, Erlang.erlang.«/=/2», hn, Term.true, Term.false]
+
+theorem t_check_admits (reg id inst : Term) (_cr : Term.Canonical reg)
+    (requires : «check_admits:requires/3» reg id inst = .ok Term.true) :
+    ∃ bound : Nat, ∀ depth : Nat, bound ≤ depth →
+      Lynx.apply «check_admits:ensures/3» Erlang.program.fun_table depth reg id inst = .ok Term.true := by
+  refine ⟨0, fun depth _ => ?_⟩
+  simp only [Lynx.apply_eq]
+  generalize Dispatcher.ofTable Erlang.program.fun_table depth = d
+  obtain ⟨hr, ha⟩ := andAlso_true requires
+  obtain ⟨es, ids, pids, ret, away, m, rfl, R⟩ := reg_shape _ hr
+  obtain ⟨xs, hxs, hadm⟩ := adm_of R id inst ha
+  obtain ⟨li, lp, lr, la, lm⟩ := R
+  rcases hadm with rfl | hadm
+  · simp [«check_admits:ensures/3», Elixir.Hermetic.Listener.Registry.«check/3», Erlang.erlang.«/=/2», Term.true, Term.false]
+  · have hn : ¬ ∃ x, x ∈ xs ∧ Term.compareExact (Term.fuel x inst) x inst = .eq := fun ⟨x, m, h⟩ => hadm x m h
+    by_cases hi : inst = .atom "nil" <;>
+      simp [«check_admits:ensures/3», Elixir.Hermetic.Listener.Registry.«check/3», Term.getMapKeys_single, lr, get3, hxs,
+        Elixir.Enum.«__in__/2», Term.true, Term.false, hn, hi, Erlang.erlang.«/=/2»]
+
 end Elixir.Hermetic.RegistryLawsTest

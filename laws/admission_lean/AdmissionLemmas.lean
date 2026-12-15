@@ -191,4 +191,39 @@ theorem t_settled_removes (a pid : Term) (ca : Term.Canonical a)
     Erlang.erlang.«not/1», Term.true, Term.false, List.filter_filter]
   all_goals omega
 
+theorem length_put_some (k v : Term) : ∀ (H : List (Term × Term)), (Term.mapLookup H k).isSome = true →
+    (Term.mapPut k v H).length = H.length
+  | [], h => by simp [Term.mapLookup] at h
+  | e :: rest, h => by
+    by_cases c : Term.compareExact (Term.fuel k e.1) k e.1 = .eq
+    · simp [Term.mapPut, c]
+    · have h' : (Term.mapLookup rest k).isSome = true := by
+        simpa [Term.mapLookup, List.find?, c] using h
+      simp [Term.mapPut, c, length_put_some k v rest h']
+
+theorem t_arriving_keeps (a pid id : Term) (ca : Term.Canonical a)
+    (requires : «arriving_keeps:requires/3» a pid id = .ok Term.true) :
+    «arriving_keeps:ensures/3» a pid id = .ok Term.true := by
+  obtain ⟨es, H, l, rfl, lh, ll, d, g, b⟩ := st_shape a ca (by simpa [«arriving_keeps:requires/3»] using requires)
+  cases hp : Term.mapLookup H pid with
+  | none =>
+    simp [«arriving_keeps:ensures/3», «arriving_ok?/4», Elixir.Hermetic.Listener.Admission.«arriving/3»,
+      Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, hp, Erlang.maps.«find/2», Erlang.erlang.«=:=/2»,
+      Term.compareExact_self, Term.equalExact_eq_decide, Term.true, Term.false]
+  | some v =>
+    by_cases ho : v = .atom "overtaken"
+    · subst ho
+      simp [«arriving_keeps:ensures/3», «arriving_ok?/4», Elixir.Hermetic.Listener.Admission.«arriving/3»,
+        Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, hp, Erlang.maps.«find/2», Erlang.erlang.«=:=/2»,
+        Term.compareExact_self, Term.equalExact_eq_decide, Term.true, Term.false]
+    · have d' := dist_put d pid (.tuple #[.atom "arriving", id])
+      have len := length_put_some pid (.tuple #[.atom "arriving", id]) H (by simp [hp])
+      have S : St (Term.mapPut (.atom "handshaking") (.map (Term.mapPut pid (.tuple #[.atom "arriving", id]) H)) es)
+          (Term.mapPut pid (.tuple #[.atom "arriving", id]) H) l := ⟨by simp, by simp [ll], d', g, by omega⟩
+      have st := st_true S
+      simp [«arriving_keeps:ensures/3», «arriving_ok?/4», «only_pid?/3», Elixir.Hermetic.Listener.Admission.«arriving/3»,
+        Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, hp, ho, st, size_dist d, size_dist d', len,
+        Erlang.maps.«find/2», Erlang.erlang.«=:=/2», Erlang.maps.«put/3», upd _ lh, remove_eq, filter_put,
+        Term.compareExact_self, Term.equalExact_eq_decide, Term.true, Term.false]
+
 end Elixir.Hermetic.AdmissionLawsTest

@@ -184,6 +184,44 @@ defmodule Hermetic.Conformance.Mutants do
     end
   end
 
+  defmodule CoreRegistersAtReady do
+    @moduledoc "Asks the listener for the id as the handshake ends, before the client has said :here: the bug of revision 3."
+    defdelegate new(config), to: Hermetic.Peer.Core
+    defdelegate phase(core), to: Hermetic.Peer.Core
+
+    def handle(core, {:handshaken, {:ok, _}} = event) do
+      {next, effects} = Hermetic.Peer.Core.handle(core, event)
+      {next, effects ++ [:register]}
+    end
+
+    def handle(core, event), do: Hermetic.Peer.Core.handle(core, event)
+  end
+
+  defmodule CoreUpAtReady do
+    @moduledoc "Is up as soon as its handshake is done, without waiting for :here."
+    defdelegate new(config), to: Hermetic.Peer.Core
+    defdelegate phase(core), to: Hermetic.Peer.Core
+
+    def handle(%{arriving: true, status: :down} = core, {:armed, now}) do
+      {core, asks} = Hermetic.Peer.Core.handle(core, {:data, Hermetic.Codec.encode(:here), now})
+      {core, up} = Hermetic.Peer.Core.handle(core, {:registered, :ok, now})
+      {core, (asks -- [:register]) ++ up}
+    end
+
+    def handle(core, event), do: Hermetic.Peer.Core.handle(core, event)
+  end
+
+  defmodule CoreSilentClient do
+    @moduledoc "A client that is up and never says :here."
+    defdelegate new(config), to: Hermetic.Peer.Core
+    defdelegate phase(core), to: Hermetic.Peer.Core
+
+    def handle(core, event) do
+      {next, effects} = Hermetic.Peer.Core.handle(core, event)
+      {next, Enum.reject(effects, &match?({:send, :here, _}, &1))}
+    end
+  end
+
   defmodule CoreAnswersLate do
     @moduledoc "Sends a handler's answer even when its call was cancelled or its connection is gone."
     defdelegate new(config), to: Hermetic.Peer.Core

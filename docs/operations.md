@@ -109,8 +109,8 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | Option | Default | Past it |
 |---|---|---|
 | `max_peers` | 1,000 | A new connection is turned away |
-| `max_handshakes` | 100 | A connection that hasn't proven itself yet is turned away |
-| `handshake_timeout` | 10 s | A connection still not proven is closed |
+| `max_handshakes` | 100 | A connection that hasn't proven itself yet, or whose client has not yet said `:here`, is turned away |
+| `handshake_timeout` | 10 s | A connection still not proven, or proven and with no `:here` from its client, is closed |
 | `max_calls` | 100 | A call from the other side is answered `:busy` |
 | `max_casts` | 1,000 | Your `cast/2` returns `:busy`; a peer that ignores it is closed |
 | `max_cast_bytes` | 16 MB | Your `cast/2` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |

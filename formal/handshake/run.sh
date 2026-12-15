@@ -7,14 +7,14 @@
 # run by no mode (see excluded=).
 # Usage: formal/handshake/run.sh [seconds-per-lemma, default 300]
 #          [tcp|tls|tls-noverify|tcp-check|tls-noverify-check|tls-nobind|
-#           tcp-oldrefusal|tcp-oldlive|tcp-conflate|tcp-windowout|
+#           tcp-oldrefusal|tcp-oldlive|tcp-conflate|tcp-windowout|tls-nohere|
 #           tcp-oldpeer|tcp-revout|tcp-rotate|tls-rotate|tls-identity|
 #           tls-identity-noclientcert|tls-identity-norole ...]
 set -u
 cd "$(dirname "$0")"
 limit=${1:-300}
 shift 2>/dev/null || true
-all_modes="tcp tls tls-noverify tcp-check tls-noverify-check tls-nobind tcp-oldrefusal tcp-oldlive tcp-conflate tcp-windowout
+all_modes="tcp tls tls-noverify tcp-check tls-noverify-check tls-nobind tls-nohere tcp-oldrefusal tcp-oldlive tcp-conflate tcp-windowout
   tcp-oldpeer tcp-revout tcp-rotate tls-rotate tls-identity tls-identity-noclientcert tls-identity-norole"
 modes=${*:-$all_modes}
 mkdir -p out
@@ -28,12 +28,13 @@ fi
 common="exec_same exec_diff welcome_injective_agreement proof_injective_agreement
   ready_injective_agreement window_agreement_client window_agreement_server hello_secrecy instance_secrecy app_data_origin
   server_auth_with_compromised_client intended_server refusal_authentic
-  live_replaced_authentic stop_no_replay"
+  live_replaced_authentic stop_no_replay here_before_register"
 rotation="rotation_exec rotation_welcome_agreement rotation_proof_agreement
   rotation_old_secret_harmless rotation_old_secret_cannot_stop"
 identity="identity_exec identity_welcome_agreement identity_proof_agreement
   identity_ready_agreement identity_window_agreement identity_hello_secrecy
-  identity_refusal_authentic identity_live_replaced_authentic identity_app_data_origin"
+  identity_refusal_authentic identity_live_replaced_authentic identity_here_before_register
+  identity_app_data_origin"
 
 # Lemmas expected to be falsified (an attack). Everything else must be
 # verified (for exists-trace lemmas, verified means the trace exists).
@@ -41,6 +42,9 @@ falsified() {
   case "$1:$2" in
     tcp:hello_secrecy|tcp:instance_secrecy|tcp:app_data_origin) return 0 ;;
     tcp:server_auth_with_compromised_client|tcp:intended_server) return 0 ;;
+    # :here carries no proof: over plain TCP the attacker can say it.
+    tcp:here_before_register) return 0 ;;
+    tls-nohere:*) return 0 ;;
     tls:server_auth_with_compromised_client) return 0 ;;
     tls-noverify:server_auth_with_compromised_client) return 0 ;;
     tls-noverify:intended_server) return 0 ;;
@@ -63,12 +67,15 @@ falsified() {
 setup_mode() {
   mode=$1
 case "$mode" in
-  tls) flag="-D=TLS"; lemmas="$common relay_server_side relay_client_side" ;;
+  # exec_here runs where here_before_register is proved, to show it is
+  # not proved of nothing. (Over TCP that lemma fails, and its trace is a
+  # server that registers.)
+  tls) flag="-D=TLS"; lemmas="$common exec_here relay_server_side relay_client_side" ;;
   # TLS where the client's certificate check doesn't pin the server it meant.
   tls-noverify) flag="-D=TLS -D=NOVERIFY"
     # The default deployment. Every lemma that applies to TLS runs here
     # (all but the TCP-only relay_then_speak_tcp), so none is skipped.
-    lemmas="$common relay_server_side relay_client_side" ;;
+    lemmas="$common exec_here relay_server_side relay_client_side" ;;
   # A client whose authenticate: accepts only the server it meant, by the
   # name in the server's proven hello (intended/3).
   tcp-check) flag="-D=CHECKSERVER"
@@ -79,6 +86,9 @@ case "$mode" in
   # Control: TLS, but T without the binding. The relay lemmas must fail.
   tls-nobind) flag="-D=TLS -D=NOBIND"
     lemmas="relay_server_side relay_client_side app_data_origin" ;;
+  # Control: the server registers at ready, without waiting for :here, as
+  # revision 3 did. A handshake its client gave up on registers. Must fail.
+  tls-nohere) flag="-D=TLS -D=NOHERE"; lemmas="here_before_register" ;;
   # Control: the refusal before the fix (no MAC). Must fail.
   tcp-oldrefusal) flag="-D=OLDREFUSAL"; lemmas="refusal_authentic" ;;
   # Control: the live :replaced before the fix (no MAC). Must fail.

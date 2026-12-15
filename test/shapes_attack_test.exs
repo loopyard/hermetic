@@ -462,7 +462,7 @@ defmodule Hermetic.ShapesAttackTest do
 
       for ready <- readies do
         {:ok, s} = :gen_tcp.accept(fake, 5_000)
-        {:ok, {:hello, 3, _, _, _}} = Wire.recv_term(s, 2_000)
+        {:ok, {:hello, 4, _, _, _}} = Wire.recv_term(s, 2_000)
 
         :ok =
           Wire.send_term(
@@ -485,7 +485,7 @@ defmodule Hermetic.ShapesAttackTest do
       {fake, port} = fake_server()
       client = dial(port, contract: V1)
       {:ok, s} = :gen_tcp.accept(fake, 5_000)
-      {:ok, {:hello, 3, _, print, _}} = Wire.recv_term(s, 2_000)
+      {:ok, {:hello, 4, _, print, _}} = Wire.recv_term(s, 2_000)
 
       :ok =
         Wire.send_term(
@@ -632,7 +632,7 @@ defmodule Hermetic.ShapesAttackTest do
               max_runs: @runs
             ) do
         {:ok, s} = :gen_tcp.accept(fake, 5_000)
-        {:ok, {:hello, 3, _, _, _}} = Wire.recv_term(s, 2_000)
+        {:ok, {:hello, 4, _, _, _}} = Wire.recv_term(s, 2_000)
 
         :ok =
           Wire.send_term(

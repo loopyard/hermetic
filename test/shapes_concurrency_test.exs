@@ -259,7 +259,7 @@ defmodule Hermetic.ShapesConcurrencyTest do
   defp up?(peer), do: Hermetic.info(peer).status == :up
 
   defp server_for(listener) do
-    [{_, server}] = Hermetic.peers(listener)
+    [{_, server}] = Hermetic.Test.Listening.peers(listener)
     server
   end
 

@@ -216,10 +216,10 @@ defmodule Hermetic do
   (connections the kernel queues before they are accepted, 1,024),
   `max_handshakes:` (100, and never more than `max_peers:`) how many
   connections may be in their handshake at once, having proven nothing
-  yet (one past it is closed as it is accepted), `handshake_timeout:`
-  (10 s) how long each has, TLS, hello, proof and `authenticate:` all
-  told, before it is closed, and the timing and limit options of
-  `connect/1`.
+  yet or not yet claimed their id (one past it is closed as it is
+  accepted), `handshake_timeout:` (10 s) how long each has, TLS, hello,
+  proof, `authenticate:` and the client's `:here` all told, before it is
+  closed, and the timing and limit options of `connect/1`.
 
   The listener is a supervisor (see `Hermetic.Listener`): stopping it
   returns once its peers, and everything they started, have stopped.
@@ -416,6 +416,12 @@ defmodule Hermetic do
   @doc """
   A listener's connected peers: `[{id, pid}]`. None for a listener that
   is not running, or too busy to answer within 5 seconds; never exits.
+
+  A peer is here once its client has said it is on the connection, which
+  is the first thing a client does when it comes up: a moment after the
+  client's own `:up`, not before it. So a client that has just come up
+  may not be in this list yet; its first call or cast is handled only
+  once it is.
   """
   @spec peers(listener()) :: [{term(), peer()}]
   defdelegate peers(listener), to: Listener

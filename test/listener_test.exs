@@ -132,7 +132,8 @@ defmodule Hermetic.ListenerTest do
         |> Enum.map(fn {:ok, result} -> result end)
 
       assert Enum.all?(results, fn {_s, answer} -> answer == {:ready, nil} end)
-      assert length(Hermetic.peers(listener)) == 100
+      # Each is the listener's once its :here is read.
+      assert length(Hermetic.Test.Listening.peers(listener, 100)) == 100
       Enum.each(results, fn {s, _} -> :gen_tcp.close(s) end)
     end
   end

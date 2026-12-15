@@ -187,7 +187,7 @@ defmodule Hermetic.HandshakeModelTest do
   defp computed(input) do
     t =
       Spec.transcript(
-        3,
+        4,
         input["name"],
         input["cprint"],
         input["sprint"],
@@ -229,7 +229,7 @@ defmodule Hermetic.HandshakeModelTest do
           "snonce, binding}); mac = hmac_sha256(secret, \"hermetic \" <> label <> <<0>> <> " <>
           "<<byte_size(T)::32>> <> T <> bytes). Checked by test/handshake_model_test.exs; " <>
           "all byte strings in hex.",
-      "revision" => 3,
+      "revision" => 4,
       "transcript_arity" => 7,
       "labels" => Map.new(@labels, fn {k, v} -> {Atom.to_string(k), v} end),
       "cases" => cases
@@ -245,7 +245,7 @@ defmodule Hermetic.HandshakeModelTest do
   describe "the golden vectors" do
     test "are what the spec's formula gives, and what the code's own encoder and live proof give" do
       stored = @vectors |> File.read!() |> JSON.decode!()
-      assert stored["revision"] == 3, @update
+      assert stored["revision"] == 4, @update
       assert stored["transcript_arity"] == 7, @update
 
       assert stored["labels"] == Map.new(@labels, fn {k, v} -> {Atom.to_string(k), v} end),
@@ -264,7 +264,7 @@ defmodule Hermetic.HandshakeModelTest do
 
         # The code's encoder makes the same T from the same terms.
         assert Canonical.encode(
-                 {3, input["name"], input["cprint"], input["sprint"], input["cnonce"],
+                 {4, input["name"], input["cprint"], input["sprint"], input["cnonce"],
                   input["snonce"], input["binding"]}
                ) == t
 
@@ -338,7 +338,7 @@ defmodule Hermetic.HandshakeModelTest do
   end
 
   defp callbacks(register),
-    do: %{authenticate: fn hello -> {:ok, hello[:id], %{}} end, register: fn _, _ -> register end}
+    do: %{authenticate: fn hello -> {:ok, hello[:id], %{}} end, admit: fn _, _ -> register end}
 
   defp real_client(contract, hello, opts) do
     fn t ->
@@ -369,7 +369,7 @@ defmodule Hermetic.HandshakeModelTest do
 
     t = Spec.transcript(revision, name, cprint, sprint, cnonce, snonce, binding)
 
-    assert revision == 3
+    assert revision == 4
     assert welcome_mac == Spec.mac(secret, "server", t, welcome_bytes), @update
 
     case client_rest do
@@ -799,6 +799,41 @@ defmodule Hermetic.HandshakeModelTest do
       assert is_binary(code.refused_mac) and byte_size(code.refused_mac) == 32
     end
 
+    test "the client says :here once it has ready, and the server registers only on reading it" do
+      # The model: both C_ready rules put 'here' on the wire with
+      # ClientHere, and S_here reads it before ServerRegistered (over
+      # TCP from the attacker, who hands a server every frame it reads).
+      # With the control's flag it does not (tls-nohere must fail).
+      for flags <- [[], ["TLS"], ["TLS", "IDENTITY"]] do
+        model = @model |> File.read!() |> preprocess(flags)
+
+        assert length(
+                 Regex.scan(
+                   ~r/ClientHere\(C, T\) \]->\s*\[ CUp\(b, C, k, T\), C2S\(b, 'here'\) \]/,
+                   model
+                 )
+               ) ==
+                 2,
+               @update
+
+        assert [_] =
+                 Regex.scan(
+                   ~r/rule S_here:\s*\[ SArriving\(b, S, k, T\), (C2S\(b, 'here'\)|In\('here'\)) \]\s*--\[ ServerRegistered\(S, T\) \]->/,
+                   model
+                 ),
+               @update
+      end
+
+      control = @model |> File.read!() |> preprocess(["TLS", "NOHERE"])
+      assert control =~ ~r/rule S_here:\s*\[ SArriving\(b, S, k, T\) \]\s*--\[ ServerRegistered/
+
+      # The code: the frame is the bare atom. That it is a client's first
+      # frame, and that a server registers on reading it and no sooner, is
+      # test/peer_core_test.exs "arriving (handshake revision 4)" on the
+      # core and test/arriving_test.exs against real listeners.
+      assert Hermetic.Test.Wire.here() == :here
+    end
+
     test "the model's revision is the code's, and the hand-written peer's" do
       model = model_facts([])
       code = code_facts()
@@ -817,14 +852,14 @@ defmodule Hermetic.HandshakeModelTest do
   defp by_hand_server(contract, secret, opts \\ []) do
     t_of =
       Keyword.get(opts, :transcript, fn name, cp, sp, cn, sn, b ->
-        Spec.transcript(3, name, cp, sp, cn, sn, b)
+        Spec.transcript(4, name, cp, sp, cn, sn, b)
       end)
 
     then = Keyword.get(opts, :then, fn _t, _transport, _secret -> :ok end)
 
     fn transport ->
       {:ok, frame} = Transport.recv(transport, 2_000)
-      {:hello, 3, name, cprint, cnonce} = :erlang.binary_to_term(frame)
+      {:hello, 4, name, cprint, cnonce} = :erlang.binary_to_term(frame)
       sprint = contract.__hermetic__(:fingerprint)
       snonce = :crypto.strong_rand_bytes(32)
       t = t_of.(name, cprint, sprint, cnonce, snonce, Transport.binding(transport))
@@ -833,7 +868,7 @@ defmodule Hermetic.HandshakeModelTest do
       :ok = Transport.send(transport, :erlang.term_to_binary(welcome))
 
       then.(
-        Spec.transcript(3, name, cprint, sprint, cnonce, snonce, Transport.binding(transport)),
+        Spec.transcript(4, name, cprint, sprint, cnonce, snonce, Transport.binding(transport)),
         transport,
         secret
       )
@@ -847,10 +882,10 @@ defmodule Hermetic.HandshakeModelTest do
       name = contract.__hermetic__(:name)
       print = contract.__hermetic__(:fingerprint)
       cnonce = :crypto.strong_rand_bytes(32)
-      :ok = Transport.send(transport, :erlang.term_to_binary({:hello, 3, name, print, cnonce}))
+      :ok = Transport.send(transport, :erlang.term_to_binary({:hello, 4, name, print, cnonce}))
       {:ok, frame} = Transport.recv(transport, 2_000)
       {:welcome, sprint, _hello, snonce, _mac} = :erlang.binary_to_term(frame)
-      t = Spec.transcript(3, name, print, sprint, cnonce, snonce, Transport.binding(transport))
+      t = Spec.transcript(4, name, print, sprint, cnonce, snonce, Transport.binding(transport))
       bytes = :erlang.term_to_binary({%{id: "c"}, nil, "run", window})
       {mac, sent} = prove.(t, bytes)
       :ok = Transport.send(transport, :erlang.term_to_binary({:proof, mac, sent}))
@@ -952,7 +987,7 @@ defmodule Hermetic.HandshakeModelTest do
 
       assert client == {:error, :server_not_proven}
 
-      # The same server by hand, with revision 3's T, is believed.
+      # The same server by hand, with revision 4's T, is believed.
       {{_client, _}, frames} =
         pair(
           <<>>,
@@ -960,7 +995,7 @@ defmodule Hermetic.HandshakeModelTest do
           by_hand_server(Greeting, @secret)
         )
 
-      assert [{:hello, 3, _, _, _}, {:proof, _, _}] = frames.client
+      assert [{:hello, 4, _, _, _}, {:proof, _, _}] = frames.client
     end
   end
 
@@ -975,7 +1010,7 @@ defmodule Hermetic.HandshakeModelTest do
           by_hand_server(Greeting, @old)
         )
 
-      assert [{:hello, 3, _, _, _}, {:proof, mac, bytes}] = frames.client
+      assert [{:hello, 4, _, _, _}, {:proof, mac, bytes}] = frames.client
       assert {%{id: "secret id"}, nil, _, _} = :erlang.binary_to_term(bytes)
       assert is_binary(mac)
     end
@@ -1004,7 +1039,7 @@ defmodule Hermetic.HandshakeModelTest do
         )
 
       assert client == {:error, :server_not_proven}
-      assert [{:hello, 3, _, _, _}] = frames.client
+      assert [{:hello, 4, _, _, _}] = frames.client
     end
 
     test "rotation_proof_agreement: a server takes a proof under its first secret only" do

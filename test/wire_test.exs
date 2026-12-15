@@ -68,7 +68,7 @@ defmodule Hermetic.WireTest do
   use ExUnit.Case, async: false
 
   alias Hermetic.WireTest.{Contract, ServerRouter, ClientRouter}
-  alias Hermetic.Test.Wire
+  alias Hermetic.Test.{Listening, Wire}
 
   @moduletag :capture_log
 
@@ -247,7 +247,7 @@ defmodule Hermetic.WireTest do
 
       # T, written out from the docs: the revision first.
       transcript =
-        Hermetic.Canonical.encode({3, "wire", print, print, nonce, server_nonce, <<>>})
+        Hermetic.Canonical.encode({4, "wire", print, print, nonce, server_nonce, <<>>})
 
       framed = [<<byte_size(transcript)::32>>, transcript]
       assert mac == :crypto.mac(:hmac, :sha256, secret, ["hermetic server", 0, framed, theirs])
@@ -354,7 +354,7 @@ defmodule Hermetic.WireTest do
             [send_timeout: 4_000, max_send_queue: 4_000_000, assigns: %{test: test, hold: false}]
         )
 
-      [{_, s}] = Hermetic.peers(l)
+      [{_, s}] = Listening.peers(l)
       :ok = Hermetic.monitor(s)
       assert_receive {:hermetic, ^s, :up}
       blob = blob(1_500_000)
@@ -556,10 +556,31 @@ defmodule Hermetic.WireTest do
 
       {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
 
-      for {ref, left} <- [{0, 0}, {1, nil}, {2, 2 ** 70}] do
+      for {ref, left} <- [{1, nil}, {2, 2 ** 70}] do
         :ok = Wire.send_term(s, {:call, ref, :quick, left})
         assert {:ok, {:reply, ^ref, :done}} = answer(s)
       end
+    end
+
+    test "a call that arrives with nothing left of its caller's time is not run, and nothing is said of it" do
+      {_l, port} = listen()
+      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+
+      # 0 is an envelope, and its caller has stopped waiting: as at any
+      # deadline that is the caller's, it is told nothing.
+      :ok = Wire.send_term(s, {:call, 0, {:slow, 0}, 0})
+      :ok = Wire.send_term(s, {:call, 1, :quick, nil})
+      assert {:ok, {:reply, 1, :done}} = answer(s)
+      refute_received {:slow, _}
+    end
+
+    test "a call asked with nothing left of its time is never sent" do
+      {_l, port} = listen()
+      c = connect(port)
+      assert {:error, :timeout} = Hermetic.call(c, {:slow, 0}, 0)
+      # A call sent with any time left tells the test it ran.
+      assert {:ok, :done} = Hermetic.call(c, :quick)
+      refute_received {:slow, _}
     end
 
     test "a call number said again is never run again" do
@@ -592,6 +613,60 @@ defmodule Hermetic.WireTest do
       # A cancel whose number is not a number is no envelope.
       :ok = Wire.send_term(s, {:cancel, "0"})
       assert {:error, :closed} = answer(s)
+    end
+
+    test "stopped in order, a peer tells every call still waiting :interrupted, with its telemetry, and one not yet taken :disconnected" do
+      telemetry([[:hermetic, :call, :stop]])
+      {_l, port} = listen()
+      c = connect(port)
+
+      waiting = Task.async(fn -> Hermetic.call(c, {:slow, 60_000}, 30_000) end)
+      assert_receive {:slow, _handler}, 2_000
+
+      # Held, so the next call is still in its mailbox when it stops.
+      :ok = :sys.suspend(c)
+      unsent = Task.async(fn -> Hermetic.call(c, :quick, 30_000) end)
+
+      assert until(fn ->
+               {:messages, waiting} = Process.info(c, :messages)
+               Enum.any?(waiting, &match?({:"$gen_call", _, {:call, :quick, _}}, &1))
+             end)
+
+      # Stopped as it is: a stop is taken ahead of what waits behind it.
+      assert :ok = Hermetic.stop(c)
+
+      assert Task.await(waiting) == {:error, :interrupted}
+      assert Task.await(unsent) == {:error, :disconnected}
+
+      assert_receive {:telemetry, [:hermetic, :call, :stop], _,
+                      %{role: :client, message: :slow, result: :interrupted}}
+
+      refute_received {:telemetry, [:hermetic, :call, :stop], _, %{message: :quick}}
+    end
+
+    test "a client told :replaced while it dials stops dialing: its connector goes, and it never comes up" do
+      # A server that takes the connection and says nothing.
+      {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(listen)
+
+      {:ok, c} = Hermetic.connect(client(port, connect_timeout: 60_000))
+      on_exit(fn -> Hermetic.stop(c) end)
+      :ok = Hermetic.monitor(c)
+      assert_receive {:hermetic, ^c, :down}
+      {:ok, s} = :gen_tcp.accept(listen, 2_000)
+      {:ok, {:hello, _, _, _, _}} = Wire.recv_term(s, 2_000)
+      connector = :sys.get_state(c).connector
+      assert is_pid(connector)
+      ref = Process.monitor(connector)
+
+      send(c, :replaced)
+      assert_receive {:hermetic, ^c, :replaced}
+      assert_receive {:DOWN, ^ref, :process, ^connector, _}, 2_000
+      assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
+      assert %{status: :replaced} = Hermetic.info(c)
+      assert :sys.get_state(c).connector == nil
+      # Nothing dials again.
+      assert {:error, :timeout} = :gen_tcp.accept(listen, 300)
     end
 
     test "a cast handler past cast_timeout ends the connection as :stuck, and the sender gets its casts back" do

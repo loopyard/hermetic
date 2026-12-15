@@ -62,7 +62,7 @@ set_of() {  # set_of MODEL TRACEMODULE CONFIG TRACES DEPTH DROP
 # handlers, which connections still carry bytes, and what each caller
 # was answered stay in: the replay through Hermetic.Peer.Core reads them.
 casts_drop="sent handled acked alive lostOne answer"
-peer_drop="hphase started sentEp outcome"
+peer_drop="hphase started sentEp outcome evict over"
 set_of Casts CastsTrace CastsTraceDesign 30 30 "$casts_drop"
 set_of Casts CastsTrace CastsTraceUp 30 30 "$casts_drop"
 set_of Casts CastsTrace CastsTraceGreedy 30 30 "$casts_drop"

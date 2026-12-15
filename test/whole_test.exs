@@ -3,7 +3,8 @@ defmodule Hermetic.WholeTest do
   The whole library at random: a real listener and client (and the
   clients that replace it), driven by a random sequence of commands from
   both ends, while the link is cut, stalled, blackholed and delayed, and
-  peers, callers and the listener are killed. After each command a small
+  peers, callers and the listener are killed, and the listener is slow to
+  authenticate. After each command a small
   model is checked; at the end, every guarantee in docs/spec.md that can
   be seen from outside (Hermetic.Test.Whole.Ledger), and that nothing is
   left behind (L4).
@@ -78,7 +79,8 @@ defmodule Hermetic.WholeTest do
       {2, constant(:kill_caller)},
       {1, constant(:restart_listener)},
       {1, constant(:kill_listener)},
-      {1, constant(:replace)}
+      {1, constant(:replace)},
+      {2, tuple({constant(:slow_authenticate), member_of([100, 600, 900, 1_200])})}
     ]
 
     proxy = [
@@ -285,7 +287,10 @@ defmodule Hermetic.WholeTest do
         router: ServerRouter,
         anyone: true,
         handshake_timeout: 1_000,
-        authenticate: fn hello -> {:ok, hello.id, %{tab: tab}} end
+        authenticate: fn hello ->
+          slow_authenticate(tab)
+          {:ok, hello.id, %{tab: tab}}
+        end
       ] ++ where ++ @timing
 
     case Listening.start(opts) do
@@ -300,6 +305,17 @@ defmodule Hermetic.WholeTest do
             "sockets in this BEAM on that port: #{inspect(holders(state.where))}"
         )
     end
+  end
+
+  # Sleeps as long as a {:slow_authenticate, ms} command said, once.
+  defp slow_authenticate(tab) do
+    case :ets.take(tab, :slow_authenticate) do
+      [{:slow_authenticate, ms} | _] -> Process.sleep(ms)
+      [] -> :ok
+    end
+  rescue
+    # The sequence is over and its table gone.
+    ArgumentError -> :ok
   end
 
   defp free_port do
@@ -524,6 +540,17 @@ defmodule Hermetic.WholeTest do
   end
 
   defp command(:replace, state), do: dial(state)
+
+  # The next handshake's authenticate: takes `ms`, and the connection is
+  # dropped so that there is a next one. Past the client's
+  # connect_timeout (500) the client gives up on that dial and dials
+  # again, while the first handshake goes on without it and ends later;
+  # past the listener's handshake_timeout (1,000) the listener gives up
+  # too. Neither may cost the client its place.
+  defp command({:slow_authenticate, ms}, state) do
+    :ets.insert(state.tab, {:slow_authenticate, ms})
+    command(:kill_server_peer, state)
+  end
 
   defp command(:cut, state) do
     Proxy.cut(state.proxy)

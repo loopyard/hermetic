@@ -72,7 +72,7 @@ defmodule Hermetic.CastsTest do
       ])
 
     print = Greeting.__hermetic__(:fingerprint)
-    put(s, {:hello, 3, "greeting", print, :crypto.strong_rand_bytes(32)})
+    put(s, {:hello, 4, "greeting", print, :crypto.strong_rand_bytes(32)})
     {:welcome, _, _, _, _} = get(s)
 
     put(
@@ -82,6 +82,8 @@ defmodule Hermetic.CastsTest do
     )
 
     {:ready, _, _} = get(s)
+    # As a real client: it is there, and the server takes what follows.
+    put(s, Hermetic.Test.Wire.here())
     s
   end
 
@@ -145,7 +147,7 @@ defmodule Hermetic.CastsTest do
 
       # Two or three in, the server goes.
       assert_receive {:shouted, "2"}, 2_000
-      [{"runner", server}] = Hermetic.peers(listener)
+      [{"runner", server}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(server, :kill)
 
       assert_receive {:hermetic, ^peer, {:unacknowledged, back}}, 2_000
@@ -211,7 +213,7 @@ defmodule Hermetic.CastsTest do
       :ok = Hermetic.cast(peer, {:shout, "before"})
       :ok = Hermetic.sync(peer)
 
-      [{"runner", server}] = Hermetic.peers(listener)
+      [{"runner", server}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(server, :kill)
       assert_receive {:hermetic, ^peer, :down}, 2_000
       assert_receive {:hermetic, ^peer, :up}, 2_000
@@ -374,7 +376,7 @@ defmodule Hermetic.CastsTest do
         )
 
       assert eventually(fn -> Hermetic.info(client).status == :up end)
-      server = Hermetic.whereis(listener, "c")
+      server = Hermetic.Test.Listening.whereis(listener, "c")
 
       tasks =
         for {peer, range} <- [{client, 1..200}, {server, 1_001..1_150}] do

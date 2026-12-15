@@ -18,13 +18,16 @@ defmodule Hermetic.Test.Wire do
     do: {:hello, revision(), name, print, nonce}
 
   @doc "The handshake's revision, as a real peer of this build says it."
-  def revision, do: 3
+  def revision, do: 4
 
   @doc """
   The window a real peer says by default: `{max_casts, max_cast_bytes}`,
   1,000 casts and 16 MB.
   """
   def window, do: {1_000, 16 * 1_048_576}
+
+  @doc "What a client says first once it has its `:ready`: it is there."
+  def here, do: :here
 
   def send_term(s, term), do: :gen_tcp.send(s, :erlang.term_to_binary(term))
 
@@ -42,9 +45,13 @@ defmodule Hermetic.Test.Wire do
   at either step. A `:ready` that says no window is given as
   `{:ready, {:no_window, said}}`, so no test mistakes it for one.
 
+  Told `:ready`, it says `:here` as a real client does, so the server
+  takes it for arrived and what the test sends next is read; `here:
+  false` leaves that to the test.
+
   Options: `contract:` (whose name and fingerprint to send), `name:`,
   `print:`, `first:` (a whole first frame instead), `hello:`, `shape:`,
-  `proof:`.
+  `proof:`, `here:`.
   """
   def handshake(port, opts) do
     contract = Keyword.get(opts, :contract)
@@ -63,9 +70,15 @@ defmodule Hermetic.Test.Wire do
         :ok = send_term(s, {:proof, Keyword.get(opts, :proof), bytes})
 
         case recv_term(s) do
-          {:ok, {:ready, bytes, _mac}} -> {s, {:ready, shape(:erlang.binary_to_term(bytes))}}
-          {:ok, answer} -> {s, answer}
-          error -> {s, error}
+          {:ok, {:ready, bytes, _mac}} ->
+            if Keyword.get(opts, :here, true), do: :ok = send_term(s, here())
+            {s, {:ready, shape(:erlang.binary_to_term(bytes))}}
+
+          {:ok, answer} ->
+            {s, answer}
+
+          error ->
+            {s, error}
         end
 
       {:ok, other} ->
@@ -85,7 +98,7 @@ defmodule Hermetic.Test.Wire do
   fingerprint, read its proof. The test sends `ready/1` after.
   """
   def welcome(s, hello \\ %{}) do
-    {:ok, {:hello, 3, _name, print, _nonce}} = recv_term(s, :infinity)
+    {:ok, {:hello, 4, _name, print, _nonce}} = recv_term(s, :infinity)
 
     welcome =
       {:welcome, print, :erlang.term_to_binary(hello), :crypto.strong_rand_bytes(32), nil}
@@ -108,6 +121,15 @@ defmodule Hermetic.Test.Wire do
   """
   def ready(shape \\ nil, window \\ window()),
     do: {:ready, :erlang.term_to_binary({shape, window}), nil}
+
+  @doc """
+  What a real client says first on a connection, unasked: a hand-written
+  server reads past it with `arrived/1`.
+  """
+  def arrived(s) do
+    {:ok, :here} = recv_term(s)
+    :ok
+  end
 
   @doc """
   A heartbeat by hand: `kind` is `:ping` or `:pong`, `sent` how many casts

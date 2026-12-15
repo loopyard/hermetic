@@ -22,6 +22,42 @@ defmodule Hermetic.Test.Listening do
   def replace_state(listener, fun), do: :sys.replace_state(registrar(listener), fun)
 
   @doc """
+  The listener's peers, once it has `count` of them. A client is up as
+  soon as it has its `:ready`; its server peer is among the listener's
+  only when it has read the client's `:here`, a moment later. So a test
+  that has seen its client up and wants its server peer waits for it
+  here. Raises if they are not there within 5 seconds.
+  """
+  def peers(listener, count \\ 1, tries \\ 500) do
+    case Hermetic.peers(listener) do
+      peers when length(peers) >= count ->
+        peers
+
+      peers when tries == 0 ->
+        raise "the listener has #{length(peers)} peers, not #{count}: #{inspect(peers)}"
+
+      _ ->
+        Process.sleep(10)
+        peers(listener, count, tries - 1)
+    end
+  end
+
+  @doc "The peer under `id`, once the listener has it (see `peers/2`)."
+  def whereis(listener, id, tries \\ 500) do
+    case Hermetic.whereis(listener, id) do
+      nil when tries == 0 ->
+        raise "the listener has no peer under #{inspect(id)}"
+
+      nil ->
+        Process.sleep(10)
+        whereis(listener, id, tries - 1)
+
+      pid ->
+        pid
+    end
+  end
+
+  @doc """
   Start a listener linked to nothing, as `GenServer.start/2` did when a
   listener was one process: `{:ok, pid}` or `{:error, reason}`.
   """

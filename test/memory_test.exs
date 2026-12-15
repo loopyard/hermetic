@@ -54,7 +54,7 @@ defmodule Hermetic.MemoryTest do
       assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
 
       assert %{link: :memory, role: :client} = Hermetic.info(peer)
-      [{"runner", server}] = Hermetic.peers(listener)
+      [{"runner", server}] = Hermetic.Test.Listening.peers(listener)
       assert %{link: :memory, role: :server, id: "runner"} = Hermetic.info(server)
     end
 
@@ -75,7 +75,7 @@ defmodule Hermetic.MemoryTest do
       :ok = Hermetic.monitor(peer)
       assert_receive {:hermetic, ^peer, :up}
 
-      [{_, server}] = Hermetic.peers(listener)
+      [{_, server}] = Hermetic.Test.Listening.peers(listener)
       Process.exit(server, :kill)
       assert_receive {:hermetic, ^peer, :down}, 1_000
       assert_receive {:hermetic, ^peer, :up}, 1_000

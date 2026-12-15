@@ -2,7 +2,7 @@ theory HermeticHandshake
 begin
 
 /*
-  Symbolic (Dolev-Yao) model of the Hermetic handshake, revision 3
+  Symbolic (Dolev-Yao) model of the Hermetic handshake, revision 4
   (lib/hermetic/handshake.ex: client/5, server/5, transcript/6, mac/4,
   held/4, secrets/1, replaced_frame/2, replaced?/3). References below are
   to function names in that module unless another file is named.
@@ -25,12 +25,22 @@ begin
     is unambiguous (labels hold no 0 byte, T is length-prefixed), so
     tupling is faithful.
   - Hermetic.Canonical.encode of the transcript is tupling; T is
-    {3, name, cprint, sprint, cnonce, snonce, binding}.
+    {4, name, cprint, sprint, cnonce, snonce, binding}.
   - Shapes are shape(print), a public function: anyone can compute any
     contract's shape. Server hellos are public names (docs admit they are
     public). Client hellos and instances are fresh values. Windows
     {max_casts, max_cast_bytes} are pairs of public names, each side's its
     own.
+  - After `ready` a client says one frame, the bare atom :here ('here'),
+    and only then does the server register the connection under its id
+    (Hermetic.Peer.Core's arriving, Hermetic.Listener.Registry.register/5):
+    registering is what makes it visible and what evicts an older
+    connection of the same id. The registry, ids and newest-wins are not
+    modelled here (formal/tla/Peer.tla has them); what is, is the order:
+    ServerRegistered(S, T) only after ClientHere(C, T), on the same T.
+    :here carries no proof: over TLS only the two ends of the connection
+    can put it there; over plain TCP the attacker can, as it can any
+    frame after the handshake (docs/security.md).
   - Without ROTATE every client and every server holds one long-term
     secret, created once. With IDENTITY there is no secret: mac/4 gives
     nil and proven/5 takes anything, which is a key everyone knows
@@ -54,7 +64,7 @@ macros: tb(b) = b
 #ifdef REVOUT
 macros: tr(name, pc, ps, nc, ns, b) = <name, pc, ps, nc, ns, tb(b)>
 #else
-macros: tr(name, pc, ps, nc, ns, b) = <'3', name, pc, ps, nc, ns, tb(b)>
+macros: tr(name, pc, ps, nc, ns, b) = <'4', name, pc, ps, nc, ns, tb(b)>
 #endif
 
 // The label in each MAC: "hermetic " <> side <> 0 (mac/4), with
@@ -216,13 +226,13 @@ rule Adv_read_s2c: [ !Adv(b), S2C(b, m) ] --> [ Out(m) ]
 rule C_hello:
   [ CEnd(b, C, S), !Secret(k), !Secret(ko), Fr(~nc), Fr(~hc), Fr(~inst) ]
 --[ ClientStart(C, ~nc), ClientList(C, ~nc, k, ko) ]->
-  [ C2S(b, <'hello', '3', $name, $pc, ~nc>),
+  [ C2S(b, <'hello', '4', $name, $pc, ~nc>),
     CHello(b, C, S, k, $name, $pc, ~nc, ~hc, ~inst, <$wn, $wb>) ]
 #else
 rule C_hello:
   [ CEnd(b, C, S), !Secret(k), Fr(~nc), Fr(~hc), Fr(~inst) ]
 --[ ClientStart(C, ~nc) ]->
-  [ C2S(b, <'hello', '3', $name, $pc, ~nc>),
+  [ C2S(b, <'hello', '4', $name, $pc, ~nc>),
     CHello(b, C, S, k, $name, $pc, ~nc, ~hc, ~inst, <$wn, $wb>) ]
 #endif
 
@@ -256,18 +266,20 @@ rule C_welcome_diff:
   [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, shape(pc), inst, wc)>), mc>),
     CProof(b, C, S, k, T, 'diff', wc) ]
 
-// {:ready, bytes, mac} with proven(:ready), windowed/1 and ready/3
+// {:ready, bytes, mac} with proven(:ready), windowed/1 and ready/3. Up
+// at once, and :here is the first frame the client sends
+// (Hermetic.Peer.Core's here/1).
 rule C_ready_same:
   [ CProof(b, C, S, k, T, 'same', wc),
     S2C(b, <'ready', <'nil', ws>, hmac(k, <lab('ready'), T, rmac('nil', ws)>)>) ]
---[ ClientReady(C, b, T, 'nil'), ClientWindows(C, T, wc, ws) ]->
-  [ CUp(b, C, k, T) ]
+--[ ClientReady(C, b, T, 'nil'), ClientWindows(C, T, wc, ws), ClientHere(C, T) ]->
+  [ CUp(b, C, k, T), C2S(b, 'here') ]
 
 rule C_ready_diff:
   [ CProof(b, C, S, k, T, 'diff', wc),
     S2C(b, <'ready', <shs, ws>, hmac(k, <lab('ready'), T, rmac(shs, ws)>)>) ]
---[ Neq(shs, 'nil'), ClientReady(C, b, T, shs), ClientWindows(C, T, wc, ws) ]->
-  [ CUp(b, C, k, T) ]
+--[ Neq(shs, 'nil'), ClientReady(C, b, T, shs), ClientWindows(C, T, wc, ws), ClientHere(C, T) ]->
+  [ CUp(b, C, k, T), C2S(b, 'here') ]
 
 #ifdef OLDREFUSAL
 // Control: the code before the fix. A bare {:refused, :replaced} after the
@@ -308,7 +320,7 @@ rule S_welcome:
   let T = tr(name, pc, $ps, nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '3', name, pc, nc>) ]
+    C2S(b, <'hello', '4', name, pc, nc>) ]
 --[ ServerSentWelcome(S, T, S), ServerUsesKey(S, T, k) ]->
   [ S2C(b, <'welcome', $ps, S, ~ns, hmac(k, <lab('server'), T, S>)>),
     SWelcomed(b, S, k, T, pc, $ps) ]
@@ -317,7 +329,7 @@ rule S_welcome:
   let T = tr(name, pc, $ps, nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '3', name, pc, nc>) ]
+    C2S(b, <'hello', '4', name, pc, nc>) ]
 --[ ServerSentWelcome(S, T, $hs), ServerUsesKey(S, T, k) ]->
   [ S2C(b, <'welcome', $ps, $hs, ~ns, hmac(k, <lab('server'), T, $hs>)>),
     SWelcomed(b, S, k, T, pc, $ps) ]
@@ -325,7 +337,7 @@ rule S_welcome:
 
 #ifdef OLDPEER
 // A server still on revision 2, holding the same secret: its hello is
-// {:hello, 2, ...} and its T had no revision in it. A revision 3 client
+// {:hello, 2, ...} and its T had no revision in it. A revision 4 client
 // never says 2, but over TCP the attacker can rewrite the hello.
 rule S_welcome_revision2:
   let T2 = <name, pc, $ps, nc, ~ns, tb(b)>
@@ -357,9 +369,41 @@ rule S_ready:
   [ SProven(b, S, k, T, shs, wc) ]
 --[ ServerReady(S, T, shs), ServerWindows(S, T, wc, <$wsn, $wsb>) ]->
   [ S2C(b, <'ready', <shs, <$wsn, $wsb>>, hmac(k, <lab('ready'), T, rmac(shs, <$wsn, $wsb>)>)>),
-    SUp(b, S, k, T) ]
+    SArriving(b, S, k, T), SLive(b, S, k, T) ]
 
-// callbacks.register answered :replaced (the listener's retired runs):
+// Arriving: ready is sent, and the connection is in no registry until
+// the client's :here is read (Hermetic.Peer.Core, {:data, :here} then
+// :register). -D=NOHERE is a control only: the server registers once it
+// has sent ready, as revision 3 did, to show here_before_register fails:
+// a handshake its client gave up on registers, and evicts whoever holds
+// the id.
+#ifdef NOHERE
+rule S_here:
+  [ SArriving(b, S, k, T) ]
+--[ ServerRegistered(S, T) ]->
+  [ SUp(b, S, k, T) ]
+#endif
+
+#ifdef TLS & not NOHERE
+rule S_here:
+  [ SArriving(b, S, k, T), C2S(b, 'here') ]
+--[ ServerRegistered(S, T) ]->
+  [ SUp(b, S, k, T) ]
+#endif
+
+// Over plain TCP every frame a server reads is one the attacker hands it
+// (Net_c2s_out, Net_c2s_in), and 'here' is a constant it knows: so the
+// server takes it from the attacker, which is the same set of runs and
+// spares each proof a search through every client that could have said
+// it (relay_then_speak_tcp did not finish with that in the way).
+#ifdef not TLS & not NOHERE
+rule S_here:
+  [ SArriving(b, S, k, T), In('here') ]
+--[ ServerRegistered(S, T) ]->
+  [ SUp(b, S, k, T) ]
+#endif
+
+// callbacks.admit answered :replaced (the listener's retired runs):
 // the server refuses under replaced_with_proof/3.
 #ifdef OLDREFUSAL
 rule S_refuse_replaced:
@@ -373,7 +417,12 @@ rule S_refuse_replaced:
   [ S2C(b, <'refused', 'replaced', hmac(k, <lab('refused'), T, 'replaced'>)>) ]
 #endif
 
-// A live connection replaced by a newer one. The server sends
+// A live connection replaced by a newer one (or one whose run was
+// retired between ready and :here: the same frame). The code says it
+// only once it has read :here; here a server may say it at any time
+// after ready (SLive). That is more than the code does, so what is
+// proved of a client's stop is proved of the code, and the proofs don't
+// have to go through :here, which over TCP anyone can write. The server sends
 // replaced_frame/2, {:replaced, mac(:replaced, T, "")} with T from that
 // connection's handshake; the client stops for good only if replaced?/3
 // holds (Hermetic.Peer's arrived({:replaced, mac}, _)). A bare or bad frame
@@ -382,7 +431,7 @@ rule S_refuse_replaced:
 #ifdef OLDLIVE
 // Control: the code before the fix, a bare :replaced.
 rule S_live_replaced:
-  [ SUp(b, S, k, T) ]
+  [ SLive(b, S, k, T) ]
 --[ ServerReplacedLive(S, T) ]->
   [ S2C(b, 'replaced') ]
 
@@ -392,7 +441,7 @@ rule C_live_replaced:
   [ ]
 #else
 rule S_live_replaced:
-  [ SUp(b, S, k, T) ]
+  [ SLive(b, S, k, T) ]
 --[ ServerReplacedLive(S, T) ]->
   [ S2C(b, <'replaced', hmac(k, <lab('replaced'), T, 'empty'>)>) ]
 
@@ -418,6 +467,11 @@ lemma exec_same: exists-trace
 lemma exec_diff: exists-trace
   "Ex C S b T shs #i #j. ClientReady(C, b, T, shs) @i & ServerReady(S, T, shs) @j
      & not (shs = 'nil') & not (Ex #r. Reveal() @r)"
+
+lemma exec_here: exists-trace
+  "Ex C S b T #i #j #k. ClientReady(C, b, T, 'nil') @i & ClientHere(C, T) @i
+     & ServerReady(S, T, 'nil') @j & ServerRegistered(S, T) @k & #i < #k
+     & not (Ex #r. Reveal() @r)"
 
 // ---------------------------------------------------------------- claims
 
@@ -508,6 +562,16 @@ lemma stop_no_replay:
   "All C C2 T #i #i2. ClientStops(C, T) @i & ClientStops(C2, T) @i2 ==>
      (#i = #i2) | (Ex #r. Reveal() @r)"
 
+// A server registers a connection (and so evicts an older one of its id)
+// only after the client that finished this very handshake (same T) said
+// :here on it. So a handshake its client gave up on never registers.
+// Holds over TLS. Expected to FAIL over TCP: :here carries no proof and
+// the attacker can put it on the wire, as it can any later frame.
+// -D=NOHERE is the control: registering at ready fails over TLS too.
+lemma here_before_register:
+  "All S T #i. ServerRegistered(S, T) @i ==>
+     (Ex C #j. ClientHere(C, T) @j & #j < #i) | (Ex #r. Reveal() @r)"
+
 #ifdef TLS
 
 // Claim 5 (TLS): a server never completes a handshake on a connection
@@ -538,7 +602,7 @@ lemma relay_then_speak_tcp: exists-trace
 
 // ---------------------------------------------------------------- revision
 // The revision is in T, so a welcome made by a server on another revision
-// (here 2, whose T had none) is never taken by a revision 3 client, even
+// (here 2, whose T had none) is never taken by a revision 4 client, even
 // when the attacker rewrites the hello's revision and both hold the
 // secret. -D=REVOUT (T without the revision) is the control: it fails.
 
@@ -640,6 +704,10 @@ lemma identity_live_replaced_authentic:
   "All C T #i. ClientStopsLive(C, T) @i ==>
      (Ex S #j. ServerReplacedLive(S, T) @j & #j < #i)
      | (Ex S #r. RevealCert(S, 'server') @r)"
+
+lemma identity_here_before_register:
+  "All S T #i. ServerRegistered(S, T) @i ==>
+     (Ex C #j. ClientHere(C, T) @j & #j < #i) | (Ex C #r. RevealCert(C, 'client') @r)"
 
 lemma identity_app_data_origin:
   "All S T m #i. ServerRecvApp(S, T, m) @i ==>
