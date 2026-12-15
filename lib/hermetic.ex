@@ -300,8 +300,11 @@ defmodule Hermetic do
   """
   @spec cast(peer(), message()) :: :ok | {:error, reason()}
   def cast(peer, message) do
+    # The peer takes it only before `by`, and this waits a second past
+    # that, as call/3 does: one taken just before `by` and answered a
+    # moment later is :ok here, never :timeout and then handed back.
     by = now() + @cast_ms
-    safely(fn -> GenServer.call(peer, {:cast, message, by}, @cast_ms) end)
+    safely(fn -> GenServer.call(peer, {:cast, message, by}, @cast_ms + 1_000) end)
   end
 
   @doc """

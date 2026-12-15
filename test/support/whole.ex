@@ -351,7 +351,9 @@ defmodule Hermetic.Test.Whole.Ledger do
               nil
 
             odd ->
-              "casts handed back by #{inspect(pid)} that cast/2 never said :ok to: #{inspect(odd)}"
+              said = for n <- odd, do: {n, by_n[n] && Map.take(by_n[n], [:sender, :result])}
+
+              "casts handed back by #{inspect(pid)} that cast/2 never said :ok to: #{inspect(said)}"
           end
         ]
       end)

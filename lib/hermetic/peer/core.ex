@@ -594,8 +594,12 @@ defmodule Hermetic.Peer.Core do
     end
   end
 
+  # `by` is when the peer stops taking a cast: at it, nothing is left, and
+  # it is late (as a call or a sync is). Its caller waits a second past it
+  # (Hermetic.cast/2), so one taken just before is answered :ok in time,
+  # and one refused is never sent: told either way, once.
   defp on({:request, from, {:cast, message, by}, now}, core) do
-    late = by < now
+    late = by <= now
 
     case outgoing(core, :cast, message) do
       {:ok, _} when late ->
