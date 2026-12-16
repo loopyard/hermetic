@@ -2,6 +2,8 @@
 
 `handshake.spthy` models the revision 5 handshake in `lib/hermetic/handshake.ex` (`client/4`, `server/4`: a hello with the handshake revisions the client speaks, the protocol's name, the versions of it the client speaks and the largest frame it reads, a welcome with the revision and the version picked, the revisions and versions the server speaks and the largest frame it reads, proof, ready with both sides' windows, the `:replaced` refusal after the proof, and `{:replaced, mac}` on a live connection, each under its own MAC; then the client's `:here`, which is what lets the server register the connection) against a Dolev-Yao attacker. `./run.sh` checks every lemma on its own and exits 1 if any verdict differs from the expected one. It writes logs and traces to `out/`, and `summary.txt` is the last run. Attack traces are described in `ATTACKS.md`.
 
+**What "stops for good" means now.** The model's comments and some lemma descriptions say a client "stops for good" on a `:replaced` refusal or a live `{:replaced, mac}`. Since #79 a replaced client does not stop: it backs off and dials again, and the listener turns it away while the newer connection holds the id. The lemmas still say what matters: only the server, under its proof, can make a client give way. Read "stops for good" as "gives way to the newer connection".
+
 ## How it is tied to the code
 
 `test/handshake_model_test.exs` runs with `mix test` and fails when the model and the code drift apart:
