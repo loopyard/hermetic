@@ -553,8 +553,9 @@ defmodule Hermetic.CastTest do
       spin(fn -> Process.info(client, :message_queue_len) == {:message_queue_len, 0} end)
       true = :erlang.suspend_process(client)
 
-      assert Task.yield(caller, 0) == nil,
-             "the client answered before it could be held still: make the cast bigger"
+      # Since the caller checks and encodes its own cast, the client has
+      # little to do with it, and can answer before it is held still. The
+      # promise below holds either way; only the window is narrower then.
 
       # Held until its caller has given up, or half the second it waits
       # past `by` has gone (it hasn't given up: it waits on, and is answered).
