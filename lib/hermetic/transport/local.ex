@@ -130,9 +130,12 @@ defmodule Hermetic.Transport.Local do
     end
   end
 
+  # Held by a listener that is still alive: a registration outlives its
+  # holder for a moment, until the registry hears it has gone, and a dead
+  # holder's socket is closed.
   defp held_here(path) do
     with {:ok, id} <- file(path),
-         [_ | _] <- Registry.lookup(Hermetic.Local, id) do
+         true <- Enum.any?(Registry.lookup(Hermetic.Local, id), &Process.alive?(elem(&1, 0))) do
       {:error, {:in_use, path}}
     else
       _ -> :ok

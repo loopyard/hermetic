@@ -155,7 +155,9 @@ defmodule Hermetic.Listener do
 
   defp start(options, asked, until, again) do
     case start_tree(options) do
-      {:error, :eaddrinuse} = taken ->
+      # A port or an address says :eaddrinuse; a :local path, {:in_use, path}.
+      {:error, reason} = taken
+      when reason == :eaddrinuse or (is_tuple(reason) and elem(reason, 0) == :in_use) ->
         now = System.monotonic_time(:millisecond)
         going = going(asked)
 
