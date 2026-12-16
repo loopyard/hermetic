@@ -414,11 +414,13 @@ defmodule Hermetic.FuzzTest do
     end
   end
 
+  # Handlers run in their own processes, after the frame is read: the
+  # first may come a moment after the fuzzer is done, on a slow machine.
   defp reached(acc) do
     receive do
       {:reached, message} -> reached([message | acc])
     after
-      0 -> acc
+      if(acc == [], do: 5_000, else: 0) -> acc
     end
   end
 
