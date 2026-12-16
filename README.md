@@ -314,6 +314,10 @@ Plain TCP is still there for a network that already encrypts, and for watching t
 
 ## Sharp edges
 
+### Messages, not files
+
+Every message is held whole in memory on both sides, and is at most `max_frame_bytes` (1 MB by default; raise it if you need to). A bigger one is refused before it is sent. For files and anything without a size you know, send a URL or open a socket of its own. [docs/limits.md](docs/limits.md) lists every bound, what happens at it, and the sizes that work in practice.
+
 ### Plain TCP is not encrypted
 
 The secret proves who answered when the connection opened. Someone on the path can still read everything after, and take over the connection. Only claim `:network_encrypts` when it is true.
