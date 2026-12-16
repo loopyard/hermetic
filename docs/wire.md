@@ -729,6 +729,7 @@ closes the connection as `:not_an_envelope`.
 | A 65th message said to come in parts while 64 are not yet whole | closes (`:overloaded`) |
 | A part when no message is coming in parts, an empty one, or one longer than what the message still needs; a length that is not an integer of at least 1 | closes (`:not_an_envelope`) |
 | Bytes that are not one ETF term, a compressed term, or an atom it doesn't know in the envelope itself | closes (`:not_a_term`, `:compressed`) |
+| A frame over 64 KB that is not a tuple of atoms, integers and binaries (every envelope above that can be that big is one) | closes (`:not_an_envelope`) without decoding it, so it can't grow 16 times in memory first |
 | Any term not in the table above, a field of the wrong kind (a `ref` that is not an integer, a message or a reply that is not a binary, a `left` that is negative or not an integer or `nil`), `:here` again, `{:replaced, _}` sent to a server | closes (`:not_an_envelope`) |
 | A cast out of order, a heartbeat whose `sent` is wrong | closes (`:gap`) |
 | Casts past the window | closes (`:overloaded`) |

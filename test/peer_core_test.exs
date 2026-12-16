@@ -1208,6 +1208,13 @@ defmodule Hermetic.PeerCoreTest do
       end
     end
 
+    test "a big frame that is not a flat tuple ends the connection undecoded (#48)" do
+      bomb = :erlang.term_to_binary(List.duplicate([], 100_000))
+      {core, effects} = Core.handle(up(:server), {:data, bomb, 0})
+      assert ended(effects) == [down: :not_an_envelope]
+      assert core.status == :down
+    end
+
     test "a big frame is collected after it is handled" do
       big = String.duplicate("x", 70_000)
 

@@ -7,6 +7,8 @@ defmodule Hermetic.CodecTest do
   use ExUnit.Case, async: false
   use ExUnitProperties
 
+  import Bitwise
+
   alias Hermetic.Codec
   alias Hermetic.Test.Generators
 
@@ -182,6 +184,76 @@ defmodule Hermetic.CodecTest do
 
         assert {:error, :not_plain} = Codec.message({:note, bad})
       end
+    end
+  end
+
+  describe "envelope/1 (#48)" do
+    test "a big frame that is not a flat tuple is refused, not decoded: a list of empty lists" do
+      bomb = :erlang.term_to_binary(List.duplicate([], 1_000_000))
+      assert {:error, :not_an_envelope} = Codec.envelope(bomb)
+      # What decode/1 would have made of it: 16 times its bytes.
+      {:ok, decoded} = Codec.decode(bomb)
+      assert :erts_debug.flat_size(decoded) * 8 >= 15 * byte_size(bomb)
+
+      nested = Codec.encode({:call, 1, List.duplicate([], 100_000), nil})
+      assert {:error, :not_an_envelope} = Codec.envelope(nested)
+    end
+
+    property "every big envelope Hermetic makes decodes as decode/1 decodes it" do
+      check all(
+              message <- Generators.plain(),
+              ref <- StreamData.integer(0..(1 <<< 70)),
+              left <-
+                StreamData.one_of([StreamData.constant(nil), StreamData.integer(0..(1 <<< 40))]),
+              max_runs: 100
+            ) do
+        message = {message, :binary.copy("x", 70_000)}
+
+        for envelope <- [
+              {:call, ref, message, left},
+              {:reply, ref, message},
+              {:cast, ref, message}
+            ] do
+          frame = Codec.frame(envelope)
+          assert byte_size(frame) > 65_536
+          assert Codec.envelope(frame) == Codec.decode(frame)
+        end
+      end
+    end
+
+    test "atoms and integers in every form they are written in are taken" do
+      bytes = <<109, 70_000::32>> <> :binary.copy("x", 70_000)
+
+      for element <- [
+            <<119, 4, "call">>,
+            <<115, 4, "call">>,
+            <<118, 4::16, "call">>,
+            <<100, 4::16, "call">>,
+            <<97, 7>>,
+            <<98, -7::32>>,
+            <<110, 9, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1>>
+          ] do
+        frame = <<131, 104, 2>> <> element <> bytes
+        assert {:ok, {_, _}} = Codec.envelope(frame)
+      end
+    end
+
+    test "a big frame with anything after its tuple, or short of it, is refused" do
+      frame = Codec.frame({:cast, 1, :binary.copy("x", 70_000)})
+      assert {:error, :not_an_envelope} = Codec.envelope(frame <> <<106>>)
+
+      assert {:error, :not_an_envelope} =
+               Codec.envelope(binary_part(frame, 0, byte_size(frame) - 1))
+
+      # A cast is three elements: said to be four, it is short of one.
+      assert {:error, :not_an_envelope} =
+               Codec.envelope(<<131, 104, 4>> <> binary_part(frame, 3, byte_size(frame) - 3))
+    end
+
+    test "a small frame is decoded as decode/1 decodes it, whatever it is" do
+      small = :erlang.term_to_binary(List.duplicate([], 1_000))
+      assert Codec.envelope(small) == Codec.decode(small)
+      assert Codec.envelope(<<1, 2, 3>>) == {:error, :not_a_term}
     end
   end
 

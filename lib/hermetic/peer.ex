@@ -145,6 +145,7 @@ defmodule Hermetic.Peer do
   require Logger
 
   alias Hermetic.{Codec, Handler, Handshake, Options, Running, Transport}
+  alias Hermetic.Listener.Budget
   alias Hermetic.Peer.{Core, Inbox, Writer}
   alias Hermetic.Transport.Frames
 
@@ -310,6 +311,9 @@ defmodule Hermetic.Peer do
       tags: %{},
       handlers: %{},
       pids: %{},
+      # The bytes each handler holds of its listener's budget
+      # (Hermetic.Listener.Budget); a client's peer has no budget.
+      held: %{},
       # Events an effect gave rise to, taken once the effects are done;
       # and how the callback that is running is to return.
       next: [],
@@ -416,14 +420,23 @@ defmodule Hermetic.Peer do
     end
   end
 
+  # Its bytes are taken from the listener's budget first; with none
+  # left, the core is told, and turns the call away.
   defp effect({:start_handler, handler, ref, name, bytes}, state) do
-    task = answer(state, ref, name, bytes)
+    case Budget.take(state.opts.budget, byte_size(bytes)) do
+      :ok ->
+        task = answer(state, ref, name, bytes)
 
-    %{
-      state
-      | handlers: Map.put(state.handlers, task.ref, handler),
-        pids: Map.put(state.pids, handler, task.pid)
-    }
+        %{
+          state
+          | handlers: Map.put(state.handlers, task.ref, handler),
+            pids: Map.put(state.pids, handler, task.pid),
+            held: Map.put(state.held, handler, byte_size(bytes))
+        }
+
+      {:error, :busy} ->
+        follow(state, {:over_budget, {:call, handler}})
+    end
   end
 
   # It is forgotten when it has gone (its :DOWN).
@@ -436,16 +449,24 @@ defmodule Hermetic.Peer do
     state
   end
 
+  # A cast's bytes are taken from the listener's budget as a call's
+  # are, and given back when the inbox has handled it.
   defp effect({:inbox, {:cast, seq, bytes}}, state) do
-    meta = Hermetic.Telemetry.handler_meta(state.core)
-    name = Codec.named(bytes)
-    Inbox.cast(state.inbox, seq, name, bytes, peer(state), meta)
-    %{state | casting: :queue.in({seq, name}, state.casting)}
+    case Budget.take(state.opts.budget, byte_size(bytes)) do
+      :ok ->
+        meta = Hermetic.Telemetry.handler_meta(state.core)
+        name = Codec.named(bytes)
+        Inbox.cast(state.inbox, seq, name, bytes, peer(state), meta)
+        %{state | casting: :queue.in({seq, name, byte_size(bytes)}, state.casting)}
+
+      {:error, :busy} ->
+        follow(state, {:over_budget, :cast})
+    end
   end
 
   defp effect({:inbox, {:skip, seq}}, state) do
     Inbox.skip(state.inbox, seq)
-    %{state | casting: :queue.in({seq, nil}, state.casting)}
+    %{state | casting: :queue.in({seq, nil, 0}, state.casting)}
   end
 
   defp effect({:tell, pids, what}, state) do
@@ -522,8 +543,12 @@ defmodule Hermetic.Peer do
   end
 
   # Forgotten before it is stopped: its :DOWN is then no one's.
-  defp effect(:kill_inbox, state),
-    do: %{stop_child(state, state.inbox) | inbox: nil, casting: :queue.new()}
+  # What its casts held is given back.
+  defp effect(:kill_inbox, state) do
+    held = Enum.sum(for {_seq, _name, bytes} <- :queue.to_list(state.casting), do: bytes)
+    :ok = Budget.give(state.opts.budget, held)
+    %{stop_child(state, state.inbox) | inbox: nil, casting: :queue.new()}
+  end
 
   defp effect(:kill_writer, state), do: %{stop_child(state, state.writer) | writer: nil}
 
@@ -1030,7 +1055,7 @@ defmodule Hermetic.Peer do
   defp info({:cast_timeout, clock} = tag, state) do
     name =
       case :queue.peek(state.casting) do
-        {:value, {_seq, name}} -> name
+        {:value, {_seq, name, _bytes}} -> name
         :empty -> nil
       end
 
@@ -1038,7 +1063,13 @@ defmodule Hermetic.Peer do
   end
 
   defp info({:handled, inbox, seq, complaint}, %{inbox: inbox} = state),
-    do: done(step(%{state | casting: handled(state.casting, seq)}, {:handled, seq, complaint}))
+    do:
+      done(
+        step(
+          %{state | casting: handled(state.casting, seq, state.opts.budget)},
+          {:handled, seq, complaint}
+        )
+      )
 
   defp info({:handled, _inbox, _seq, _complaint}, state), do: {:noreply, state}
 
@@ -1158,23 +1189,33 @@ defmodule Hermetic.Peer do
   # with it.
   defp answered(state, ref, frame, complaint) do
     Process.demonitor(ref, [:flush])
-    {handler, handlers} = Map.pop!(state.handlers, ref)
-    state = %{state | handlers: handlers, pids: Map.delete(state.pids, handler)}
+    {handler, state} = forget_handler(state, ref)
     step(state, {:answer, handler, frame, complaint})
   end
 
   defp handler_down(state, ref) do
-    {handler, handlers} = Map.pop!(state.handlers, ref)
-    state = %{state | handlers: handlers, pids: Map.delete(state.pids, handler)}
+    {handler, state} = forget_handler(state, ref)
     step(state, {:handler_down, handler})
   end
 
+  # A handler that has ended holds nothing of the budget any more.
+  defp forget_handler(state, ref) do
+    {handler, handlers} = Map.pop!(state.handlers, ref)
+    {held, holding} = Map.pop(state.held, handler, 0)
+    :ok = Budget.give(state.opts.budget, held)
+    {handler, %{state | handlers: handlers, pids: Map.delete(state.pids, handler), held: holding}}
+  end
+
   # Handed to the inbox in order and handled in order: those up to `seq`
-  # are done.
-  defp handled(casting, seq) do
+  # are done, and give back what they held.
+  defp handled(casting, seq, budget) do
     case :queue.peek(casting) do
-      {:value, {done, _name}} when done <= seq -> handled(:queue.drop(casting), seq)
-      _ -> casting
+      {:value, {done, _name, bytes}} when done <= seq ->
+        :ok = Budget.give(budget, bytes)
+        handled(:queue.drop(casting), seq, budget)
+
+      _ ->
+        casting
     end
   end
 

@@ -420,7 +420,7 @@ defmodule Hermetic.Listener.Registrar do
   use GenServer
 
   alias Hermetic.{Peer, Transport}
-  alias Hermetic.Listener.{Addresses, Admission, Registry}
+  alias Hermetic.Listener.{Addresses, Admission, Budget, Registry}
 
   @spec start_link({Hermetic.Options.t(), pid()}) :: GenServer.on_start()
   def start_link({options, sup}),
@@ -463,11 +463,17 @@ defmodule Hermetic.Listener.Registrar do
         {:ok, _} =
           Elixir.Registry.register(Hermetic.Listening, Hermetic.Listener.asked(opts), sup)
 
+        # What all its peers hold of their clients' calls and casts,
+        # held to max_listener_bytes (Budget). This process owns its
+        # table, and gives back what a peer held when it goes.
+        budget = Budget.new(opts.max_listener_bytes)
+
         state = %{
           listen: listen,
           sup: sup,
           grace: grace(opts),
-          peer: %{given | listener: self(), role: :server},
+          peer: %{given | listener: self(), role: :server, budget: budget},
+          budget: budget,
           # A peer is given this long to stop: its handlers' grace, and
           # a little for itself.
           peer_shutdown: Peer.shutdown(opts),
@@ -485,7 +491,8 @@ defmodule Hermetic.Listener.Registrar do
             protocol: opts.protocol,
             max_peers: opts.max_peers,
             max_handshakes: opts.max_handshakes,
-            max_peers_per_address: opts.max_peers_per_address
+            max_peers_per_address: opts.max_peers_per_address,
+            max_listener_bytes: opts.max_listener_bytes
           },
           accepted: 0,
           turned_away: 0
@@ -542,6 +549,7 @@ defmodule Hermetic.Listener.Registrar do
       Map.merge(state.info, %{
         peers: MapSet.size(state.watched),
         handshakes: Admission.size(state.admission),
+        held_bytes: Budget.used(state.budget),
         accepted: state.accepted,
         turned_away: state.turned_away
       })
@@ -586,6 +594,8 @@ defmodule Hermetic.Listener.Registrar do
 
   @impl true
   def handle_info({:DOWN, _ref, :process, pid, _}, state) do
+    :ok = Budget.gone(state.budget, pid)
+
     state = %{
       state
       | watched: MapSet.delete(state.watched, pid),

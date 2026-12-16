@@ -117,6 +117,50 @@ defmodule Hermetic.Codec do
     end
   end
 
+  # Past this many bytes a frame is decoded only if it is a flat envelope.
+  @flat 65_536
+
+  @doc """
+  Decode a frame the connection read into its envelope, as `decode/1`
+  does, except that one over 64 KB must be what every big envelope is
+  (a call, a reply, a cast: its message is bytes of its own): a tuple of
+  atoms, integers and binaries. Anything else is
+  `{:error, :not_an_envelope}`, and is not decoded.
+
+  `binary_to_term` makes a term up to 16 times its bytes (a list of
+  empty lists), and the process decoding it holds more again while it
+  does: about 37 times, for a 6 MB frame. A tuple of atoms, integers and
+  binaries can't grow so: its binaries are its bytes. So a frame the
+  connection's own process would only refuse once decoded, of up to
+  `max_frame_bytes:`, can't take gigabytes there first.
+  """
+  @spec envelope(binary()) ::
+          {:ok, term()} | {:error, :not_a_term | :compressed | :not_an_envelope}
+  def envelope(frame) when byte_size(frame) <= @flat, do: decode(frame)
+
+  def envelope(<<131, 104, arity, rest::binary>> = frame) do
+    if flat?(rest, arity), do: decode(frame), else: {:error, :not_an_envelope}
+  end
+
+  def envelope(_frame), do: {:error, :not_an_envelope}
+
+  # `n` elements, each an atom, an integer or a binary, and nothing after.
+  defp flat?(:error, _n), do: false
+  defp flat?(<<>>, 0), do: true
+  defp flat?(_rest, 0), do: false
+  defp flat?(rest, n), do: flat?(skip(rest), n - 1)
+
+  # What follows the one element at the start, or :error. Atoms: SMALL_ATOM_UTF8, SMALL_ATOM, ATOM_UTF8, ATOM.
+  defp skip(<<tag, len, _::binary-size(len), rest::binary>>) when tag in [119, 115], do: rest
+  defp skip(<<tag, len::16, _::binary-size(len), rest::binary>>) when tag in [118, 100], do: rest
+  # Integers: SMALL_INTEGER, INTEGER, SMALL_BIG.
+  defp skip(<<97, _, rest::binary>>), do: rest
+  defp skip(<<98, _::32, rest::binary>>), do: rest
+  defp skip(<<110, len, _sign, _::binary-size(len), rest::binary>>), do: rest
+  # Binaries: BINARY.
+  defp skip(<<109, len::32, _::binary-size(len), rest::binary>>), do: rest
+  defp skip(_other), do: :error
+
   @doc """
   Decode a frame into an envelope term: `{:ok, term}`, or
   `{:error, :not_a_term}`, or `{:error, :compressed}` for a compressed
