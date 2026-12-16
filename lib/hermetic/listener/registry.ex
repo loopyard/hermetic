@@ -8,7 +8,10 @@ defmodule Hermetic.Listener.Registry do
   #
   #   * `{:replace, old_pid, old_reaper}`: tell `old_pid` it was replaced
   #     (`:replaced`), and `old_reaper` (when not nil) to stop its handlers
-  #     now (`:reap`)
+  #     now. `Hermetic.Listener` registers every peer with nil there: a
+  #     peer stops its own handlers as it hears it was replaced, since it
+  #     is never stuck in a write. The slot is kept because the laws in
+  #     laws/registry_laws_test.exs are stated over it.
   #   * `{:monitor, pid}`: monitor `pid`, and call `down/2` when it goes
   #   * `{:forget_after, id, mark}`: call `forget(registry, id, mark)` once
   #     the id has been away for the grace
@@ -65,8 +68,8 @@ defmodule Hermetic.Listener.Registry do
   end
 
   @doc """
-  `pid` under `id`, with its handlers' `reaper` and its client's
-  `instance`. A run already replaced under `id` is `{:error, :replaced,
+  `pid` under `id`, with `reaper` (a process to stop its handlers when
+  it is replaced, or nil; see the moduledoc) and its client's `instance`. A run already replaced under `id` is `{:error, :replaced,
   registry}`, the registry unchanged. Otherwise any other peer under `id`
   is replaced.
   """
@@ -82,8 +85,7 @@ defmodule Hermetic.Listener.Registry do
     {reg, effects} =
       case Map.get(reg.ids, id) do
         old when is_pid(old) and old != pid ->
-          # Its handlers go at once, through its reaper: the old peer may
-          # be stuck in a send and not hear :replaced for a while.
+          # Its reaper, if it was given one, is told too.
           {old_reaper, old_instance} =
             case Map.get(reg.pids, old) do
               {_id, old_reaper, old_instance} -> {old_reaper, old_instance}

@@ -172,9 +172,9 @@ defmodule Hermetic.SoakTest do
 
     settled =
       Leaks.until(15_000, fn ->
-        counts = counts()
+        counts = counts(driver)
         if counts == steady, do: counts
-      end) || counts()
+      end) || counts(driver)
 
     count_problems =
       for key <- [:procs, :ports, :ets], settled[key] != steady[key] do
@@ -278,16 +278,33 @@ defmodule Hermetic.SoakTest do
     :exit, _ -> nil
   end
 
-  # Processes, ports and ETS tables now, once nothing is in flight.
-  defp counts,
+  # Processes, ports and ETS tables now, once nothing is in flight. The
+  # driver's watches are left out: it watches server peers as it picks
+  # them, so after the chaos it holds one for each live peer it called,
+  # and before it, none. Those are its, not Hermetic's leaving.
+  defp counts(driver),
     do: %{
-      procs: length(Process.list()),
+      procs: length(Process.list()) - length(watches_of(driver)),
       ports: length(Port.list()),
       ets: length(:ets.all())
     }
 
+  defp watches_of(driver) do
+    for pid <- Process.list(),
+        {:dictionary, d} <- [Process.info(pid, :dictionary)],
+        d[:"$initial_call"] == {Hermetic.Watch, :init, 1},
+        match?(%{watcher: ^driver}, safe_state(pid)),
+        do: pid
+  end
+
+  defp safe_state(pid) do
+    :sys.get_state(pid, 1_000)
+  catch
+    :exit, _ -> nil
+  end
+
   # Every worker's client up and the driver idle: the counts then.
-  defp settled_counts(workers, _driver) do
+  defp settled_counts(workers, driver) do
     ups =
       for w <- workers do
         send(w, {:status, self()})
@@ -299,7 +316,7 @@ defmodule Hermetic.SoakTest do
         end
       end
 
-    if Enum.all?(ups, &(&1 == :up)), do: counts()
+    if Enum.all?(ups, &(&1 == :up)), do: counts(driver)
   end
 
   # ---- sampling ----
@@ -659,7 +676,12 @@ defmodule Hermetic.SoakTest do
   # is asked.
   defp settle(w, deadline, tried) do
     w = collect(w)
-    w = if Process.alive?(hd(w.clients)), do: w, else: dial(w)
+    # A client of its id that can still come up: one running and not
+    # replaced. The newest can be replaced and the last of the others
+    # killed (an older run, down when the newest came in and so never
+    # retired, takes the id back, and is then killed): then none can.
+    can? = fn c -> Process.alive?(c) and Hermetic.Test.Peers.info(c).status != :replaced end
+    w = if Enum.any?(w.clients, can?), do: w, else: dial(w)
     live = Enum.filter(w.clients, &Process.alive?/1)
     statuses = Enum.map(live, &Hermetic.Test.Peers.info(&1).status)
     up = Enum.count(statuses, &(&1 == :up))

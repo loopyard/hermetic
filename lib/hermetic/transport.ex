@@ -17,10 +17,19 @@ defmodule Hermetic.Transport do
   one. Sockets run in `active: :once`: a peer reads one frame, then asks
   for the next, so a flood waits in the kernel instead of in its mailbox.
 
+  Once the handshake is done, a link that implements `c:stream/1` (TCP,
+  TLS and `:local` do) carries the same bytes as they come instead of
+  whole frames, and the peer finds the frames in them itself. A frame is
+  then written a slice of 64 KB at a time, and read as its bytes arrive:
+  a big frame on a slow link that is moving is neither cut off by
+  `send_timeout:` nor taken for a dead connection. The bytes on the wire
+  are the same either way.
+
   A write that cannot finish in `send_timeout:` (default: `dead_after_ms:`,
   45 s) closes the socket, so a peer whose other end stopped reading is
-  not stuck in a write forever. A listener queues up to `backlog:` (1,024)
-  connections not yet accepted.
+  not stuck in a write forever. Over a link that streams, that is a limit
+  on each slice of a frame, not on the whole frame. A listener queues up
+  to `backlog:` (1,024) connections not yet accepted.
 
   Names resolve to IPv4 when they have an IPv4 address and to IPv6
   otherwise, so a name with only an IPv6 address (Fly's `*.internal`)
@@ -117,7 +126,7 @@ defmodule Hermetic.Transport do
   """
   @callback handshake(socket(), timeout()) :: {:ok, socket()} | {:error, reason()}
 
-  @doc "Write one frame."
+  @doc "Write one frame; after `c:stream/1`, the bytes as given."
   @callback send(socket(), iodata()) :: :ok | {:error, reason()}
 
   @doc "Read one frame, passively."
@@ -126,7 +135,10 @@ defmodule Hermetic.Transport do
   @doc "Close a connection or a listening socket."
   @callback close(socket()) :: :ok | {:error, reason()}
 
-  @doc "Deliver the next frame as a message, once (`active: :once`)."
+  @doc """
+  Deliver the next frame as a message, once (`active: :once`); after
+  `c:stream/1`, the next bytes that came, however many.
+  """
   @callback next(socket()) :: :ok | {:error, reason()}
 
   @doc "Make `pid` the process its messages go to."
@@ -164,7 +176,22 @@ defmodule Hermetic.Transport do
   """
   @callback options() :: [atom()]
 
-  @optional_callbacks unlisten: 1, handshake: 2, binding: 1, identity: 1, options: 0
+  @doc """
+  From now on, carry bytes as they come rather than whole frames
+  (`packet: :raw`): `send/2` writes what it is given, and a message
+  delivered by `next/1` holds whatever bytes came. Bytes already read and
+  not yet delivered are kept, and delivered as bytes. Called once, when
+  the handshake is done. A link without it carries whole frames to the
+  end, and a frame is then written in one piece.
+  """
+  @callback stream(socket()) :: :ok | {:error, reason()}
+
+  @optional_callbacks unlisten: 1,
+                      handshake: 2,
+                      binding: 1,
+                      identity: 1,
+                      options: 0,
+                      stream: 1
 
   @links %{tcp: TCP, tls: TLS, local: Local, memory: InMemory}
 
@@ -263,9 +290,20 @@ defmodule Hermetic.Transport do
   @spec handshaking(t(), pos_integer()) :: :ok | {:error, reason()}
   def handshaking(%__MODULE__{mod: mod, socket: s}, bytes), do: mod.cap(s, bytes)
 
-  @doc "Once the handshake is done, frames may be up to `bytes` (`max_frame_bytes:`)."
-  @spec handshaken(t(), pos_integer()) :: :ok | {:error, reason()}
-  def handshaken(%__MODULE__{mod: mod, socket: s}, bytes), do: mod.cap(s, bytes)
+  @doc """
+  The handshake is done. A link that streams (`c:stream/1`) carries
+  bytes from now on, and `{:stream, frames}` says so, with what finds
+  frames of up to `bytes` (`max_frame_bytes:`) in them. Any other
+  carries frames of up to `bytes`, and says `:frames`.
+  """
+  @spec handshaken(t(), pos_integer()) :: {:stream, term()} | :frames | {:error, reason()}
+  def handshaken(%__MODULE__{mod: mod, socket: s}, bytes) do
+    if exports?(mod, :stream, 1) do
+      with :ok <- mod.stream(s), do: {:stream, Hermetic.Transport.Frames.new(bytes)}
+    else
+      with :ok <- mod.cap(s, bytes), do: :frames
+    end
+  end
 
   @doc """
   What ties a handshake to this connection: over TLS, keying material

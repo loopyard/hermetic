@@ -42,7 +42,9 @@ timer, stop a handler, close, dial, log). Don't put a decision in `Peer`
 that could be a clause in the core: a decision there is one no unit test,
 property or trace can reach without a socket. What stays in `Peer` is what
 needs the socket, the secret or a process: dialing, the handshake and its
-proofs, the reaper, the inbox and the writer.
+proofs, finding frames in the bytes that come, and starting and stopping
+the inbox, the writer and the handlers under the peer's supervisor
+(`Hermetic.Peer.Supervisor`).
 
 ## Design rules
 
@@ -69,9 +71,12 @@ These came out of the audit. Each one fixed a real bug or a real surprise.
 - **Nothing outlives its owner.** Every helper process is linked or
   monitored and is killed on teardown. A caller that dies has its waiting
   call removed. A test that starts something asserts it is gone afterwards.
-- **Long-lived loops hibernate.** A loop that sits in a receive keeps old
-  code alive across reloads and holds its heap. The reaper and inbox loops
-  hibernate, and the peer sets `hibernate_after`.
+- **Helpers are OTP processes.** No raw `spawn` in a peer: its handlers,
+  dial and handshake are tasks under its own `Task.Supervisor`, and its
+  writer and inbox are GenServers, all under one supervisor the peer
+  starts linked, which none outlives. Each sets `hibernate_after`, so an
+  idle one gives back its heap; one that handled a big frame collects at
+  once.
 - **Secrets stay out of sight.** `format_status` scrubs secrets and keys.
   Never put one in a log line, an error reason or an exception message.
   `secret:` and `identity:` may be a function or `{m, f, a}`, called in

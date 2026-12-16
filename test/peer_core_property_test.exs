@@ -243,18 +243,19 @@ defmodule Hermetic.PeerCorePropertyTest do
     {:plain, {:data, bytes, peer.now}}
   end
 
-  defp event({:link, a, _}, _core, %{link: true}) do
-    case rem(a, 3) do
+  defp event({:link, a, _}, _core, %{link: true} = peer) do
+    case rem(a, 4) do
       0 -> {:plain, {:link_down, :closed}}
       1 -> {:plain, {:link_down, :etimedout}}
       2 -> {:plain, {:send_failed, :closed}}
+      3 -> {:plain, {:progress, peer.now}}
     end
   end
 
   defp event({:helper, a, b}, core, peer) do
     cond do
       rem(a, 4) == 0 and peer.inbox ->
-        {:plain, {:inbox_exit, if(rem(b, 2) == 0, do: :boom, else: {:shutdown, :replaced})}}
+        {:plain, {:inbox_exit, if(rem(b, 2) == 0, do: :boom, else: {:shutdown, :x})}}
 
       rem(a, 4) == 1 and peer.writer ->
         {:plain, {:writer_exit, :boom}}
@@ -326,7 +327,7 @@ defmodule Hermetic.PeerCorePropertyTest do
   defp event({:replaced, a, _}, _core, %{role: :client}) when rem(a, 4) == 0,
     do: {:plain, :replaced}
 
-  defp event({:reaper, _, _}, _core, _peer), do: {:plain, {:reaper_down, :killed}}
+  defp event({:supervisor, _, _}, _core, _peer), do: {:plain, {:supervisor_down, :killed}}
 
   defp event({:terminate, a, _}, _core, _peer),
     do: {:plain, {:terminate, Enum.at([:normal, :shutdown, {:shutdown, :x}, :boom], rem(a, 4))}}
@@ -742,7 +743,7 @@ defmodule Hermetic.PeerCorePropertyTest do
         {5, constant(:handler)},
         {2, constant(:gone)},
         {1, constant(:replaced)},
-        {1, constant(:reaper)},
+        {1, constant(:supervisor)},
         {1, constant(:terminate)},
         {4, constant(:tick)}
       ])

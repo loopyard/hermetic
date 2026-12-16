@@ -90,6 +90,10 @@ defmodule Hermetic.Transport.TCP do
   def cap(socket, size), do: :inet.setopts(socket, packet_size: size)
 
   @impl true
+  @spec stream(:gen_tcp.socket()) :: :ok | {:error, Transport.reason()}
+  def stream(socket), do: :inet.setopts(socket, packet: :raw)
+
+  @impl true
   @spec port(:gen_tcp.socket()) :: {:ok, :inet.port_number()} | {:error, Transport.reason()}
   def port(listen), do: :inet.port(listen)
 

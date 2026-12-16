@@ -4,6 +4,16 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
+### A slow link stays up; a peer's processes are OTP's (no wire change)
+
+The bytes on the wire are unchanged, and so is the revision.
+
+- A big frame on a slow link that is moving no longer ends the connection (#42). Over TCP, TLS and `:local`, bytes of a frame still arriving count as heard for `dead_after_ms:`, and a frame is written 64 KB at a time, so `send_timeout:` is a limit on each 64 KB, and no write, a heartbeat's after a big frame included, waits on more than one slice to drain. After the handshake those links carry bytes as they come (`packet: :raw`) and the peer finds the frames itself; a frame over `max_frame_bytes:` still closes the connection with `:emsgsize`.
+- `Hermetic.Transport` has a new optional callback, `stream/1`. A link without it carries whole frames, as before.
+- A peer's helpers are a supervision tree (#35): a supervisor of the peer's own, linked to it, holding a `Task.Supervisor` (call handlers, the dial, the handshake) and, while a connection is up, a writer and an inbox that are GenServers. The reaper, the go messages before each helper ran, and the read of the inbox's process dictionary are gone. A crash in one of them is reported; a peer killed outright logs its supervisor's exit. A peer whose supervisor goes stops as `{:supervisor_down, reason}` (it was `{:reaper_down, reason}`).
+- The inbox and the writer hibernate after `hibernate_after:` rather than whenever they run out of work, and collect at once after a big frame.
+- Tests: a slow link (`Hermetic.Test.SlowLink`) that a 3 MB frame takes six seconds to cross with `dead_after_ms: 2_000`, and a slow reader that an 8 MB frame takes six seconds to reach with `send_timeout: 3_000`; each fails without its half of the change.
+
 ### Handlers and versions: revision 5
 
 The wire changed. A revision 4 peer is refused `:handshake` by a revision 5 one, in either direction, and gets no call or cast through; both ends move together. Revision 5 has not run in production.

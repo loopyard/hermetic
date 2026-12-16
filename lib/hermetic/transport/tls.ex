@@ -210,6 +210,10 @@ defmodule Hermetic.Transport.TLS do
   def cap(socket, size), do: :ssl.setopts(socket, packet_size: size)
 
   @impl true
+  @spec stream(:ssl.sslsocket()) :: :ok | {:error, Transport.reason()}
+  def stream(socket), do: :ssl.setopts(socket, packet: :raw)
+
+  @impl true
   @spec port(:ssl.sslsocket()) :: {:ok, :inet.port_number()} | {:error, Transport.reason()}
   def port(listen), do: with({:ok, {_, port}} <- :ssl.sockname(listen), do: {:ok, port})
 

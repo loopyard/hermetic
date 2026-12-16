@@ -311,14 +311,6 @@ defmodule Hermetic.WireTest do
 
   # Whether the writer gets everything handed to it so far written, asked
   # of the peer until it says so (each answer is a round trip, no sleep).
-  defp written(c, tries \\ 500) do
-    cond do
-      Hermetic.Test.Peers.info(c).send_queue == 0 -> true
-      tries == 0 -> false
-      true -> written(c, tries - 1)
-    end
-  end
-
   # How long `fun` takes, in milliseconds, and what it gave.
   defp timed(fun) do
     started = System.monotonic_time(:millisecond)
@@ -419,15 +411,27 @@ defmodule Hermetic.WireTest do
 
       assert_receive {:deaf, _socket}, 2_000
 
-      # The first frame is taken by the socket, which then holds more than
-      # it can send: the writer waits in its next write from then on.
+      # The first frame goes out a slice at a time, each said written as
+      # the socket takes it. How much a socket nobody reads takes in
+      # (the kernel's buffers on both ends) is the machine's to say, and
+      # it takes it as it gets to it: the writer is held once it has got
+      # some of the frame out, so what is counted stays put from here.
       assert :ok = Hermetic.cast(c, blob)
-      assert written(c)
+      writer = :sys.get_state(c).writer
+      assert until(fn -> Hermetic.Test.Peers.info(c).send_queue < frame end)
+      :erlang.suspend_process(writer)
+      held = Hermetic.Test.Peers.info(c).send_queue
+      assert held > 0 and held < frame
       results = for _ <- 1..7, do: Hermetic.cast(c, blob)
 
-      # Five more went to the writer; the rest were told :busy, not
-      # queued, and so is a call.
-      assert results == List.duplicate(:ok, 5) ++ List.duplicate({:error, :busy}, 2)
+      # Four more went to the writer (the rest of the first is still
+      # held); the rest were told :busy, not queued.
+      assert results == List.duplicate(:ok, 4) ++ List.duplicate({:error, :busy}, 3)
+
+      # A cast that fills what room is left goes too; then a call is
+      # :busy as well.
+      overhead = frame - 1_500_000
+      assert :ok = Hermetic.cast(c, blob(frame - held - overhead))
       assert {:error, :busy} = Hermetic.call(c, :quick, 1_000)
 
       # Still answering while its writer waits on the socket.
@@ -435,6 +439,7 @@ defmodule Hermetic.WireTest do
       assert ms < 500 and info.status == :up
       assert info.send_queue == 5 * frame
       assert info.unacknowledged == 6
+      :erlang.resume_process(writer)
 
       # The writer can't finish within send_timeout: the connection ends,
       # and every cast taken is handed back, as when a peer wrote itself.

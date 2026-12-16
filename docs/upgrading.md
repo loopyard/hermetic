@@ -1,6 +1,48 @@
 # Upgrading
 
-For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part is the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part is what changed since revision 5 without changing the wire; then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+
+## Since revision 5: a slow link stays up, and a peer's processes are OTP's (no wire change)
+
+Nothing here changes the wire. A peer with these changes talks to one without them, both at revision 5: the bytes on the wire are the same.
+
+### A big frame on a slow link is no longer a dead connection
+
+Loopyard's runners send frames of up to 96 MB, some over slow uplinks. Before, both ends gave up on such a frame while its bytes were still arriving ([#42](https://github.com/loopyard/hermetic/issues/42)):
+
+| Side | Before | Now |
+|---|---|---|
+| Reading it | Heard nothing until the frame was whole. Past `dead_after_ms:` it went down as `:silent` | Bytes of a frame still arriving count as heard. `dead_after_ms:` is how long nothing at all arrives |
+| Writing it | The whole frame was one write. The next write, a heartbeat's, waited for all of it to drain, and past `send_timeout:` the connection went down as `{:send, :timeout}` | A frame is written 64 KB at a time. `send_timeout:` is spent on each 64 KB: no write waits on more than one slice to drain |
+
+So at the defaults a 96 MB frame no longer has to cross in 45 seconds; a link that moves 64 KB in 45 seconds keeps it going. What is still cut off: a reader that takes nothing for `send_timeout:`, and a link on which nothing arrives for `dead_after_ms:`. Nothing to change in your code. If you raised `dead_after_ms:` or `send_timeout:` only so big frames would get through, you can lower them again.
+
+This holds over TCP, TLS and `:local`. Once the handshake is done each of them is switched to carry bytes as they come (`packet: :raw`), and the peer finds the 4-byte-length frames in them itself; a frame over `max_frame_bytes:` still closes the connection, still with `:emsgsize`, now as soon as its length arrives. `:memory` carries whole frames as before.
+
+A transport of your own (`transport: SomeModule`) can do the same by implementing the new optional callback `Hermetic.Transport.stream/1`: from then on `send/2` writes what it is given and a message delivered by `next/1` holds whatever bytes came. One without it carries whole frames, as before, and does not get the two changes above.
+
+### A peer's processes are a supervision tree
+
+A peer used to spawn its helpers by hand and keep them in check with a "reaper" process of its own ([#35](https://github.com/loopyard/hermetic/issues/35)). Now:
+
+```
+Hermetic.Peer                 the process you call
+└─ Hermetic.Peer.Supervisor   linked to the peer; goes with it however it goes
+   ├─ Task.Supervisor         a task per call handler, and the dial or the handshake
+   ├─ Hermetic.Peer.Writer    a GenServer, while a connection is up
+   └─ Hermetic.Peer.Inbox     a GenServer, while a connection is up
+```
+
+What an application sees of that:
+
+| Before | Now |
+|---|---|
+| A peer killed outright (`Process.exit(peer, :kill)`) took its helpers silently | Its supervisor ends with reason `:killed` and logs an error report, as any OTP supervisor whose parent is killed does |
+| A helper that crashed left no crash report | The writer and the inbox are GenServers, the handlers tasks: a crash is reported, with `$ancestors` |
+| `:sys.get_state(peer).reaper`; a peer whose reaper was killed stopped as `{:reaper_down, reason}` | `:sys.get_state(peer).supervisor`; a peer whose supervisor goes stops as `{:supervisor_down, reason}` |
+| The inbox and the writer hibernated each time they had nothing to do | They hibernate after `hibernate_after:` idle, as the peer does, and collect at once after a big frame |
+
+Calls queued in a peer's mailbox when it stops are still answered `{:error, :disconnected}`, and every process of a peer is still gone when `Hermetic.stop/1` returns.
 
 ## Revision 4 to 5: handlers and versions
 

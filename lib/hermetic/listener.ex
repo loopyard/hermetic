@@ -527,7 +527,7 @@ defmodule Hermetic.Listener.Registrar do
   # A peer asks and does not wait (it has its own time limit, and must
   # hear its own stop): one that has gone by the time its request is
   # read holds nothing to register, and replaces no one.
-  def handle_call({:register, id, pid, reaper, instance}, _from, state) do
+  def handle_call({:register, id, pid, instance}, _from, state) do
     cond do
       Admission.overtaken?(state.admission, pid) ->
         {:reply, {:error, :overtaken}, settled(state, pid)}
@@ -536,7 +536,7 @@ defmodule Hermetic.Listener.Registrar do
         {:reply, {:error, :closing}, settled(state, pid)}
 
       true ->
-        register(state, id, pid, reaper, instance)
+        register(state, id, pid, instance)
     end
   end
 
@@ -554,7 +554,7 @@ defmodule Hermetic.Listener.Registrar do
     state = apply_effects(%{state | registry: registry}, effects)
 
     case held do
-      {:ok, {id, _reaper, _instance}} -> {:noreply, index(state, id)}
+      {:ok, {id, _nobody, _instance}} -> {:noreply, index(state, id)}
       :error -> {:noreply, state}
     end
   end
@@ -566,8 +566,11 @@ defmodule Hermetic.Listener.Registrar do
   # the acceptor finds closed) and anything else.
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp register(state, id, pid, reaper, instance) do
-    case Registry.register(state.registry, id, pid, reaper, instance) do
+  # The registry's slot for a process to stop the old peer's handlers is
+  # left empty: a peer is never stuck in a write (its writer is), so it
+  # stops its own handlers as it hears it was replaced.
+  defp register(state, id, pid, instance) do
+    case Registry.register(state.registry, id, pid, nil, instance) do
       {:ok, registry, effects} ->
         {others, admission} = Admission.overtaken(state.admission, pid, id)
         for other <- others, do: send(other, :overtaken)
@@ -600,9 +603,8 @@ defmodule Hermetic.Listener.Registrar do
 
   defp apply_effects(state, effects) do
     Enum.reduce(effects, state, fn
-      {:replace, old, old_reaper}, state ->
+      {:replace, old, _nobody}, state ->
         send(old, :replaced)
-        if old_reaper, do: send(old_reaper, :reap)
         state
 
       {:monitor, pid}, state ->

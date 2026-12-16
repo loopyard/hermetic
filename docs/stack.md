@@ -10,7 +10,7 @@ under it for one thing, and is tested on its own (see
 | handler | what a side understands: a module whose clauses answer calls and take casts; what no clause matches is not understood | `Hermetic.Handler` |
 | codec | bytes to terms and back, refusing anything that is not plain data; never makes an atom | `Hermetic.Codec` |
 | handshake | whether the two speak the same protocol and which version of it, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Handshake` |
-| link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` (the behaviour), one module per link: `Hermetic.Transport.InMemory` (`:memory`), `.Local` (`:local`), `.TCP` (`:tcp`), `.TLS` (`:tls`) |
+| link | frames, in order, capped in size, from one end to the other; once the handshake is done, TCP, TLS and `:local` carry their bytes as they come, and the peer finds the frames in them | `Hermetic.Transport` (the behaviour), one module per link: `Hermetic.Transport.InMemory` (`:memory`), `.Local` (`:local`), `.TCP` (`:tcp`), `.TLS` (`:tls`) |
 
 The layers above the link are the same whatever the link is. A peer in
 the same BEAM goes through the same handshake, codec and handler as one
