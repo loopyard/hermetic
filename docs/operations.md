@@ -114,7 +114,7 @@ Every end can trust more than one root. Use that to overlap the old and the new.
 3. Move the server to an identity from the new root. Machines on either root still reach it.
 4. When nothing is left on the old root, drop it from every identity.
 
-A test in `test/authority_test.exs` walks these four steps over real connections.
+A test in `test/identity_test.exs` walks these four steps over real connections.
 
 ## Change a shared secret with nothing stopping
 

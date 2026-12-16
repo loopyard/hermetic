@@ -1,17 +1,18 @@
-defmodule Hermetic.TransportBehaviourTest do
+defmodule Hermetic.TransportTest do
   @moduledoc """
-  A link is a module. One of your own, passed as `transport:`, carries
-  two peers as the built-in ones do; it alone says what keeps it
-  private; and over TLS a connection says who the other end is.
+  A link is a module. One of your own, passed as `transport:`, carries two
+  peers as the built-in ones do, and it alone says what keeps it private.
+  Over TCP, frames go out as they are written, with no Nagle delay.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
+
+  import Hermetic.Test.Helpers
 
   alias Hermetic.Test.Greeter
   alias Hermetic.Transport
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
-  @tls Path.expand("support/tls", __DIR__)
 
   defmodule Marked do
     @moduledoc """
@@ -78,46 +79,33 @@ defmodule Hermetic.TransportBehaviourTest do
     def connect(_, _, _, _), do: {:error, :nope}
   end
 
-  defp eventually(fun, tries \\ 100) do
-    cond do
-      fun.() -> true
-      tries == 0 -> false
-      true -> Process.sleep(20) && eventually(fun, tries - 1)
-    end
+  # A "greeting" listener on its own port; the caller's options win.
+  defp listen(opts) do
+    defaults = [
+      port: 0,
+      protocol: "greeting",
+      handler: Greeter,
+      hello: %{site: "here"},
+      authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
+    ]
+
+    listener =
+      start_supervised!({Hermetic.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
+
+    {listener, Hermetic.address(listener)}
+  end
+
+  defp dial(port, opts) do
+    defaults = [host: "localhost", port: port, protocol: "greeting"]
+    start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
   end
 
   describe "a link of your own" do
     test "carries two peers, every frame through it" do
-      listener =
-        start_supervised!(
-          {Hermetic.Listener,
-           [
-             transport: Marked,
-             marked: true,
-             port: 0,
-             protocol: "greeting",
-             handler: Greeter,
-             hello: %{site: "here"},
-             authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
-           ] ++ @fast_listener}
-        )
+      {_listener, port} = listen(transport: Marked, marked: true)
+      peer = dial(port, transport: Marked, marked: true, hello: %{id: "custom"})
 
-      port = Hermetic.address(listener)
-
-      peer =
-        start_supervised!(
-          {Hermetic.Peer,
-           [
-             transport: Marked,
-             marked: true,
-             host: "localhost",
-             port: port,
-             protocol: "greeting",
-             hello: %{id: "custom"}
-           ] ++ @fast}
-        )
-
-      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
+      wait_up(peer)
       assert {:ok, {:you, "custom", :paid}} = Hermetic.call(peer, :me)
       assert Hermetic.Test.Peers.info(peer).link == Marked
 
@@ -175,72 +163,17 @@ defmodule Hermetic.TransportBehaviourTest do
     end
   end
 
-  describe "identity" do
-    defp der(file) do
-      [{:Certificate, der, _}] = :public_key.pem_decode(File.read!(Path.join(@tls, file)))
-      der
-    end
+  describe "over TCP" do
+    test "frames go as they are written: TCP_NODELAY on both ends" do
+      {listener, port} = listen(transport: :tcp, anyone: true)
+      client = dial(port, transport: :tcp, anyone: true, host: "127.0.0.1", hello: %{id: "a"})
+      assert eventually(fn -> Hermetic.whereis(listener, "a") end)
 
-    defp pair(server, client) do
-      {:ok, l} = Transport.listen(:tls, 0, socket: server)
-      {:ok, port} = Transport.port(l)
-      on_exit(fn -> Transport.close(l) end)
-
-      # The client end is handed to this process: a socket closes when its owner goes.
-      me = self()
-
-      task =
-        Task.async(fn ->
-          with {:ok, c} <- Transport.connect(:tls, "localhost", port, [socket: client], 5_000),
-               :ok <- Transport.give(c, me),
-               do: {:ok, c}
-        end)
-
-      {:ok, s} = Transport.accept(l, 5_000)
-      {:ok, s} = Transport.handshake(s, [], 5_000)
-      {:ok, c} = Task.await(task)
-      {s, c}
-    end
-
-    test "over TLS: the client sees the server's certificate; the server sees none" do
-      {s, c} =
-        pair(
-          [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"],
-          verify: :verify_peer,
-          cacertfile: ~c"#{@tls}/ca.pem"
-        )
-
-      assert Transport.identity(c) == %{link: :tls, certificate: der("cert.pem")}
-      assert Transport.identity(s) == %{link: :tls, certificate: nil}
-    end
-
-    test "over TLS: a server that asks sees the client's certificate" do
-      {s, _c} =
-        pair(
-          [
-            certfile: ~c"#{@tls}/cert.pem",
-            keyfile: ~c"#{@tls}/key.pem",
-            verify: :verify_peer,
-            fail_if_no_peer_cert: true,
-            cacertfile: ~c"#{@tls}/ca.pem"
-          ],
-          verify: :verify_peer,
-          cacertfile: ~c"#{@tls}/ca.pem",
-          certfile: ~c"#{@tls}/cert.pem",
-          keyfile: ~c"#{@tls}/key.pem"
-        )
-
-      assert Transport.identity(s) == %{link: :tls, certificate: der("cert.pem")}
-    end
-
-    test "nil over every other link" do
-      {:ok, l} = Transport.listen(:tcp, 0, [])
-      {:ok, port} = Transport.port(l)
-      task = Task.async(fn -> Transport.connect(:tcp, "localhost", port, [], 1_000) end)
-      {:ok, s} = Transport.accept(l, 1_000)
-      {:ok, _c} = Task.await(task)
-      assert Transport.identity(s) == %{link: :tcp, certificate: nil}
-      Transport.close(l)
+      for peer <- [client, Hermetic.whereis(listener, "a")] do
+        # The peer's socket: no public function gives it.
+        %{transport: %{socket: socket}} = :sys.get_state(peer)
+        assert {:ok, [nodelay: true]} = :inet.getopts(socket, [:nodelay])
+      end
     end
   end
 end

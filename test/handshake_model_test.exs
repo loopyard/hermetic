@@ -978,7 +978,7 @@ defmodule Hermetic.HandshakeModelTest do
       # The code: the frame is the bare atom. That it is a client's first
       # frame, and that a server registers on reading it and no sooner, is
       # test/peer_core_test.exs "arriving" on the
-      # core and test/arriving_test.exs against real listeners.
+      # core and test/handshake_test.exs against real listeners.
       assert Hermetic.Test.Wire.here() == :here
     end
 

@@ -1,14 +1,18 @@
 defmodule Hermetic.OptionsTest do
   @moduledoc """
-  One schema of options (`Hermetic.Options`), checked in the caller before
-  anything is started, with every default resolved in one place.
+  Options are checked against one schema (`Hermetic.Options`) in the
+  caller, before anything is started: a misspelled option, one that belongs
+  to the other side, a bad limit or a bad timeout raises there, naming what
+  was wrong. Every default is resolved in that one place.
   """
   use ExUnit.Case, async: true
+
+  import Hermetic.Test.Helpers
 
   alias Hermetic.Options
   alias Hermetic.Test.Greeter
 
-  @secret String.duplicate("s", 32)
+  @secret "SUPERSECRET-" <> String.duplicate("x", 30)
 
   defp client(opts),
     do:
@@ -32,6 +36,23 @@ defmodule Hermetic.OptionsTest do
           hello: %{site: "here"},
           secret: @secret
         ]
+
+  # What starting gave: the message of an ArgumentError, raised in the
+  # caller or returned as the start's error, or the pid if it started.
+  defp start_error(fun) do
+    Process.flag(:trap_exit, true)
+
+    case (try do
+            fun.()
+          rescue
+            error in ArgumentError -> {:error, {error, __STACKTRACE__}}
+          end) do
+      {:error, {%ArgumentError{message: message}, _}} -> {:argument, message}
+      {:error, {{%ArgumentError{message: message}, _}, _}} -> {:argument, message}
+      {:ok, pid} -> {:started, pid}
+      other -> other
+    end
+  end
 
   describe "a mistake raises in the caller, before anything starts" do
     test "a misspelled option, naming it and what was meant" do
@@ -145,6 +166,111 @@ defmodule Hermetic.OptionsTest do
         assert_raise ArgumentError, ~r/#{key}:.*:infinity/, start
       end
     end
+
+    test "a misspelled option is named, with what was meant" do
+      assert {:argument, message} =
+               start_error(fn -> Hermetic.listen(listener(secert: @secret)) end)
+
+      assert message =~ "secert" and message =~ "secret"
+
+      assert {:argument, message} =
+               start_error(fn -> Hermetic.connect(client(max_call: 5)) end)
+
+      assert message =~ "max_call" and message =~ "max_calls"
+      refute message =~ "SUPERSECRET"
+    end
+
+    test "a limit that is not a positive integer is refused, not taken as none" do
+      for {key, bad} <- [
+            max_calls: "100",
+            max_calls: nil,
+            max_casts: 0,
+            max_casts: -1,
+            max_frame_bytes: :lots,
+            heartbeat_ms: 1.5,
+            send_timeout: "1s",
+            max_waiting: 0,
+            backoff_ms: {0, 10},
+            hibernate_after: -1
+          ] do
+        assert {:argument, message} =
+                 start_error(fn -> Hermetic.listen(listener([{key, bad}])) end),
+               "listen #{key}: #{inspect(bad)}"
+
+        assert message =~ to_string(key)
+
+        assert {:argument, _} =
+                 start_error(fn -> Hermetic.connect(client([{key, bad}])) end),
+               "connect #{key}: #{inspect(bad)}"
+      end
+    end
+
+    test "an option only the other side reads is refused at start" do
+      Process.flag(:trap_exit, true)
+      secret = String.duplicate("s", 32)
+
+      assert %ArgumentError{message: "max_peers: is not an option of a client"} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.connect(
+                   protocol: "greeting",
+                   host: "127.0.0.1",
+                   port: 1,
+                   hello: %{id: "runner"},
+                   secret: secret,
+                   max_peers: 10
+                 )
+               end)
+
+      assert %ArgumentError{message: "backoff_ms: is not an option of a listener"} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.listen(
+                   protocol: "greeting",
+                   handler: Greeter,
+                   port: 0,
+                   hello: %{site: "here"},
+                   secret: secret,
+                   backoff_ms: {1, 2}
+                 )
+               end)
+    end
+
+    test "a role that is neither is refused by name, not a crash in init" do
+      Process.flag(:trap_exit, true)
+
+      assert %ArgumentError{message: message} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.Peer.start_link(
+                   protocol: "demo",
+                   transport: :tcp,
+                   anyone: true,
+                   role: :both,
+                   host: "127.0.0.1",
+                   port: 1
+                 )
+               end)
+
+      assert message =~ "role:"
+    end
+
+    test "a bad timeout raises in the caller, and never reaches the peer" do
+      listener = start_supervised!({Hermetic.Listener, listener([])}, id: make_ref())
+
+      client =
+        start_supervised!({Hermetic.Peer, client(port: Hermetic.address(listener))},
+          id: make_ref()
+        )
+
+      wait_up(client)
+      ref = Process.monitor(client)
+
+      for bad <- [-1, 1.5, :forever] do
+        assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.call(client, :x, bad) end
+        assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.cast(client, :x, bad) end
+        assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.sync(client, bad) end
+      end
+
+      refute_receive {:DOWN, ^ref, _, _, _}, 300
+    end
   end
 
   describe "every default, resolved" do
@@ -185,50 +311,52 @@ defmodule Hermetic.OptionsTest do
     end
   end
 
-  # A default is said in one place: the schema (and, for a link used on
-  # its own, Hermetic.Transport.Options, which the schema takes it from).
-  test "no module but the schema reads an option with a default of its own" do
-    lib = Path.expand("../lib", __DIR__)
+  describe "a default is said in one place" do
+    # A default is said in one place: the schema (and, for a link used on
+    # its own, Hermetic.Transport.Options, which the schema takes it from).
+    test "no module but the schema reads an option with a default of its own" do
+      lib = Path.expand("../lib", __DIR__)
 
-    exempt =
-      ~w(options.ex transport/options.ex)
-      |> Enum.map(&Path.join([lib, "hermetic", &1]))
+      exempt =
+        ~w(options.ex transport/options.ex)
+        |> Enum.map(&Path.join([lib, "hermetic", &1]))
 
-    keys =
-      Enum.map_join(
-        Options.keys(:client) ++ Options.keys(:listener) ++ [:role, :listener],
-        "|",
-        &Atom.to_string/1
-      )
+      keys =
+        Enum.map_join(
+          Options.keys(:client) ++ Options.keys(:listener) ++ [:role, :listener],
+          "|",
+          &Atom.to_string/1
+        )
 
-    defaulted =
-      ~r/Keyword\.(get|get_lazy|pop)\(\s*[^,()]+,\s*:(#{keys})\b\s*,|\[:(#{keys})\]\s*\|\|/
+      defaulted =
+        ~r/Keyword\.(get|get_lazy|pop)\(\s*[^,()]+,\s*:(#{keys})\b\s*,|\[:(#{keys})\]\s*\|\|/
 
-    found =
-      for file <- Path.wildcard(Path.join(lib, "**/*.ex")),
-          file not in exempt,
-          {line, n} <- Enum.with_index(File.read!(file) |> String.split("\n"), 1),
-          Regex.match?(defaulted, line),
-          do: "#{Path.relative_to(file, lib)}:#{n}: #{String.trim(line)}"
+      found =
+        for file <- Path.wildcard(Path.join(lib, "**/*.ex")),
+            file not in exempt,
+            {line, n} <- Enum.with_index(File.read!(file) |> String.split("\n"), 1),
+            Regex.match?(defaulted, line),
+            do: "#{Path.relative_to(file, lib)}:#{n}: #{String.trim(line)}"
 
-    assert found == []
-  end
+      assert found == []
+    end
 
-  test "the limits table in docs/operations.md and the schema agree on every key and default" do
-    table =
-      Path.expand("../docs/operations.md", __DIR__)
-      |> File.read!()
-      |> String.split("\n")
-      |> Enum.flat_map(fn line ->
-        case Regex.run(~r/^\| `([a-z_]+)` \| ([^|]+) \|/, line) do
-          [_, key, default] -> [{String.to_atom(key), String.trim(default)}]
-          nil -> []
-        end
-      end)
+    test "the limits table in docs/operations.md and the schema agree on every key and default" do
+      table =
+        Path.expand("../docs/operations.md", __DIR__)
+        |> File.read!()
+        |> String.split("\n")
+        |> Enum.flat_map(fn line ->
+          case Regex.run(~r/^\| `([a-z_]+)` \| ([^|]+) \|/, line) do
+            [_, key, default] -> [{String.to_atom(key), String.trim(default)}]
+            nil -> []
+          end
+        end)
 
-    assert Enum.sort(Keyword.keys(table)) == Enum.sort(Options.limits())
+      assert Enum.sort(Keyword.keys(table)) == Enum.sort(Options.limits())
 
-    for {key, default} <- table,
-        do: assert(default == Options.default_text(key), "#{key}: the table says #{default}")
+      for {key, default} <- table,
+          do: assert(default == Options.default_text(key), "#{key}: the table says #{default}")
+    end
   end
 end

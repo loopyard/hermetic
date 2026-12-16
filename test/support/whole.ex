@@ -24,6 +24,7 @@ defmodule Hermetic.Test.Whole.Handlers do
       :bad ->
         {:not_plain, n, self()}
 
+      # A handler that takes `ms` to answer: the work, not a wait.
       slow when slow in [:slow, :hang] ->
         Process.sleep(ms)
         {:echo, n}
@@ -32,6 +33,7 @@ defmodule Hermetic.Test.Whole.Handlers do
 
   def handle(n, ms, peer) do
     :ets.insert(peer.assigns.tab, {{:handled, n}, peer.pid, System.unique_integer([:monotonic])})
+    # A handler that takes `ms`: the work, not a wait.
     if ms > 0, do: Process.sleep(ms)
     :ok
   end
@@ -507,6 +509,7 @@ defmodule Hermetic.Test.Whole.Leaks do
     cond do
       diff == %{} -> %{}
       System.monotonic_time(:millisecond) > deadline -> diff
+      # Polling for the processes to settle, until the deadline.
       true -> Process.sleep(10) && settle_until(before, deadline)
     end
   end
@@ -525,23 +528,8 @@ defmodule Hermetic.Test.Whole.Leaks do
      ]}
   end
 
-  @doc "Polls `fun` until it is truthy or `ms` pass: the value, or nil."
-  def until(ms, fun) do
-    deadline = System.monotonic_time(:millisecond) + ms
-    poll(deadline, fun)
-  end
-
-  defp poll(deadline, fun) do
-    case fun.() do
-      v when v not in [nil, false] ->
-        v
-
-      _ ->
-        if System.monotonic_time(:millisecond) > deadline,
-          do: nil,
-          else: Process.sleep(5) && poll(deadline, fun)
-    end
-  end
+  @doc "Polls `fun` until it is truthy or `ms` pass: the value, or nil (see `Hermetic.Test.Helpers.eventually/2`)."
+  def until(ms, fun), do: Hermetic.Test.Helpers.eventually(fun, ms) || nil
 end
 
 defmodule Hermetic.Test.Whole.Crashes do
