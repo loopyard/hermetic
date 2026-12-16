@@ -31,6 +31,8 @@ defmodule Hermetic.FuzzTest do
 
   import StreamData
 
+  import Hermetic.Test.Helpers
+
   alias Hermetic.Test.Greeter
 
   @secret :crypto.strong_rand_bytes(32)
@@ -70,14 +72,6 @@ defmodule Hermetic.FuzzTest do
     id = make_ref()
     pid = start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: id)
     {id, pid}
-  end
-
-  defp eventually(fun, tries \\ 150) do
-    cond do
-      fun.() -> true
-      tries == 0 -> false
-      true -> Process.sleep(20) && eventually(fun, tries - 1)
-    end
   end
 
   defp open(port) do

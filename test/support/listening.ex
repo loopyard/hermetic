@@ -48,33 +48,19 @@ defmodule Hermetic.Test.Listening do
   that has seen its client up and wants its server peer waits for it
   here. Raises if they are not there within 5 seconds.
   """
-  def peers(listener, count \\ 1, tries \\ 500) do
-    case Hermetic.peers(listener) do
-      peers when length(peers) >= count ->
-        peers
-
-      peers when tries == 0 ->
-        raise "the listener has #{length(peers)} peers, not #{count}: #{inspect(peers)}"
-
-      _ ->
-        Process.sleep(10)
-        peers(listener, count, tries - 1)
-    end
+  def peers(listener, count \\ 1) do
+    Hermetic.Test.Helpers.eventually(fn ->
+      peers = Hermetic.peers(listener)
+      length(peers) >= count && peers
+    end) ||
+      raise "the listener has #{length(Hermetic.peers(listener))} peers, not #{count}: " <>
+              inspect(Hermetic.peers(listener))
   end
 
   @doc "The peer under `id`, once the listener has it (see `peers/2`)."
-  def whereis(listener, id, tries \\ 500) do
-    case Hermetic.whereis(listener, id) do
-      nil when tries == 0 ->
-        raise "the listener has no peer under #{inspect(id)}"
-
-      nil ->
-        Process.sleep(10)
-        whereis(listener, id, tries - 1)
-
-      pid ->
-        pid
-    end
+  def whereis(listener, id) do
+    Hermetic.Test.Helpers.eventually(fn -> Hermetic.whereis(listener, id) end) ||
+      raise "the listener has no peer under #{inspect(id)}"
   end
 
   @doc """
