@@ -547,11 +547,14 @@ defmodule Hermetic.HandshakeModelTest do
           real_server(%{}, secret: @secret, versions: [3])
         )
 
-      assert {{:error, {:refused, :no_common_version}},
-              {:refuse, {:refused, :no_common_version}, :no_common_version}} = results
+      # The server says the versions it speaks, so the client can say
+      # which end to upgrade; nothing proves that.
+      assert {{:error, {:no_common_version, [3], hint}},
+              {:refuse, {:refused, :no_common_version, <<3::32>>}, :no_common_version}} = results
 
+      assert hint =~ "this side speaks 1, 2, the server speaks 3. This side is the older"
       assert [{:hello, <<5::32>>, "demo", _, _, _}] = frames.client
-      assert [{:refused, :no_common_version}] = frames.server
+      assert [{:refused, :no_common_version, <<3::32>>}] = frames.server
     end
 
     test "a client with a list proves with the secret that verified the welcome" do
@@ -1639,7 +1642,7 @@ defmodule Hermetic.HandshakeModelTest do
       assert is_binary(mac)
     end
 
-    test "rotation_old_secret_cannot_stop (an attack): and stops that client for good" do
+    test "rotation_old_secret_cannot_stop (an attack): and sends that client away" do
       {{client, _}, _} =
         pair(
           <<>>,
@@ -1733,7 +1736,7 @@ defmodule Hermetic.HandshakeModelTest do
             host: "127.0.0.1",
             port: Hermetic.address(listener),
             hello: %{id: "c"}
-          ] ++ opts
+          ] ++ opts ++ if(Keyword.has_key?(opts, :identity), do: [server: "hq"], else: [])
         )
 
       peer_ref = Hermetic.watch(peer)
@@ -1783,6 +1786,18 @@ defmodule Hermetic.HandshakeModelTest do
       {:ok, real} = as_server.(context.hq)
       assert identity_up?(real, identity: context.shop)
       GenServer.stop(real)
+    end
+
+    test "identity_pinned_server (control tls-identity-nopin): a client takes only the server it names",
+         context do
+      # Another server under the same root, with a server certificate of
+      # its own: a client that means "hq" refuses it, and only one that
+      # takes any name (server: :any, the control) is served by it.
+      other = Hermetic.Authority.issue(context.authority, "branch", :server)
+      {:ok, listener} = identity_listen(identity: other)
+      refute identity_up?(listener, identity: context.shop, server: "hq")
+      assert identity_up?(listener, identity: context.shop, server: :any)
+      GenServer.stop(listener)
     end
   end
 end

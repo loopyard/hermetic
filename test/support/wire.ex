@@ -47,10 +47,38 @@ defmodule Hermetic.Test.Wire do
   @doc "What a client says first once it has its `:ready`: it is there."
   def here, do: :here
 
-  def send_term(s, term), do: :gen_tcp.send(s, :erlang.term_to_binary(term))
+  @doc """
+  Sends `term` as a real peer frames it: a call's message, a reply and a
+  cast's message as bytes of their own (`Hermetic.Codec.frame/1`).
+  """
+  def send_term(s, term), do: :gen_tcp.send(s, Hermetic.Codec.frame(term))
 
+  @doc "The next frame, as `term/1` reads it."
   def recv_term(s, timeout \\ 1_000) do
-    with {:ok, frame} <- :gen_tcp.recv(s, 0, timeout), do: {:ok, :erlang.binary_to_term(frame)}
+    with {:ok, frame} <- :gen_tcp.recv(s, 0, timeout), do: {:ok, term(frame)}
+  end
+
+  @doc """
+  A frame read back as the envelope it was made from: the payload of a
+  call, a reply or a cast decoded in its place.
+  """
+  def term(frame) do
+    case :erlang.binary_to_term(frame) do
+      {:call, ref, bytes, left} when is_binary(bytes) ->
+        {:call, ref, payload(bytes), left}
+
+      {kind, n, bytes} when kind in [:reply, :cast] and is_binary(bytes) ->
+        {kind, n, payload(bytes)}
+
+      other ->
+        other
+    end
+  end
+
+  defp payload(bytes) do
+    :erlang.binary_to_term(bytes)
+  rescue
+    ArgumentError -> bytes
   end
 
   @doc """

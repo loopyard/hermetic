@@ -36,8 +36,9 @@ end
 defmodule Hermetic.ReplacementTest do
   @moduledoc """
   The newest connection under an id wins. The one it replaces is told
-  `:replaced`, stops for good, and its handlers and queued casts stop with
-  it. The listener remembers the runs it replaced, so a client that was
+  `:replaced`, its handlers and queued casts stop with it, and it stands
+  by: it dials again as the same run, turned away while the id is held.
+  The listener remembers the runs it replaced, so a client that was
   frozen through its replacement can't come back and evict the newer one;
   a client that only reconnected over its own stale connection, or was
   restarted as a new run, still gets back in. Only the real server, under
@@ -165,7 +166,7 @@ defmodule Hermetic.ReplacementTest do
          {:ok, ready} <- :gen_tcp.recv(s, 0, 2_000),
          :ok <- :gen_tcp.send(c, ready) do
       frame = if rem(n, 2) == 1, do: :replaced, else: {:replaced, :crypto.strong_rand_bytes(32)}
-      :gen_tcp.send(c, :erlang.term_to_binary(frame))
+      :gen_tcp.send(c, Hermetic.Codec.frame(frame))
       send(test, {:injected, n})
     end
 
@@ -189,7 +190,7 @@ defmodule Hermetic.ReplacementTest do
          {:ok, _proof} <- :gen_tcp.recv(c, 0, 2_000) do
       for frame <- [{:refused, :replaced}, {:refused, :replaced, :crypto.strong_rand_bytes(32)}],
           rem(n, 2) == rem(if(tuple_size(frame) == 2, do: 1, else: 0), 2),
-          do: :gen_tcp.send(c, :erlang.term_to_binary(frame))
+          do: :gen_tcp.send(c, Hermetic.Codec.frame(frame))
 
       send(test, {:meddled, n})
     end
@@ -289,42 +290,52 @@ defmodule Hermetic.ReplacementTest do
     test "a replaced server peer goes down as :replaced, never as its reaped inbox" do
       at = address()
       protocol = unique_protocol()
-      forward([:hermetic, :connection, :down], protocol, fn _ -> true end)
+      forward([:hermetic, :connection, :down], protocol, &(&1.role == :server))
+
+      # Heartbeats that a loaded machine can't miss: a client that thought
+      # its server dead would dial again, and its own new connection would
+      # replace one more server peer than the 39 counted here (#80).
+      slow = [dead_after_ms: 60_000]
 
       {:ok, listener} =
         Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, protocol: protocol, dead_after_ms: 1_000)
+          server([transport: :memory, address: at, protocol: protocol] ++ slow)
         )
 
+      # One client at a time, each once the one before it holds the id: a
+      # server peer that registered late would otherwise replace a newer
+      # one, and the last client would not be the one up.
       peers =
-        for _ <- 1..40 do
+        for n <- 1..40 do
           # A client replaced waits before it dials again (only to be
-          # turned away): long enough here that none does during the test.
+          # turned away while the newest holds the id): long enough here
+          # that none does during the test.
           {:ok, c} =
             Hermetic.Peer.start_link(
               client(
-                transport: :memory,
-                address: at,
-                protocol: protocol,
-                dead_after_ms: 1_000,
-                backoff_ms: {60_000, 60_000}
+                [
+                  transport: :memory,
+                  address: at,
+                  protocol: protocol,
+                  backoff_ms: {60_000, 60_000}
+                ] ++ slow
               )
             )
 
           assert eventually(fn -> up?(c) end)
+
+          if n == 1 do
+            assert Listening.whereis(listener, "c")
+          else
+            # Its server peer took the id: the one before it went down.
+            assert_receive %{reason: reason}, 5_000
+            assert reason == :replaced, "down reason: #{inspect(reason)}"
+          end
+
           c
         end
 
-      reasons =
-        for _ <- 1..39 do
-          assert_receive %{reason: reason}, 1_000
-          reason
-        end
-
       refute_receive %{reason: _}, 100
-
-      assert Enum.all?(reasons, &(&1 == :replaced)),
-             "down reasons: #{inspect(Enum.uniq(reasons))}"
 
       assert [{"c", _}] = Listening.peers(listener)
       assert up?(List.last(peers))

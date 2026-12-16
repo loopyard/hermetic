@@ -7,7 +7,9 @@ defmodule Hermetic.Telemetry do
       connection that ended, `:duration`, how long it was up (native time
       units). Metadata: `:name` (the protocol's), `:role`, `:id`,
       `:version` (the version of the protocol the two sides speak; nil
-      when there is no connection), `:reason` (for down: `:closed`,
+      when there is no connection), `:revision` (the revision of
+      Hermetic's wire they speak, likewise; every event that has
+      `:version` has it too), `:reason` (for down: `:closed`,
       `:silent`, `:overloaded`, `:kicked` by `Hermetic.kick/1`, and so on).
     * `[:hermetic, :connection, :stats]`: at every heartbeat of a
       connection that is up (`heartbeat_ms:`, 15 s), what it holds, as
@@ -44,9 +46,12 @@ defmodule Hermetic.Telemetry do
       Metadata: `:name`, `:role`, `:id`.
     * `[:hermetic, :refused]`: something the other side sent was refused.
       Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:what`
-      (`:hello`, `:call` or `:cast`), `:reason`: `:not_plain` for a
-      message that is not plain data, `:not_understood` for one no clause
-      of this side's handler matched, `:no_handler` on a side with none.
+      (`:hello`, `:call`, `:cast` or `:reply`), `:reason`: `:not_plain`
+      for a message that is not plain data, `:undecodable` for one whose
+      bytes this side can't decode (an atom its code has never loaded,
+      most often: the other side's code is newer), `:not_understood` for
+      one no clause of this side's handler matched, `:no_handler` on a
+      side with none.
     * `[:hermetic, :handler, :start | :stop | :exception]`: a handler of
       this side's ran, in the process it runs in, through
       `:telemetry.span/3`. Metadata: `:name`, `:role`, `:id`, `:what`
@@ -192,7 +197,7 @@ defmodule Hermetic.Telemetry do
   end
 
   @doc false
-  @spec refused(map(), :hello | :call | :cast, term()) :: :ok
+  @spec refused(map(), :hello | :call | :cast | :reply, term()) :: :ok
   def refused(state, what, reason) do
     :telemetry.execute(
       [:hermetic, :refused],
@@ -227,7 +232,8 @@ defmodule Hermetic.Telemetry do
         name: state.name,
         role: state.role,
         id: state.id,
-        version: state.version
+        version: state.version,
+        revision: state.revision
       },
       extra
     )

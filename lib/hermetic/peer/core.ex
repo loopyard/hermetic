@@ -181,13 +181,19 @@ defmodule Hermetic.Peer.Core do
       # The version of the protocol both sides speak on this connection,
       # as the handshake chose it; nil while there is none.
       version: nil,
+      # The revision of the wire both sides speak on this connection, as
+      # the handshake chose it; nil while there is none. Kept so that a
+      # later revision can be spoken beside this one, frame by frame.
+      revision: nil,
       their_hello: nil,
       # The largest frame the other side said it reads (`max_frame_bytes:`
       # there), in the handshake: nothing bigger is sent.
       their_frame: nil,
-      # Told once, while it stays so, that the server speaks no revision
-      # of the handshake this side does.
-      no_revision: false,
+      # A dial refused for a reason no redial will change (no revision or
+      # version in common, another protocol, a hello the other side can't
+      # read): which one was last said as a warning. Each is said once
+      # while it stays so, and again after the connection has been up.
+      warned: nil,
       id: nil,
       assigns: config.assigns,
       # Messages refused on this connection, and handlers of this side's
@@ -283,6 +289,7 @@ defmodule Hermetic.Peer.Core do
       id: core.id,
       protocol: core.name,
       version: core.version,
+      revision: core.revision,
       hello: core.their_hello,
       # Calls this side waits on, and the other side's it runs.
       pending: Calls.size(core.calls),
@@ -367,20 +374,28 @@ defmodule Hermetic.Peer.Core do
     %{core | dialing: false} |> retry() |> replaced()
   end
 
-  # The server speaks none of this side's handshake revisions: one end
-  # has to be upgraded, and no redial will change that. Said once, where
-  # whoever runs this side reads it, and then dialed again like any other
-  # failure, for when the other end is the one that moves.
-  defp on({:not_connected, {:no_common_revision, _theirs, hint}}, %{no_revision: false} = core) do
-    %{core | dialing: false, no_revision: true}
-    |> log(:warning, "hermetic: #{core.name}: could not connect: #{hint}")
-    |> retry()
-  end
-
+  # A dial that failed is dialed again, after the backoff. One refused
+  # for a reason no redial will change (one end has to be upgraded, or
+  # configured again) is said once as a warning, where whoever runs this
+  # side reads it, and dialed again like any other, for when the other
+  # end is the one that moves. Any other is said at debug.
   defp on({:not_connected, reason}, core) do
-    %{core | dialing: false, dial_error: reason}
-    |> log(:debug, "hermetic: #{core.name}: could not connect: #{inspect(reason)}")
-    |> retry()
+    core = %{core | dialing: false, dial_error: reason}
+
+    core =
+      case lasting(reason, core) do
+        {kind, text} when kind !== core.warned ->
+          log(
+            %{core | warned: kind},
+            :warning,
+            "hermetic: #{core.name}: could not connect: #{text}"
+          )
+
+        _ ->
+          log(core, :debug, "hermetic: #{core.name}: could not connect: #{inspect(reason)}")
+      end
+
+    retry(core)
   end
 
   # The socket, from the acceptor: the handshake starts.
@@ -602,7 +617,7 @@ defmodule Hermetic.Peer.Core do
         # the other side stops its handler when no one waits any more.
         with {:ok, ref} <- Calls.next(core.calls),
              envelope = {:call, ref, message, if(left != :infinity, do: left)},
-             frame = Codec.encode(envelope),
+             frame = Codec.frame(envelope),
              :ok <- fits(core, byte_size(frame)),
              true <- Outbox.room?(core.outbox, byte_size(frame)) do
           core = push(core, envelope, frame)
@@ -675,7 +690,7 @@ defmodule Hermetic.Peer.Core do
       # as Casts.next/2 would number it.
       {:ok, _} ->
         envelope = {:cast, core.sending.next + 1, message}
-        frame = Codec.encode(envelope)
+        frame = Codec.frame(envelope)
         size = byte_size(frame)
 
         # What is kept until it is acknowledged is its frame, not the
@@ -953,8 +968,14 @@ defmodule Hermetic.Peer.Core do
   # caller waits forever); its handler runs no longer than that, nor than
   # `call_timeout:`. A number said before is never run again
   # (Hermetic.Running): a real peer's only grow.
-  defp arrived({:call, ref, message, left}, core, size)
-       when is_integer(ref) and (left == nil or (is_integer(left) and left >= 0)) do
+  #
+  # Its message is bytes of its own (`Hermetic.Codec.frame/1`): one this
+  # side can't decode (an atom it has never loaded, from a newer build of
+  # the other side) is not understood, as one no clause matches is, and
+  # the connection stays up.
+  defp arrived({:call, ref, bytes, left}, core, size)
+       when is_integer(ref) and is_binary(bytes) and
+              (left == nil or (is_integer(left) and left >= 0)) do
     case Running.seen(core.running, ref) do
       # Nothing left of its caller's time: its number is taken, and it
       # is not run. Its caller has stopped waiting, so nothing is said.
@@ -964,8 +985,8 @@ defmodule Hermetic.Peer.Core do
       {:ok, running} ->
         core = %{core | running: running}
 
-        case Codec.message(message) do
-          {:ok, name} when core.handler != nil ->
+        case Codec.payload(bytes) do
+          {:ok, name, message} when core.handler != nil ->
             cond do
               Running.full?(core.running) ->
                 {:ok, turned_away_busy(core, ref, :max_calls)}
@@ -980,8 +1001,11 @@ defmodule Hermetic.Peer.Core do
             end
 
           # No handler on this side: nothing here understands a call.
-          {:ok, _name} ->
+          {:ok, _name, _message} ->
             {:ok, refused(send_frame(core, {:fail, ref, :not_understood}), :call, :no_handler)}
+
+          {:error, :not_understood} ->
+            {:ok, refused(send_frame(core, {:fail, ref, :not_understood}), :call, :undecodable)}
 
           {:error, reason} ->
             {:ok, refused(send_frame(core, {:fail, ref, :refused}), :call, reason)}
@@ -1014,20 +1038,24 @@ defmodule Hermetic.Peer.Core do
   # (Hermetic.Casts): the count alone, at `max_frame:` each, would let a
   # peer park a gigabyte here. One this side won't handle (not plain
   # data, or with no handler) still takes its number, its bytes and
-  # its turn in the inbox, so what is acknowledged stays in order.
-  defp arrived({:cast, seq, message}, core, size) do
+  # its turn in the inbox, so what is acknowledged stays in order. So
+  # does one whose message this side can't decode.
+  defp arrived({:cast, seq, bytes}, core, size) when is_binary(bytes) do
     case Casts.arrived(core.receiving, seq, size) do
       {:ok, receiving} ->
         core = %{core | receiving: receiving}
         # The inbox has nothing before it: it is handled from now.
         core = if receiving.handled + 1 == seq, do: start_clock(core, seq), else: core
 
-        case Codec.message(message) do
-          {:ok, _name} when core.handler != nil ->
+        case Codec.payload(bytes) do
+          {:ok, _name, message} when core.handler != nil ->
             {:ok, emit(core, {:inbox, {:cast, seq, message}})}
 
-          {:ok, _name} ->
+          {:ok, _name, _message} ->
             {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, :no_handler)}
+
+          {:error, :not_understood} ->
+            {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, :undecodable)}
 
           {:error, reason} ->
             {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, reason)}
@@ -1052,6 +1080,12 @@ defmodule Hermetic.Peer.Core do
     end
   end
 
+  # A reply is bytes of its own, as a call's message is. One this side
+  # can't decode is told to its caller as :reply_not_understood: the call
+  # was answered, so it ran, and only its answer is lost.
+  defp arrived({:reply, _ref, reply}, core, _size) when not is_binary(reply),
+    do: {:close, :not_an_envelope, core}
+
   defp arrived({kind, ref, reply}, core, _size)
        when kind in [:reply, :fail] and is_integer(ref) do
     case Calls.answered(core.calls, ref) do
@@ -1059,9 +1093,10 @@ defmodule Hermetic.Peer.Core do
         answer =
           case kind do
             :reply ->
-              case Codec.message(reply) do
-                {:ok, _} -> {:ok, reply}
-                {:error, _} -> {:error, :bad_reply}
+              case Codec.payload(reply) do
+                {:ok, _name, reply} -> {:ok, reply}
+                {:error, :not_understood} -> {:error, :reply_not_understood}
+                {:error, :not_plain} -> {:error, :bad_reply}
               end
 
             # Only the reasons Hermetic gives: the other side can't make a
@@ -1083,6 +1118,11 @@ defmodule Hermetic.Peer.Core do
 
         core = %{core | calls: calls}
         core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
+
+        core =
+          if answer === {:error, :reply_not_understood},
+            do: refused(core, :reply, :undecodable),
+            else: core
 
         {:ok,
          core
@@ -1112,6 +1152,7 @@ defmodule Hermetic.Peer.Core do
           conn: core.conn + 1,
           dial_error: nil,
           version: done.version,
+          revision: done.revision,
           their_hello: done.their_hello,
           their_frame: done.max_frame_bytes,
           sending: sender(core, done.window)
@@ -1133,7 +1174,7 @@ defmodule Hermetic.Peer.Core do
         receiving: Casts.receiver(core.limits.max_casts, core.limits.max_cast_bytes),
         refusals: 0,
         failures: 0,
-        no_revision: false,
+        warned: nil,
         bytes_in: 0,
         bytes_out: 0,
         pinged_at: nil,
@@ -1154,6 +1195,36 @@ defmodule Hermetic.Peer.Core do
   # and no one told but :telemetry.
   defp turned_away(core, reason),
     do: core |> telemetry(:refused, [:hello, reason]) |> down(reason)
+
+  # A refusal that will be the same at every dial, and what to say of it.
+  # The sentences are made here, from what this side knows: nothing the
+  # other end wrote is shown as text but numbers.
+  defp lasting({:no_common_revision, _theirs, hint}, _core), do: {:no_common_revision, hint}
+  defp lasting({:no_common_version, _theirs, hint}, _core), do: {:no_common_version, hint}
+
+  defp lasting({:refused, :wrong_protocol}, core),
+    do: {:wrong_protocol, "the server does not speak the protocol #{inspect(core.name)}"}
+
+  defp lasting({:refused, :not_allowed}, _core),
+    do:
+      {:not_allowed,
+       "the server did not accept this side's proof, or its authenticate: refused " <>
+         "this side's hello. Check the secret, and what the server expects"}
+
+  defp lasting({:refused, :not_a_term}, _core),
+    do:
+      {:hello_not_understood,
+       "the server could not decode this side's hello. Most often it names an atom " <>
+         "the server's code has never loaded: the server is the older. Upgrade it, " <>
+         "or say that value as a string"}
+
+  defp lasting(:hello_not_understood, _core),
+    do:
+      {:hello_not_understood,
+       "this side could not decode the server's hello. Most often it names an atom " <>
+         "this side's code has never loaded: this side is the older. Upgrade it"}
+
+  defp lasting(_reason, _core), do: nil
 
   defp retry(core) do
     {min, max} = core.limits.backoff
@@ -1225,7 +1296,8 @@ defmodule Hermetic.Peer.Core do
         sending: nil,
         receiving: nil,
         syncs: %{},
-        version: nil
+        version: nil,
+        revision: nil
     }
 
     case {core.role, status} do
@@ -1499,7 +1571,8 @@ defmodule Hermetic.Peer.Core do
 
   # A cast this side sent, from the frame it went as.
   defp read_back(frame) do
-    {:ok, {:cast, _seq, message}} = Codec.decode(frame)
+    {:ok, {:cast, _seq, bytes}} = Codec.decode(frame)
+    {:ok, message} = Codec.decode(bytes)
     message
   end
 
@@ -1547,7 +1620,7 @@ defmodule Hermetic.Peer.Core do
   defp sender(core, {count, bytes}),
     do: Casts.sender(min(count, core.limits.max_casts), min(bytes, core.limits.max_cast_bytes))
 
-  defp send_frame(core, envelope), do: push(core, envelope, Codec.encode(envelope))
+  defp send_frame(core, envelope), do: push(core, envelope, Codec.frame(envelope))
 
   # Whether a frame of `size` bytes is one the other side reads: it said
   # its largest in the handshake.
@@ -1561,7 +1634,7 @@ defmodule Hermetic.Peer.Core do
   # reply was a bad one instead, and this side's log says why, once a
   # connection.
   defp answer(core, {:reply, ref, _reply} = envelope) do
-    frame = Codec.encode(envelope)
+    frame = Codec.frame(envelope)
 
     case fits(core, byte_size(frame)) do
       :ok ->
@@ -1621,6 +1694,7 @@ defmodule Hermetic.Peer.Core do
       role: core.role,
       id: core.id,
       version: core.version,
+      revision: core.revision,
       up_at: core.up_at
     }
 

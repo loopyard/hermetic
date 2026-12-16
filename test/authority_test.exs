@@ -48,16 +48,54 @@ defmodule Hermetic.AuthorityTest do
     assert a.key != b.key and a.key != authority.key and a.certificate != b.certificate
   end
 
-  test "does not expire unless asked, and then does" do
+  test "a server's certificate lasts 30 days; a client's and a root's don't expire unless asked" do
     authority = Authority.new("coffee")
-    assert valid?(authority.certificate, Authority.issue(authority, "a").certificate)
+    assert Authority.expires(authority.certificate) == :never
+    assert Authority.expires(Authority.issue(authority, "a").certificate) == :never
 
-    assert valid?(
-             authority.certificate,
-             Authority.issue(authority, "a", :client, days: 1).certificate
-           )
+    hq = Authority.issue(authority, "hq", :server)
+    assert valid?(authority.certificate, hq.certificate)
+    days = DateTime.diff(Authority.expires(hq.certificate), DateTime.utc_now(), :day)
+    assert days in 29..30
 
-    assert_raise FunctionClauseError, fn -> Authority.issue(authority, "a", :client, days: 0) end
+    %{public: public} = Authority.key()
+    renewed = Authority.certify(authority, "hq", public, :server)
+    assert DateTime.diff(Authority.expires(renewed), DateTime.utc_now(), :day) in 29..30
+
+    short = Authority.issue(authority, "a", :client, days: 1).certificate
+    assert valid?(authority.certificate, short)
+    assert DateTime.diff(Authority.expires(short), DateTime.utc_now(), :hour) in 23..24
+
+    forever = Authority.issue(authority, "hq", :server, days: :never).certificate
+    assert Authority.expires(forever) == :never
+
+    for days <- [0, -1, nil, :forever] do
+      assert_raise ArgumentError, ~r/days: must be a positive integer or :never/, fn ->
+        Authority.issue(authority, "a", :client, days: days)
+      end
+    end
+  end
+
+  test "an issued certificate names its key, and the root's (subject and authority key ids)" do
+    authority = Authority.new("coffee")
+    hq = Authority.issue(authority, "hq", :server)
+    ski = {2, 5, 29, 14}
+    aki = {2, 5, 29, 35}
+
+    extensions = fn der ->
+      {:OTPCertificate, {:OTPTBSCertificate, _, _, _, _, _, _, _, _, _, extensions}, _, _} =
+        :public_key.pkix_decode_cert(der, :otp)
+
+      Map.new(extensions, fn {:Extension, id, _critical, value} -> {id, value} end)
+    end
+
+    root = extensions.(authority.certificate)
+    issued = extensions.(hq.certificate)
+    assert byte_size(root[ski]) == 20
+    assert byte_size(issued[ski]) == 20
+    assert root[ski] != issued[ski]
+    assert {:AuthorityKeyIdentifier, root_id, _, _} = issued[aki]
+    assert root_id == root[ski]
   end
 
   test "a machine's key never has to travel: it sends the public half, and is sent a certificate" do

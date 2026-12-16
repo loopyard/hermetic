@@ -72,7 +72,9 @@ defmodule Hermetic do
       data, or too big). Nothing was sent; asking again is safe.
     * **It was answered.** `:not_understood`, `:refused` and
       `{:remote, :busy}` (the other side says it did not run it),
-      `:raised`, `:bad_reply` and `:failed` (it ran, and failed).
+      `:raised`, `:bad_reply` and `:failed` (it ran, and failed), and
+      `:reply_not_understood` (it ran, and its reply names an atom this
+      side's code has never loaded: the other side is newer).
     * **It may have happened.** `:timeout` and `:interrupted` (the
       connection, or the peer, ended while the call was waiting). The other
       side may have run it, or may yet. Ask again only if doing it twice is
@@ -118,7 +120,8 @@ defmodule Hermetic do
   word: `:not_understood` (no clause of its handler matches the message,
   or it has no handler), `:refused` (it was not plain data there),
   `{:remote, :busy}`. It was answered, and may have run part way:
-  `:raised`, `:bad_reply` (the reply was not plain data, or was bigger than this side's `max_frame_bytes:`), `:failed`. It may have happened: `:timeout` (here, or the other side's
+  `:raised`, `:bad_reply` (the reply was not plain data, or was bigger than this side's `max_frame_bytes:`), `:failed`. It ran, and its reply could not be decoded here
+  (an atom this side's code has never loaded): `:reply_not_understood`. It may have happened: `:timeout` (here, or the other side's
   `call_handler_timeout:`), `:interrupted`.
   """
   @type reason ::
@@ -132,6 +135,7 @@ defmodule Hermetic do
           | :bad_reply
           | :failed
           | :not_understood
+          | :reply_not_understood
           | {:invalid, term()}
   @typedoc """
   What `info/1` gives of a running peer. Counts and bytes are of the
@@ -144,6 +148,9 @@ defmodule Hermetic do
       there), `:up`, `:lingering` (a server replaced, until its client
       has read so), `:replaced`, `:stopping`, `:draining`, `:stopped`.
     * `role`, `link`, `id`, `protocol`, `version`, `hello`: who and what.
+      `revision`: the revision of Hermetic's wire the two sides speak, as
+      their handshake picked it (nil while not connected). During a
+      rollout it says which peers are still on an older one.
     * `pending`: calls this side waits on answers for. `running`: the
       other side's calls this side's handler runs, and `running_bytes`
       their bytes as they came (held to `max_calls:` and
@@ -174,6 +181,7 @@ defmodule Hermetic do
           id: term(),
           protocol: String.t(),
           version: pos_integer() | nil,
+          revision: pos_integer() | nil,
           hello: map() | nil,
           pending: non_neg_integer(),
           running: non_neg_integer(),
@@ -240,6 +248,10 @@ defmodule Hermetic do
   runs out; a caller that times out or exits first tells the other side
   to stop it at once.
 
+  A call runs as soon as it reaches the other side, in a process of its
+  own: it does not wait for casts sent before it to be handled there
+  (see `cast/3`). Call `sync/2` first when it must see them.
+
   `{:error, :busy}` says it was not sent: this side waits on
   `max_waiting:` calls already, or holds `max_send_queue_bytes:` bytes not
   yet written. `{:error, {:remote, :busy}}` says the other side answered
@@ -264,7 +276,11 @@ defmodule Hermetic do
       {:error, :disconnected}
 
   `:ok` says it was queued for the connection's writer, not yet that the
-  other side handled it. What tells you is what follows:
+  other side handled it. Casts are handled one at a time, in the order
+  they were sent; a call is not queued behind them, and can run before a
+  cast sent just before it has been handled. `sync/2` first, when a call
+  must see the casts before it. What tells you the cast was handled is
+  what follows:
 
     * The other side acknowledges each cast once its handler has run.
       `sync/2` waits for that.

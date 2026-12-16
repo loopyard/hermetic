@@ -240,8 +240,11 @@ defmodule Hermetic.LimitsTest do
       :sys.suspend(peer)
       tasks = for _ <- 1..3, do: Task.async(fn -> Hermetic.call(peer, :me) end)
 
+      # The three calls, whatever else (a heartbeat, a timer) is queued
+      # with them.
       assert eventually(fn ->
-               Process.info(peer, :message_queue_len) == {:message_queue_len, 3}
+               {:messages, queued} = Process.info(peer, :messages)
+               Enum.count(queued, &match?({:"$gen_call", _, _}, &1)) == 3
              end)
 
       :sys.resume(peer)
@@ -462,7 +465,7 @@ defmodule Hermetic.LimitsTest do
       port = deaf_server()
       blob = blob(1_500_000)
 
-      frame = byte_size(Hermetic.Codec.encode({:cast, 1, blob}))
+      frame = byte_size(Hermetic.Codec.frame({:cast, 1, blob}))
 
       c =
         connect(port,

@@ -44,8 +44,17 @@ defmodule Hermetic.Transport.TLS do
   needed, and `authenticate:` is given the name in the certificate.
   `identity:` sets everything about certificates, so `socket:` may not.
 
+  A client with `identity:` names the server it means: `server: "hq"`
+  takes only a server certificate issued to `"hq"`, and refuses any
+  other as `:wrong_server`. `server: :any` takes every server the root
+  issued one to, and has to be said.
+
+  A listener shows the certificate its `identity:` gives for each
+  connection: given as a function, it is called as each TLS handshake
+  starts, so a renewed certificate is shown from the next connection on.
+
   Accepting a connection does not wait for its TLS handshake: `accept/2`
-  takes the connection, and `handshake/2` finishes it, in the process
+  takes the connection, and `handshake/3` finishes it, in the process
   that will own it. One client that connects and says nothing holds up
   only itself. A listener with no `ip:` binds every address.
   """
@@ -81,43 +90,74 @@ defmodule Hermetic.Transport.TLS do
   @spec connect(Transport.host(), :inet.port_number(), keyword(), timeout()) ::
           {:ok, :ssl.sslsocket()} | {:error, Transport.reason()}
   def connect(host, port, opts, timeout) do
-    with {:ok, socket} <-
-           TCP.dial(
-             :ssl,
-             host,
-             port,
-             @tls13 ++ proving(host, opts),
-             opts,
-             timeout
-           ),
-         do: tls13(socket)
-  end
+    # A server certificate refused for its name is said as that
+    # (:wrong_server), not as TLS's alert. The check runs in the TLS
+    # connection's process, and tells this one before TLS answers it.
+    told = {self(), make_ref()}
 
-  defp proving(host, opts) do
-    case Keyword.get(opts, :identity) do
-      nil -> name(host, opts) ++ unchecked(opts)
-      identity -> [server_name_indication: :disable] ++ issued(identity, :server)
+    case TCP.dial(:ssl, host, port, @tls13 ++ proving(host, opts, told), opts, timeout) do
+      {:ok, socket} -> tls13(socket)
+      {:error, reason} -> {:error, refused(told, reason)}
     end
   end
 
+  defp refused({_pid, ref}, reason) do
+    receive do
+      {^ref, why} -> why
+    after
+      0 -> reason
+    end
+  end
+
+  defp proving(host, opts, told) do
+    case Keyword.get(opts, :identity) do
+      nil ->
+        name(host, opts) ++ unchecked(opts)
+
+      identity ->
+        [server_name_indication: :disable] ++
+          issued(identity, {:server, server(opts), told})
+    end
+  end
+
+  # The server a client with an identity means. Missing, private!/3 has
+  # refused to start; a link used alone without it takes no server.
+  defp server(opts), do: Keyword.get(opts, :server) || :none
+
   # This machine's certificate, and what the other end's must be: signed
-  # by the same root, and issued for `role`.
-  defp issued(%{certificate: certificate, key: key, authority: root}, role) do
+  # by the same root, issued for `role`, and, where a name is pinned,
+  # issued to that name. `told` hears why one was refused, if anyone does.
+  defp issued(
+         %{certificate: certificate, key: key, authority: root},
+         {_role, _name, _told} = want
+       ) do
     [
       certs_keys: [%{cert: certificate, key: {:ECPrivateKey, key}}],
       cacerts: List.wrap(root),
       verify: :verify_peer,
-      verify_fun: {&__MODULE__.issued_for/3, role}
+      verify_fun: {&__MODULE__.issued_for/3, want}
     ]
   end
 
   @doc false
-  def issued_for(_certificate, {:bad_cert, reason}, _role), do: {:fail, reason}
-  def issued_for(_certificate, {:extension, _}, role), do: {:unknown, role}
-  def issued_for(_certificate, :valid, role), do: {:valid, role}
+  def issued_for(_certificate, {:bad_cert, reason}, _want), do: {:fail, reason}
+  def issued_for(_certificate, {:extension, _}, want), do: {:unknown, want}
+  def issued_for(_certificate, :valid, want), do: {:valid, want}
 
-  def issued_for(certificate, :valid_peer, role),
-    do: if(Authority.for?(certificate, role), do: {:valid, role}, else: {:fail, :wrong_role})
+  def issued_for(certificate, :valid_peer, {role, name, told} = want) do
+    cond do
+      not Authority.for?(certificate, role) -> refuse(told, :wrong_role)
+      name != :any and Authority.name(certificate) !== name -> refuse(told, :wrong_server)
+      true -> {:valid, want}
+    end
+  end
+
+  defp refuse(nil, why), do: {:fail, why}
+
+  defp refuse({pid, ref}, why) do
+    Kernel.send(pid, {ref, why})
+    {:fail, why}
+  end
 
   # TLS checks the certificate against the name dialled, not the address.
   defp name(host, opts) when is_binary(host) do
@@ -158,7 +198,7 @@ defmodule Hermetic.Transport.TLS do
   defp own(opts) do
     cond do
       identity = Keyword.get(opts, :identity) ->
-        [fail_if_no_peer_cert: true] ++ issued(identity, :client)
+        shows(identity)
 
       given?(opts, @shows) ->
         []
@@ -167,6 +207,9 @@ defmodule Hermetic.Transport.TLS do
         generated()
     end
   end
+
+  defp shows(identity),
+    do: [fail_if_no_peer_cert: true] ++ issued(identity, {:client, :any, nil})
 
   defp generated do
     %{certificate: certificate, key: key} = Authority.new("hermetic")
@@ -178,11 +221,19 @@ defmodule Hermetic.Transport.TLS do
           {:ok, :ssl.sslsocket()} | {:error, Transport.reason()}
   def accept(listen, timeout), do: :ssl.transport_accept(listen, timeout)
 
+  # The identity this connection's peer was given is the one shown: the
+  # listener's `identity:`, called again for it when it is a function.
   @impl true
-  @spec handshake(:ssl.sslsocket(), timeout()) ::
+  @spec handshake(:ssl.sslsocket(), keyword(), timeout()) ::
           {:ok, :ssl.sslsocket()} | {:error, Transport.reason()}
-  def handshake(socket, timeout) do
-    with {:ok, socket} <- :ssl.handshake(socket, timeout), do: tls13(socket)
+  def handshake(socket, opts, timeout) do
+    showing =
+      case Keyword.get(opts, :identity) do
+        nil -> []
+        identity -> shows(identity)
+      end
+
+    with {:ok, socket} <- :ssl.handshake(socket, showing, timeout), do: tls13(socket)
   end
 
   @impl true
@@ -260,6 +311,14 @@ defmodule Hermetic.Transport.TLS do
     identity = Keyword.get(opts, :identity)
     if identity, do: identity!(identity, opts, role)
 
+    if Keyword.has_key?(opts, :server) and identity == nil,
+      do:
+        raise(
+          ArgumentError,
+          "server: names the server in the certificate identity: checks; without " <>
+            "identity:, the name dialled is what TLS checks the certificate against"
+        )
+
     # Every versions: given, since :ssl takes the last and Keyword.get the first.
     asked = Keyword.get_values(Options.socket(opts), :versions)
 
@@ -322,6 +381,15 @@ defmodule Hermetic.Transport.TLS do
 
     if given?(opts, @shows ++ @checks ++ @theirs),
       do: raise(ArgumentError, "identity: sets the certificates; socket: may not as well")
+
+    if role == :client and Keyword.get(opts, :server) == nil,
+      do:
+        raise(
+          ArgumentError,
+          "identity: needs server:, the name in the certificate of the server this client " <>
+            "means, such as server: \"hq\" (or server: :any to take any server the root " <>
+            "issued a certificate to)"
+        )
 
     :ok
   end

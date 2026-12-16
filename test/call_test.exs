@@ -169,7 +169,7 @@ defmodule Hermetic.CallTest do
 
   defp drain(s, acc) do
     case :gen_tcp.recv(s, 0, 500) do
-      {:ok, frame} -> drain(s, [:erlang.binary_to_term(frame) | acc])
+      {:ok, frame} -> drain(s, [Hermetic.Test.Wire.term(frame) | acc])
       {:error, _} -> Enum.reverse(acc)
     end
   end
@@ -186,7 +186,7 @@ defmodule Hermetic.CallTest do
   defp fake(s, reasons) do
     receive do
       {:tcp, ^s, frame} ->
-        case :erlang.binary_to_term(frame) do
+        case Hermetic.Test.Wire.term(frame) do
           {:call, ref, _, _left} ->
             [reason | rest] = reasons
             :ok = Wire.send_term(s, {:fail, ref, reason})

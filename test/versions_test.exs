@@ -161,7 +161,7 @@ defmodule Hermetic.VersionsTest do
       assert {_s, {:ready, 1}} = Wire.handshake(port, protocol: name, versions: [1])
       assert {_s, {:ready, 2}} = Wire.handshake(port, protocol: name, versions: [1, 2, 7])
 
-      assert {_s, {:refused, :no_common_version}} =
+      assert {_s, {:refused, :no_common_version, <<1::32, 2::32>>}} =
                Wire.handshake(port, protocol: name, versions: [7])
 
       assert {_s, {:refused, :wrong_protocol}} = Wire.handshake(port, protocol: "another")
@@ -212,7 +212,9 @@ defmodule Hermetic.VersionsTest do
     test "no version in common, or another protocol, is refused", %{name: name} do
       port = Hermetic.address(listen(name, versions: [2, 3]))
 
-      assert {_, {:refused, :no_common_version}} = raw(port, protocol: name, versions: [1, 4])
+      assert {_, {:refused, :no_common_version, <<2::32, 3::32>>}} =
+               raw(port, protocol: name, versions: [1, 4])
+
       assert_receive {:event, [:hermetic, :refused], %{what: :hello, reason: :no_common_version}}
       assert {_, {:refused, :wrong_protocol}} = raw(port, protocol: "other", versions: [2])
       assert_receive {:event, [:hermetic, :refused], %{what: :hello, reason: :wrong_protocol}}

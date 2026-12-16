@@ -13,6 +13,7 @@ defmodule Hermetic.PeerCoreTest do
     version: 1,
     their_hello: %{},
     window: {1_000, 1_000_000},
+    revision: 5,
     max_frame_bytes: 1_048_576,
     id: :shop,
     assigns: %{}
@@ -72,13 +73,13 @@ defmodule Hermetic.PeerCoreTest do
       {:accepted, :socket},
       {:handshaken, {:ok, @done}},
       {:armed, 0},
-      {:data, Codec.encode(:here), 0},
+      {:data, Codec.frame(:here), 0},
       {:registered, :ok, 0}
     ])
     |> elem(0)
   end
 
-  defp data(envelope, now \\ 0), do: {:data, Codec.encode(envelope), now}
+  defp data(envelope, now \\ 0), do: {:data, Codec.frame(envelope), now}
 
   defp call(who, message, by \\ 1_000, now \\ 0),
     do: {:request, {who, :tag}, {:call, message, by}, now}
@@ -93,6 +94,9 @@ defmodule Hermetic.PeerCoreTest do
   # How the connection ended, if it did: what :telemetry is told.
   defp ended(effects),
     do: for({:telemetry, :connection, _meta, [status, reason]} <- effects, do: {status, reason})
+
+  defp meta_free({:telemetry, event, _meta, args}), do: {:telemetry, event, :_, args}
+  defp meta_free(effect), do: effect
 
   defp no_logs(effects), do: Enum.reject(effects, &(elem_or(&1) in [:log, :telemetry]))
   defp elem_or(effect) when is_tuple(effect), do: elem(effect, 0)
@@ -121,7 +125,7 @@ defmodule Hermetic.PeerCoreTest do
                {:telemetry, :connection, meta, [:up, nil]}
              ] = effects
 
-      assert meta == %{name: "demo", role: :client, id: nil, version: 1, up_at: 7}
+      assert meta == %{name: "demo", role: :client, id: nil, version: 1, revision: 5, up_at: 7}
       assert Core.phase(core) == :up
       assert core.up_at == 7
       assert core.conn == 1
@@ -258,7 +262,7 @@ defmodule Hermetic.PeerCoreTest do
                {:telemetry, :call_start, _, [:grant, 0, _]}
              ] = effects
 
-      assert bytes == Codec.encode({:call, 0, {:grant, "h"}, 600})
+      assert bytes == Codec.frame({:call, 0, {:grant, "h"}, 600})
       assert Core.info(core, 400).pending == 1
 
       # One that waits forever has no timer, and says so on the wire.
@@ -690,7 +694,7 @@ defmodule Hermetic.PeerCoreTest do
 
       # A frame of exactly the size it said is one it reads.
       exactly = fn bytes -> {:note, String.duplicate("x", bytes)} end
-      size = fn message -> byte_size(Codec.encode({:cast, 1, message})) end
+      size = fn message -> byte_size(Codec.frame({:cast, 1, message})) end
       fits = Enum.find(1..64, &(size.(exactly.(&1)) == 64))
       assert {_, [{:send, {:cast, 1, _}, _} | _]} = Core.handle(core, cast(:a, exactly.(fits)))
 
@@ -749,6 +753,118 @@ defmodule Hermetic.PeerCoreTest do
       {core, _} = Core.handle(core, :connect)
       {_, effects} = Core.handle(core, none)
       assert [{:log, :warning, _}, {:start_timer, :connect, _}] = effects
+    end
+  end
+
+  describe "refusals no redial will change" do
+    test "each is said once as a warning, and dialed again all the same" do
+      hint = "no version in common: this side speaks 1, the server speaks 2. Upgrade."
+
+      for {reason, said} <- [
+            {{:no_common_version, [2], hint}, hint},
+            {{:refused, :wrong_protocol}, "does not speak the protocol \"demo\""},
+            {{:refused, :not_allowed}, "did not accept this side's proof"},
+            {{:refused, :not_a_term}, "could not decode this side's hello"},
+            {:hello_not_understood, "could not decode the server's hello"}
+          ] do
+        {core, _} = Core.handle(new(:client), :start)
+        {core, effects} = Core.handle(core, {:not_connected, reason})
+        assert [{:log, :warning, text}, {:start_timer, :connect, _}] = effects
+        assert text =~ said
+        assert Core.info(core, 0).dial_error == reason
+
+        {core, [:dial]} = Core.handle(core, :connect)
+        {_, effects} = Core.handle(core, {:not_connected, reason})
+        assert [{:log, :debug, _}, {:start_timer, :connect, _}] = effects
+      end
+    end
+
+    test "a failure that a redial may fix is said at debug" do
+      {core, _} = Core.handle(new(:client), :start)
+      {_, effects} = Core.handle(core, {:not_connected, :econnrefused})
+      assert [{:log, :debug, _}, {:start_timer, :connect, _}] = effects
+    end
+  end
+
+  describe "a message or reply this side can't decode (#67)" do
+    # The bytes of an atom no one has made: what a newer build of the
+    # other side says when its code names an atom this side never loaded.
+    defp unknown do
+      name = "hermetic_core_never_#{System.unique_integer([:positive])}"
+      <<131, 119, byte_size(name), name::binary>>
+    end
+
+    defp wire(envelope, now \\ 0), do: {:data, :erlang.term_to_binary(envelope), now}
+
+    test "a call is answered :not_understood, and the connection stays up" do
+      {core, effects} = Core.handle(up(:server), wire({:call, 0, unknown(), nil}))
+
+      assert [
+               {:send, {:fail, 0, :not_understood}, _},
+               {:log, :warning, _},
+               {:telemetry, :refused, _, [:call, :undecodable]},
+               {:read_next, false}
+             ] = effects
+
+      assert core.status == :up
+
+      # Its number is taken: the next call is run.
+      {_, effects} = Core.handle(core, data({:call, 1, {:grant, "h"}, nil}))
+
+      assert [{:start_handler, _, 1, :grant, {:grant, "h"}}] =
+               for({:start_handler, _, _, _, _} = e <- effects, do: e)
+    end
+
+    test "a cast is skipped in its turn and acknowledged, and the connection stays up" do
+      {core, effects} = Core.handle(up(:server), wire({:cast, 1, unknown()}))
+      assert {:inbox, {:skip, 1}} in effects
+      assert {:telemetry, :refused, :_, [:cast, :undecodable]} in Enum.map(effects, &meta_free/1)
+      assert ended(effects) == []
+
+      {core, effects} = Core.handle(core, {:handled, 1, nil})
+      assert [{:ack, 1}] = sent(effects)
+      {_, effects} = Core.handle(core, data({:cast, 2, {:note, "two"}}))
+      assert {:inbox, {:cast, 2, {:note, "two"}}} in effects
+    end
+
+    test "a reply is told to its caller as :reply_not_understood, and the connection stays up" do
+      {core, _} = Core.handle(up(:client), call(:a, {:grant, "h"}))
+      {core, effects} = Core.handle(core, wire({:reply, 0, unknown()}))
+      assert replies(effects) == [a: {:error, :reply_not_understood}]
+      assert {:telemetry, :refused, :_, [:reply, :undecodable]} in Enum.map(effects, &meta_free/1)
+      assert ended(effects) == []
+      assert core.status == :up
+    end
+
+    test "a message or reply that is not bytes is no envelope" do
+      for envelope <- [{:call, 0, {:grant, "h"}, nil}, {:cast, 1, {:note, 1}}] do
+        {_, effects} = Core.handle(up(:server), wire(envelope))
+        assert ended(effects) == [{:down, :not_an_envelope}]
+      end
+
+      {core, _} = Core.handle(up(:client), call(:a, {:grant, "h"}))
+      {_, effects} = Core.handle(core, wire({:reply, 0, {:granted, 1}}))
+      assert ended(effects) == [{:down, :not_an_envelope}]
+    end
+
+    test "a compressed message is not plain data" do
+      bytes = :erlang.term_to_binary({:grant, String.duplicate("h", 1_000)}, compressed: 9)
+      assert <<131, 80, _::binary>> = bytes
+      {_, effects} = Core.handle(up(:server), wire({:call, 0, bytes, nil}))
+      assert [{:fail, 0, :refused}] = sent(effects)
+    end
+  end
+
+  describe "the revision of the wire (#70)" do
+    test "is the handshake's while up, in info and telemetry, and forgotten when it ends" do
+      {core, effects} = go(new(:client), [:start, {:connected, @done}, {:armed, 0}])
+      assert Core.info(core, 0).revision == 5
+
+      assert [%{revision: 5}] =
+               for({:telemetry, :connection, meta, [:up, _]} <- effects, do: meta)
+
+      {core, _} = Core.handle(core, {:link_down, :closed})
+      assert Core.info(core, 0).revision == nil
     end
   end
 
@@ -824,9 +940,9 @@ defmodule Hermetic.PeerCoreTest do
     test "a frame that is not a term, or not an envelope, ends the connection" do
       for {bytes, reason} <- [
             {<<1, 2, 3>>, :not_a_term},
-            {Codec.encode(:hello), :not_an_envelope},
-            {Codec.encode({:call, :x, {:grant, "h"}, nil}), :not_an_envelope},
-            {Codec.encode({:call, 0, {:grant, "h"}, -1}), :not_an_envelope}
+            {Codec.frame(:hello), :not_an_envelope},
+            {Codec.frame({:call, :x, {:grant, "h"}, nil}), :not_an_envelope},
+            {Codec.frame({:call, 0, {:grant, "h"}, -1}), :not_an_envelope}
           ] do
         {core, effects} = Core.handle(up(:server), {:data, bytes, 0})
         assert ended(effects) == [down: reason]

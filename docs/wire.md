@@ -14,10 +14,13 @@ Two things to know first:
   peer in another language needs an ETF encoder and a strict decoder.
   Nothing else is used, apart from the canonical encoding below, which
   is only hashed.
-- The receiver is a BEAM node that decodes with `[:safe]`. An atom
-  that the receiver doesn't already know makes the frame undecodable,
-  and the connection is closed. Only send atoms that appear on this
-  page or that the application on the other side is known to use.
+- The receiver is a BEAM node that decodes with `[:safe]`, so an atom
+  it doesn't already know can't be decoded. A message and a reply each
+  travel as bytes of their own inside their frame, so such an atom fails
+  that one message and nothing else: a call is answered
+  `:not_understood`, a cast is skipped, and the connection stays up. In
+  the envelope itself, the atoms are the ones on this page, and any
+  other closes the connection.
 
 ## A connection, start to end
 
@@ -29,6 +32,7 @@ client                                              server
   |<- {:welcome, revision, revisions, version, versions, max_frame, hello, nonce, proof}
   |                                                   |  or {:refused, reason}
   |                                                   |  or {:refused, :handshake, revisions}
+  |                                                   |  or {:refused, :no_common_version, versions}
   |   check proof and both picks; only then decode the server's hello
   |-- {:proof, proof, payload} ---------------------->|  check proof; then decode
   |<- {:ready, payload, proof} -----------------------|  or {:refused, reason}
@@ -264,7 +268,11 @@ list of versions, and the frame that carries it is refused.
 
 The client says its versions in `hello`. The server picks the highest
 one that is in both lists and says it, with its own list, in `welcome`.
-With none in common it refuses, `:no_common_version`. The client works
+With none in common it refuses, `{:refused, :no_common_version,
+versions}`, with its own list, so that whoever runs the client is told
+which end is the older and has to be upgraded. Like `{:refused,
+:handshake, revisions}`, nothing proves it, and the sentence is made on
+the client from the numbers. The client works
 the pick out again from the two lists and refuses a welcome that says
 anything else. Both lists and the pick are in the transcript T, so
 under a secret no one between the two can change them.
@@ -281,7 +289,9 @@ taken or sent:
 | at most 16 levels of lists, tuples and maps inside one another | process ids, ports, references, functions |
 | | a map with the key `:__struct__` and an atom under it (an Elixir struct) |
 
-A hello is, besides, a map. Nothing else about a message is checked:
+A hello is, besides, a map. A message and a reply each travel as the
+ETF bytes of their own term, inside the frame that carries them (see
+"After the handshake"), and are decoded and checked on their own. Nothing else about a message is checked:
 which messages exist, what their fields are and how big each may be is
 for the application that receives them, clause by clause. How big a
 message may be in all is the frame's cap.
@@ -302,6 +312,7 @@ A receiver that has no clause for a message it was sent says so: see
 | `{:ready, payload, proof}` | server | `payload` the ETF bytes of the server's payload below; `proof` label `ready` |
 | `{:refused, reason}` | server | `reason` an atom (see "Reasons on the wire") |
 | `{:refused, :handshake, revisions}` | server | `revisions` the server's revisions, 4 to 32 bytes: it speaks none of the client's |
+| `{:refused, :no_common_version, versions}` | server | `versions` the server's versions, 4 to 128 bytes: it speaks none of the client's |
 | `{:refused, :replaced, proof}` | server | `proof` label `refused`: this run of the client was replaced |
 
 Every `proof` is a 32-byte binary, or the atom `nil` when the side has
@@ -430,7 +441,7 @@ The server:
    `max_frame` of 0: `:not_a_hello`. A name not its own:
    `:wrong_protocol`.
 4. Picks the highest version in both lists. None:
-   `:no_common_version`.
+   `{:refused, :no_common_version, versions}`, with its own.
 5. Computes T, sends `welcome`.
 6. Reads `proof` as bytes. A wrong layout or a proof that doesn't hold:
    `:not_allowed`.
@@ -448,25 +459,28 @@ The client:
 
 1. Sends `hello`.
 2. Reads the answer as bytes: a `welcome`, `{:refused, :handshake,
-   revisions}` (no revision in common: a failed dial, and a warning in
-   the log that says which end to upgrade), or `{:refused, atom}`
-   (taken as a failed dial; dial again later). Anything else, or
-   revisions or versions that are not a list of them, a `max_frame`
-   of 0, or a refusal whose list has one of the client's own revisions
-   in it, is `:not_a_welcome`.
+   revisions}` or `{:refused, :no_common_version, versions}` (nothing
+   in common: a failed dial, and a warning in the log that says which
+   end to upgrade), or `{:refused, atom}` (taken as a failed dial; dial
+   again later). Anything else, or revisions or versions that are not a
+   list of them, a `max_frame` of 0, or a refusal whose list has one of
+   the client's own in it, is `:not_a_welcome`.
 3. Computes T and checks the welcome's proof with each of its secrets.
    None holds: `:server_not_proven`.
 4. Checks `revision` is the highest revision in its own list and the
    server's: `:wrong_revision`. Then the same of `version`:
    `:wrong_version`.
-5. Decodes the server's hello and checks it is a map of plain data.
+5. Decodes the server's hello and checks it is a map of plain data. A
+   hello that doesn't decode (an atom this side doesn't know) is
+   `:hello_not_understood`, a failed dial with a warning that says this
+   side is the older.
 6. Runs its own `authenticate:` on the server's hello, if it has one.
 7. Sends `proof`.
 8. Reads and decodes the answer. `{:ready, payload, proof}`: checks the
    proof, decodes the payload, checks the window.
    `{:refused, :replaced, proof}` with a proof that holds: this
-   run stops for good and never dials again; with one that doesn't, or
-   bare, it is a failed dial. `{:refused, atom}`: a failed dial.
+   run is `:replaced`, and waits and dials again as after any drop; with
+   one that doesn't, or bare, it is a failed dial. `{:refused, atom}`: a failed dial.
 
 On any failure the side closes the connection. Only the server sends a
 refusal first. Each read waits at most 5 seconds, and the server allows
@@ -497,11 +511,11 @@ after `:here` without waiting.
 | Frame | From | Fields |
 |---|---|---|
 | `:here` | client | none; the first frame after `ready`, and only then |
-| `{:call, ref, message, left}` | either | `ref` the call's number; `message` plain data; `left` milliseconds its caller still waits, or `nil` |
+| `{:call, ref, message, left}` | either | `ref` the call's number; `message` the ETF bytes of the message, plain data; `left` milliseconds its caller still waits, or `nil` |
 | `{:cancel, ref}` | either | the caller of `ref` stopped waiting |
-| `{:reply, ref, reply}` | either | `reply` plain data |
+| `{:reply, ref, reply}` | either | `reply` the ETF bytes of the reply, plain data |
 | `{:fail, ref, reason}` | either | `reason` an atom (see "Reasons on the wire") |
-| `{:cast, seq, message}` | either | `seq` the cast's number; `message` plain data |
+| `{:cast, seq, message}` | either | `seq` the cast's number; `message` the ETF bytes of the message, plain data |
 | `{:ack, seq}` | either | every cast up to `seq` has been handled |
 | `{:ping, sent, handled}` | either | `sent` casts this side has sent on this connection; `handled` the highest of the other side's casts it has handled |
 | `{:pong, sent, handled}` | either | the answer to a ping, the same fields from the answering side |
@@ -509,7 +523,16 @@ after `:here` without waiting.
 
 Both sides send everything but `:here` and `:replaced`. Which messages
 a side understands is its application's business: one it has no clause
-for is answered `:not_understood`.
+for, or whose bytes it can't decode, is answered `:not_understood`.
+
+A message or a reply is a binary inside its frame, the bytes of
+`term_to_binary` of the term, so the frame always decodes and the
+message is decoded alone. Two builds of an application deployed at
+different times differ in which atoms each has loaded: a call naming an
+atom only the newer one knows is not understood by the older, and
+nothing else on the connection is touched. The frame's cap, the 16
+levels and plain data hold of the message as they would of a term in
+the frame, and a cast's size is still the length of its whole frame.
 
 ### A call carries its number and its deadline
 
@@ -540,8 +563,8 @@ ignored.
 | The handler returns something that is not plain data, or a reply whose frame is more than the caller's `max_frame` | `{:fail, ref, :bad_reply}` |
 | The handler raises, or dies | `{:fail, ref, :raised}` |
 | `max_calls` (100) handlers already running | `{:fail, ref, :busy}` |
-| No clause of its handler matches the message, or it has no handler | `{:fail, ref, :not_understood}` |
-| The message is not plain data, or its number was said before | `{:fail, ref, :refused}` |
+| No clause of its handler matches the message, it has no handler, or the message's bytes don't decode there (an atom it doesn't know) | `{:fail, ref, :not_understood}` |
+| The message is not plain data (a compressed term included), or its number was said before | `{:fail, ref, :refused}` |
 | Its own `call_timeout` passed before `left` | `{:fail, ref, :timeout}` |
 
 `:not_understood` is how two sides at different versions of an
@@ -549,8 +572,10 @@ application find out what the other lacks: the call was not run, the
 connection stays up, and the caller is told `{:error, :not_understood}`.
 
 The caller takes a `reply` that is not plain data as
-`{:error, :bad_reply}`, and a `fail` with a reason not in "Reasons on
-the wire" as `{:error, :failed}`.
+`{:error, :bad_reply}`, one whose bytes it can't decode (an atom it
+doesn't know) as `{:error, :reply_not_understood}`, and a `fail` with a
+reason not in "Reasons on the wire" as `{:error, :failed}`. Both of the
+first two were answered: the call ran, and only its answer is lost.
 
 ### A sender keeps within the other side's frame
 
@@ -589,7 +614,7 @@ and its own limits:
 |---|---|
 | `seq` is not one more than the last | closes, `:gap` |
 | `received - handled >= its count window`, or `held bytes + size > its byte window` | closes, `:overloaded` |
-| a cast it won't handle (not plain data, no clause of its handler matches it, no handler) | takes its number and bytes, drops it, acknowledges it in turn |
+| a cast it won't handle (bytes it can't decode, not plain data, no clause of its handler matches it, no handler) | takes its number and bytes, drops it, acknowledges it in turn |
 | otherwise | handles casts one at a time, in order |
 
 The receiver acknowledges the highest number it has handled, never one
@@ -635,13 +660,14 @@ closes the connection as `:not_an_envelope`.
 | What arrives | What the receiver does |
 |---|---|
 | A frame over its `max_frame_bytes`, which a sender that keeps to this page never sends | closes |
-| Bytes that are not one ETF term, a compressed term, or an atom it doesn't know | closes (`:not_a_term`, `:compressed`) |
-| Any term not in the table above, a field of the wrong kind (a `ref` that is not an integer, a `left` that is negative or not an integer or `nil`), `:here` again, `{:replaced, _}` sent to a server | closes (`:not_an_envelope`) |
+| Bytes that are not one ETF term, a compressed term, or an atom it doesn't know in the envelope itself | closes (`:not_a_term`, `:compressed`) |
+| Any term not in the table above, a field of the wrong kind (a `ref` that is not an integer, a message or a reply that is not a binary, a `left` that is negative or not an integer or `nil`), `:here` again, `{:replaced, _}` sent to a server | closes (`:not_an_envelope`) |
 | A cast out of order, a heartbeat whose `sent` is wrong | closes (`:gap`) |
 | Casts past the window | closes (`:overloaded`) |
 | An acknowledgement out of range | closes (`:bad_ack`) |
-| A call it won't run | `{:fail, ref, reason}`, and stays up |
-| A cast it won't handle | skipped, numbered and acknowledged, and stays up |
+| A call it won't run, its message's bytes undecodable here included | `{:fail, ref, reason}`, and stays up |
+| A cast it won't handle, its message's bytes undecodable here included | skipped, numbered and acknowledged, and stays up |
+| A `reply` whose bytes it can't decode | its caller is told `{:error, :reply_not_understood}`, and it stays up |
 | A `reply` or `fail` for a call no one waits on | dropped |
 
 Closing sends nothing.
@@ -657,9 +683,9 @@ Closing sends nothing.
 | `:handshake` | sent as `{:refused, :handshake, revisions}`: no revision is in both the client's list and the server's. Bare, to a hello of revision 4 or before |
 | `:not_a_hello` | the first frame is not a hello of the layout above, or its revisions or versions are not a list of them, or its `max_frame` is 0 |
 | `:wrong_protocol` | the hello names another protocol |
-| `:no_common_version` | no version is in both the client's list and the server's |
+| `:no_common_version` | sent as `{:refused, :no_common_version, versions}`: no version is in both the client's list and the server's |
 | `:not_allowed` | no proof frame, a proof that doesn't hold, or `authenticate:` refused |
-| `:not_a_term` | the proof's payload is not a term |
+| `:not_a_term` | the proof's payload is not a term; from an honest client, its hello names an atom the server doesn't know (the client warns that the server is the older) |
 | `:bad_hello` | the payload is not `{hello, instance, window}`, or the client's hello is not a map of plain data |
 | `:replaced` | sent as `{:refused, :replaced, proof}`: this run of the client was replaced under its id |
 | `:closing` | the listener is stopping |
@@ -675,7 +701,7 @@ client takes any atom it doesn't know as a failed dial.
 |---|---|
 | `:refused` | the message is not plain data, or its number was said before |
 | `:busy` | `max_calls` handlers are running (the caller is given `{:error, {:remote, :busy}}`) |
-| `:not_understood` | no clause of the receiver's handler matches the message, or it has no handler |
+| `:not_understood` | no clause of the receiver's handler matches the message, it has no handler, or the message's bytes don't decode there |
 | `:raised` | the handler raised or died |
 | `:bad_reply` | the handler's reply is not plain data, or its frame is more than the caller's `max_frame` |
 | `:timeout` | the receiver's `call_timeout` passed before the caller's deadline |
@@ -700,33 +726,36 @@ left:
 83 68 04
   77 04 63616c6c          call
   61 00                   ref 0
-  68 02                   {:echo, "hi"}
-    77 04 6563686f
-    6d 00000002 6869
+  6d 00000010             the message, 16 bytes:
+    83 68 02                {:echo, "hi"}, a term of its own
+      77 04 6563686f
+      6d 00000002 6869
   62 00001388             left, 5000 ms
 ```
 
 ```vector frame.call
-836804770463616c6c6100680277046563686f6d0000000268696200001388
+836804770463616c6c61006d0000001083680277046563686f6d000000026869
+6200001388
 ```
 
-On the wire it is preceded by its length, `0000001f`. The first cast,
+On the wire it is preceded by its length, `00000025`. The first cast,
 `{:note, 7}`:
 
 ```text
 83 68 03
   77 04 63617374          cast
   61 01                   seq 1
-  68 02                   {:note, 7}
-    77 04 6e6f7465
-    61 07
+  6d 0000000b             the message, 11 bytes:
+    83 68 02                {:note, 7}, a term of its own
+      77 04 6e6f7465
+      61 07
 ```
 
 ```vector frame.cast
-8368037704636173746101680277046e6f74656107
+83680377046361737461016d0000000b83680277046e6f74656107
 ```
 
-This cast counts 21 bytes against the byte window.
+This cast counts 27 bytes against the byte window.
 
 The handshake, from `formal/handshake/vectors.json`, case "tcp, one
 version": both sides speaking revision `5` alone, protocol `demo`, both
@@ -803,6 +832,9 @@ bytes.
 8. **`:here`, then numbered calls with a deadline.** `:here` first and
    once; call numbers that only grow; `left` in milliseconds or `nil`,
    never negative; answer every ping.
+9. **A message and a reply as bytes of their own.** Encode the term,
+   then put the binary in the frame. A receiver decodes it alone, and
+   one it can't decode fails that message, never the connection.
 
 ## Where it is in the code
 

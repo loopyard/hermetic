@@ -134,7 +134,7 @@ defmodule Hermetic.TransportTest do
       {:ok, s} = Transport.accept(l, 1_000)
       {:ok, c} = Task.await(task)
 
-      assert {:ok, ^s} = Transport.handshake(s, 1_000)
+      assert {:ok, ^s} = Transport.handshake(s, [], 1_000)
       assert Transport.binding(s) == <<>>
       assert Transport.identity(s) == %{link: Marked, certificate: nil}
 

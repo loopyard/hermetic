@@ -7,6 +7,11 @@ defmodule Hermetic.Codec do
   # checked: an envelope Hermetic does not know is refused, and so is a
   # message, a reply or a hello that is not plain data (`plain?/2`).
   #
+  # A message or a reply travels inside its envelope as bytes of its own
+  # (`frame/1`), decoded on its own (`payload/1`). An atom this side has
+  # never loaded, from a build of the other side that is newer, then fails
+  # that one message, not the frame and so not the connection.
+  #
   # Plain data is binaries, numbers, atoms, and proper lists, tuples and
   # maps of them, at most 16 deep. So a process id, a reference, a port, a
   # function, a bitstring that is not whole bytes, a struct or an improper
@@ -19,9 +24,46 @@ defmodule Hermetic.Codec do
   # hundred kilobytes could become gigabytes in memory before any check,
   # from a peer that has not yet said who it is.
 
-  @doc "Encode an envelope."
+  @doc "Encode a term: an envelope, or a payload."
   @spec encode(term()) :: binary()
   def encode(envelope), do: :erlang.term_to_binary(envelope)
+
+  @doc """
+  The frame for an envelope after the handshake, with its message or reply
+  as a payload of its own: `{:call, ref, message, left}` goes as
+  `{:call, ref, encode(message), left}`, and so do a reply and a cast.
+  So the envelope always decodes, whatever atoms the message names, and a
+  message the other side can't decode fails alone (`payload/1`).
+  """
+  @spec frame(term()) :: binary()
+  def frame({:call, ref, message, left}), do: encode({:call, ref, encode(message), left})
+  def frame({:reply, ref, reply}), do: encode({:reply, ref, encode(reply)})
+  def frame({:cast, seq, message}), do: encode({:cast, seq, encode(message)})
+  def frame(envelope), do: encode(envelope)
+
+  @doc """
+  A message or a reply from the bytes it travelled as: `{:ok, name,
+  message}` for plain data, `{:error, :not_understood}` for bytes that
+  don't decode here (an atom this side has never loaded, most often:
+  the other side's code is newer), or `{:error, :not_plain}` for
+  anything else that may not be said, a compressed term included.
+  """
+  @spec payload(binary()) :: {:ok, atom(), term()} | {:error, :not_understood | :not_plain}
+  def payload(bytes) do
+    case decode(bytes) do
+      {:ok, message} ->
+        case message(message) do
+          {:ok, name} -> {:ok, name, message}
+          error -> error
+        end
+
+      {:error, :not_a_term} ->
+        {:error, :not_understood}
+
+      {:error, :compressed} ->
+        {:error, :not_plain}
+    end
+  end
 
   @doc """
   Decode a frame into an envelope term: `{:ok, term}`, or

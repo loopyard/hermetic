@@ -12,6 +12,7 @@ defmodule Hermetic.Handshake do
   #     server -> client   {:welcome, revision, revisions, version, versions, max_frame,
   #                         hello_bytes, nonce, proof}
   #                        | {:refused, reason} | {:refused, :handshake, revisions}
+  #                        | {:refused, :no_common_version, versions}
   #     client -> server   {:proof, proof, bytes of {hello, instance, window}}
   #     server -> client   {:ready, bytes of window, proof}
   #                        | {:refused, reason} | {:refused, :replaced, proof}
@@ -90,7 +91,8 @@ defmodule Hermetic.Handshake do
   # hello of revision 4's form or older (an integer where the revisions
   # are) is refused the bare `:handshake` those revisions know. A wrong
   # name is refused `:wrong_protocol`, and a client with no version the
-  # server speaks `:no_common_version`.
+  # server speaks `{:refused, :no_common_version, versions}`, the server's
+  # own, which the client turns into a sentence the same way.
   #
   # **welcome** (label `server`) covers T and the server's hello as bytes.
   # It says the revision and the version the server picked, the revisions
@@ -168,7 +170,11 @@ defmodule Hermetic.Handshake do
   #      and the welcome the one picked and the server's, in T: from here
   #      on a revision can be added without both ends moving together.
   #      Each side says the largest frame it reads (`max_frame_bytes:`),
-  #      in T.
+  #      in T. A call's message, a reply and a cast's message each travel
+  #      as bytes of their own inside the frame, so one with an atom the
+  #      other side has never loaded fails alone. A server with no
+  #      version in common says its own: {:refused, :no_common_version,
+  #      versions}.
   @revision 5
   # The revisions this build speaks, smallest first. A build that speaks
   # a newer one keeps the one before it here for as long as peers that
@@ -233,7 +239,10 @@ defmodule Hermetic.Handshake do
   `{:error, {:no_common_revision, theirs, hint}}` is a server that speaks
   none of this side's revisions: `theirs` is the revisions it said it
   speaks, and `hint` a sentence for whoever runs this side, saying which
-  end to upgrade. Nothing proves it; it is a failed dial.
+  end to upgrade. Nothing proves it; it is a failed dial. `{:error,
+  {:no_common_version, theirs, hint}}` is the same of the protocol's
+  versions. `{:error, :hello_not_understood}` is a server's hello this
+  side could not decode: most often, an atom it has never loaded.
 
   With `authenticate:` in `opts`, `fn server_hello -> :ok | {:error,
   reason} end`, the server's hello is checked with it after the server's
@@ -280,7 +289,7 @@ defmodule Hermetic.Handshake do
     with :ok <- Transport.handshaking(t, Options.get(opts, :max_hello_bytes)) |> close_on_error(t),
          :ok <- Transport.send(t, Codec.encode(first)),
          {:ok, welcome} <- recv_or_close(t, timeout),
-         {:ok, their} <- welcomed(t, welcome, revisions),
+         {:ok, their} <- welcomed(t, welcome, revisions, versions),
          %{revision: revision, version: version, hello: theirs, mac: mac} = their,
          transcript =
            transcript(
@@ -386,13 +395,13 @@ defmodule Hermetic.Handshake do
   # whoever runs it: which revisions each end speaks, and which end is
   # the older. Made here from the numbers: nothing the other end wrote is
   # shown as text.
-  defp hint(mine, theirs) do
+  defp hint(what, mine, theirs) do
     older =
       if List.last(theirs) > List.last(mine),
         do: "This side is the older: upgrade it",
         else: "The server is the older: upgrade it"
 
-    "no handshake revision in common: this side speaks #{said(mine)}, " <>
+    "no #{what} in common: this side speaks #{said(mine)}, " <>
       "the server speaks #{said(theirs)}. #{older}, or the two will never connect."
   end
 
@@ -442,7 +451,7 @@ defmodule Hermetic.Handshake do
 
   # Read as bytes: the server hasn't proven itself yet, so nothing of its
   # is decoded (see Hermetic.Frame).
-  defp welcomed(t, frame, mine) do
+  defp welcomed(t, frame, mine, my_versions) do
     welcome = [
       {:atom, :welcome},
       :int,
@@ -456,9 +465,11 @@ defmodule Hermetic.Handshake do
     ]
 
     none = [{:atom, :refused}, {:atom, :handshake}, {:binary, 4, 4 * @max_revisions}]
+    no_version = [{:atom, :refused}, {:atom, :no_common_version}, {:binary, 4, 4 * @max_versions}]
 
     with :error <- Frame.read(frame, welcome),
          :error <- Frame.read(frame, none),
+         :error <- Frame.read(frame, no_version),
          :error <- Frame.read(frame, [{:atom, :refused}, :atom]) do
       refuse(t, :not_a_welcome)
     else
@@ -490,7 +501,17 @@ defmodule Hermetic.Handshake do
       {:ok, {:refused, :handshake, revisions}} ->
         with {:ok, theirs} <- unpack(revisions, @max_revisions),
              :error <- highest(mine, theirs) do
-          refuse(t, {:no_common_revision, theirs, hint(mine, theirs)})
+          refuse(t, {:no_common_revision, theirs, hint("handshake revision", mine, theirs)})
+        else
+          _ -> refuse(t, :not_a_welcome)
+        end
+
+      # The same of the protocol's versions: the server says the ones it
+      # speaks, for a sentence that says which end to upgrade.
+      {:ok, {:refused, :no_common_version, versions}} ->
+        with {:ok, theirs} <- unpack(versions, @max_versions),
+             :error <- highest(my_versions, theirs) do
+          refuse(t, {:no_common_version, theirs, hint("version", my_versions, theirs)})
         else
           _ -> refuse(t, :not_a_welcome)
         end
@@ -507,11 +528,14 @@ defmodule Hermetic.Handshake do
   end
 
   # The other side's hello: decoded, then checked to be a map of plain
-  # data.
+  # data. One that doesn't decode names, most often, an atom this side
+  # has never loaded: the server's code is newer.
   defp open(bytes) do
-    with {:ok, hello} <- Codec.decode(bytes),
-         :ok <- Codec.hello(hello),
-         do: {:ok, hello}
+    case Codec.decode(bytes) do
+      {:ok, hello} -> with :ok <- Codec.hello(hello), do: {:ok, hello}
+      {:error, :not_a_term} -> {:error, :hello_not_understood}
+      {:error, _} = error -> error
+    end
   end
 
   defp recv_or_close(t, timeout), do: Transport.recv(t, timeout) |> close_on_error(t)
@@ -590,7 +614,8 @@ defmodule Hermetic.Handshake do
              highest(revisions, their_revisions) |> or_else({:no_common_revision, revisions}),
            {:ok, name, their_versions, their_frame, nonce} <-
              first(frame, arity, Options.get(opts, :protocol)),
-           {:ok, version} <- highest(versions, their_versions) |> or_else(:no_common_version),
+           {:ok, version} <-
+             highest(versions, their_versions) |> or_else({:no_common_version, versions}),
            mine = Codec.encode(hello),
            server_nonce = :crypto.strong_rand_bytes(32),
            transcript =
@@ -641,6 +666,11 @@ defmodule Hermetic.Handshake do
       # client that speaks none of them to tell whoever runs it.
       {:error, {:no_common_revision, mine}} ->
         {:refuse, {:refused, :handshake, pack(mine)}, :handshake}
+
+      # And no version in common: this side's versions, so the client can
+      # tell whoever runs it which end to upgrade.
+      {:error, {:no_common_version, mine}} ->
+        {:refuse, {:refused, :no_common_version, pack(mine)}, :no_common_version}
 
       {:error, reason} when is_atom(reason) ->
         {:refuse, {:refused, reason}, reason}

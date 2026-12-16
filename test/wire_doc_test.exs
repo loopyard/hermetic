@@ -487,6 +487,7 @@ defmodule Hermetic.WireDocTest do
         {:refuse, {:refused, reason}, reason} -> reason
         {:refuse, {:refused, :replaced, _mac}, :replaced} -> :replaced
         {:refuse, {:refused, :handshake, _revisions}, :handshake} -> :handshake
+        {:refuse, {:refused, :no_common_version, _versions}, reason} -> reason
       end
     end
 
@@ -578,6 +579,7 @@ defmodule Hermetic.WireDocTest do
     version: 1,
     their_hello: %{},
     window: {1_000, 16_777_216},
+    revision: 5,
     max_frame_bytes: 1_048_576,
     id: :shop,
     assigns: %{}
@@ -643,7 +645,7 @@ defmodule Hermetic.WireDocTest do
   defp closed(effects),
     do: for({:telemetry, :connection, _meta, [:down, reason]} <- effects, do: reason)
 
-  defp data(envelope), do: {:data, Codec.encode(envelope), 0}
+  defp data(envelope), do: {:data, Codec.frame(envelope), 0}
 
   defp caller, do: {:caller, :tag}
 
@@ -851,7 +853,7 @@ defmodule Hermetic.WireDocTest do
     server =
       Task.async(fn ->
         {:ok, t} = Transport.accept(listen, 5_000)
-        {:ok, t} = Transport.handshake(t, 5_000)
+        {:ok, t} = Transport.handshake(t, [], 5_000)
         {:ok, [exported]} = :ssl.export_key_materials(t.socket, [label], [:no_context], [length])
         Transport.close(t)
         exported
