@@ -72,6 +72,60 @@ defmodule Hermetic.SlowLinkTest do
     GenServer.stop(listener)
   end
 
+  # Issue #47: one big frame held up everything behind it on the
+  # connection. A call of a few bytes behind a cast of 6 MB on a link of
+  # 500 KB/s waited the twelve seconds the cast took, and its caller was
+  # told :timeout though it had never left. Now the cast goes in parts,
+  # and the call goes between two of them.
+  test "a small call behind a big cast on a slow link is answered in time" do
+    test = self()
+    timing = [max_frame_bytes: 8_000_000, send_timeout: 60_000]
+
+    {:ok, listener} =
+      Hermetic.listen(
+        [
+          protocol: "demo",
+          handler: ServerHandler,
+          transport: :tcp,
+          anyone: true,
+          port: 0,
+          authenticate: fn h -> {:ok, h[:id], %{test: test}} end
+        ] ++ timing
+      )
+
+    link = start_supervised!({SlowLink, to: Hermetic.address(listener), rate: 500_000})
+
+    {:ok, client} =
+      Hermetic.connect(
+        [
+          protocol: "demo",
+          transport: :tcp,
+          anyone: true,
+          host: "127.0.0.1",
+          port: SlowLink.port(link),
+          hello: %{id: "behind"},
+          # A send buffer of a set size, as a real uplink has: one the
+          # kernel grows as it likes takes in megabytes at once.
+          socket: [sndbuf: 65_536]
+        ] ++ timing
+      )
+
+    up(client)
+    note = :binary.copy("x", 6_000_000)
+    assert :ok = Hermetic.cast(client, {:note, note})
+
+    # Twelve seconds of cast ahead of it, and four for the call.
+    assert {:ok, {:granted, 9}} = Hermetic.call(client, {:grant, "a.example"}, 4_000)
+
+    # The cast was still on its way: the call went past it.
+    refute_received {:note, _}
+    assert_receive {:note, arrived}, 60_000
+    assert arrived == note
+
+    GenServer.stop(client)
+    GenServer.stop(listener)
+  end
+
   test "writing a big frame to a slow reader: send_timeout is a limit on each slice, not the frame" do
     {:ok, listen} =
       :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}, recbuf: 131_072])
@@ -128,10 +182,14 @@ defmodule Hermetic.SlowLinkTest do
     assert_receive {:read, bytes}, 45_000
     took = System.monotonic_time(:millisecond) - started
 
-    # The same bytes packet: 4 would have written: :here, then the cast,
-    # with whatever heartbeats came between.
+    # Framed as packet: 4 would have framed them: :here, then the cast,
+    # in parts, with whatever heartbeats came between.
     assert [:here | rest] = frames(bytes)
-    assert [{:cast, _seq, {:note, arrived}}] = Enum.reject(rest, &match?({:ping, _, _}, &1))
+    assert [{:cast, _seq, n} | parts] = Enum.reject(rest, &match?({:ping, _, _}, &1))
+    assert Enum.all?(parts, &match?({:part, _}, &1))
+    message = IO.iodata_to_binary(for {:part, part} <- parts, do: part)
+    assert byte_size(message) == n
+    assert {:note, arrived} = :erlang.binary_to_term(message)
     assert arrived == note
     assert took > 3_000, "it was read in #{took} ms: the reader was not slow"
     refute_received {:hermetic, ^ref, _}
@@ -154,12 +212,17 @@ defmodule Hermetic.SlowLinkTest do
     end
   end
 
-  # Every frame here whole, and one of them big: the cast.
-  defp whole?(bytes), do: whole?(bytes, false)
-  defp whole?(<<>>, big?), do: big?
+  # Every frame here whole, the cast among them, and every part of it.
+  defp whole?(bytes), do: whole?(bytes, nil)
+  defp whole?(<<>>, left), do: left == 0
 
-  defp whole?(<<n::32, _::binary-size(n), rest::binary>>, big?),
-    do: whole?(rest, big? or n > 1_000_000)
+  defp whole?(<<n::32, frame::binary-size(n), rest::binary>>, left) do
+    case Hermetic.Test.Wire.term(frame) do
+      {:cast, _seq, size} when is_integer(size) -> whole?(rest, size)
+      {:part, part} -> whole?(rest, left - byte_size(part))
+      _ -> whole?(rest, left)
+    end
+  end
 
   defp whole?(_, _), do: false
 

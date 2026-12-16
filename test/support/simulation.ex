@@ -110,6 +110,9 @@ defmodule Hermetic.Test.Simulation do
       conns: %{},
       conn_seq: 0,
       frame_seq: 0,
+      # Each writer's messages in parts, not yet written: {pid, cid} to
+      # a queue of their parts, as the writer goes through them.
+      going: %{},
       timer_seq: 0,
       timer_due: %{},
       cancelled: MapSet.new(),
@@ -178,7 +181,8 @@ defmodule Hermetic.Test.Simulation do
       linger: linger,
       shutdown_grace: grace,
       flush: 50,
-      big_frame: 65_536
+      big_frame: 65_536,
+      max_frame: 1_048_576
     }
 
     {client, w} = side(w, shared, :client)
@@ -378,11 +382,31 @@ defmodule Hermetic.Test.Simulation do
     if peer.writer != nil, do: transmit(w, pid, peer.writer, bytes), else: w
   end
 
+  # A message in parts, as Hermetic.Peer.Writer sends it: its frame in
+  # its turn, then a part at a time, with what is sent meanwhile going
+  # between them.
+  defp effect(w, pid, {:send_parts, envelope, bytes, body}) do
+    peer = w.peers[pid]
+
+    if peer.writer != nil do
+      w = count(w, {:parts, elem(envelope, 0)})
+      cid = peer.writer
+      w = transmit(w, pid, cid, bytes)
+      queue = Map.get(w.going, {pid, cid}, :queue.new())
+      parts = :queue.join(queue, :queue.from_list(split(body)))
+      w = %{w | going: Map.put(w.going, {pid, cid}, parts)}
+      if :queue.is_empty(queue), do: schedule(w, w.now, {:part, pid, cid}), else: w
+    else
+      w
+    end
+  end
+
   defp effect(w, pid, :outbox_over), do: schedule(w, w.now, {:event, pid, :outbox_over})
   # A reply goes to its caller as its bytes, decoded there, as
   # Hermetic.call/3 does.
   defp effect(w, _pid, {:reply, from, {:reply, bytes}}) do
     case Hermetic.Codec.payload(bytes) do
+      {:ok, _name, {:echo, n, _pad}} -> reply(w, from, {:ok, {:echo, n}})
       {:ok, _name, reply} -> reply(w, from, {:ok, reply})
       {:error, :not_understood} -> reply(w, from, {:error, :reply_not_understood})
       {:error, :not_plain} -> reply(w, from, {:error, :bad_reply})
@@ -596,6 +620,28 @@ defmodule Hermetic.Test.Simulation do
     if peer.link == cid and peer.reading and :queue.is_empty(d.buf) and is_map_key(d.flight, fid),
       do: w |> count(:progress) |> step(pid, {:progress, w.now}),
       else: w
+  end
+
+  # The next part of a writer's oldest message in parts, once what it
+  # wrote before is on its way; then the one after, in turn.
+  defp act(w, {:part, pid, cid}) do
+    conn = w.conns[cid]
+    side = side_of(conn, pid)
+
+    case :queue.out(Map.get(w.going, {pid, cid}, :queue.new())) do
+      {{:value, part}, rest} when not conn.dead and :erlang.map_get(side, conn.open) ->
+        n = byte_size(part)
+        w = transmit(w, pid, cid, Hermetic.Peer.Writer.part_head(n) <> part, n)
+        w = %{w | going: Map.put(w.going, {pid, cid}, rest)}
+        free = w.conns[cid].dirs[out_dir(side)].busy_until
+
+        if :queue.is_empty(rest),
+          do: %{w | going: Map.delete(w.going, {pid, cid})},
+          else: schedule(w, max(free, w.now + 1), {:part, pid, cid})
+
+      _ ->
+        %{w | going: Map.delete(w.going, {pid, cid})}
+    end
   end
 
   defp act(w, {:written, pid, cid, bytes}) do
@@ -907,7 +953,11 @@ defmodule Hermetic.Test.Simulation do
 
   # A frame's bytes, in order behind those before them, at the link's
   # rate; held while its way is blackholed.
-  defp transmit(w, pid, cid, bytes) do
+  defp transmit(w, pid, cid, bytes), do: transmit(w, pid, cid, bytes, byte_size(bytes))
+
+  # `counted`: what the writer says it wrote, which for a part is the
+  # bytes of the message in it.
+  defp transmit(w, pid, cid, bytes, counted) do
     conn = w.conns[cid]
     side = side_of(conn, pid)
     dir = out_dir(side)
@@ -936,7 +986,7 @@ defmodule Hermetic.Test.Simulation do
         w = put_in(w.lose[dir], false)
         w = count(w, :frame_lost)
         w = put_in(w.conns[cid].dirs[dir], %{d | busy_until: sent})
-        schedule(w, sent, {:written, pid, cid, size})
+        schedule(w, sent, {:written, pid, cid, counted})
       else
         d = %{
           d
@@ -946,13 +996,17 @@ defmodule Hermetic.Test.Simulation do
         }
 
         w = put_in(w.conns[cid].dirs[dir], d)
-        w = schedule(w, sent, {:written, pid, cid, size})
+        w = schedule(w, sent, {:written, pid, cid, counted})
         w = schedule(w, at, {:arrive, cid, dir, fid})
         receiver = if side == :client, do: conn.server, else: conn.client
         progress(w, receiver, cid, dir, fid, at - took, at)
       end
     end
   end
+
+  defp split(body) when byte_size(body) <= 65_536, do: [body]
+
+  defp split(<<part::binary-size(65_536), rest::binary>>), do: [part | split(rest)]
 
   # A frame that takes a while to come is heard coming, every 20 ms.
   defp progress(w, nil, _cid, _dir, _fid, _from, _to), do: w
@@ -1044,18 +1098,22 @@ defmodule Hermetic.Test.Simulation do
           ),
         else: w
 
-    {n, how, ms} =
+    {n, how, ms, pad} =
       case message do
-        {_ask, n, how, ms, _pad} -> {n, how, ms}
-        {:odd, n} -> {n, :odd, 0}
+        {_ask, n, how, ms, pad} -> {n, how, ms, pad}
+        {:odd, n} -> {n, :odd, 0, <<>>}
       end
 
     w = if how == :odd, do: w, else: %{w | rows: [{{:ran, n}, pid} | w.rows]}
 
     answer =
       case how do
-        how when how in [:answer, :slow] ->
+        :answer ->
           {:answer, handler, {:reply, ref, Hermetic.Codec.encode({:echo, n})}, nil}
+
+        # A slow one says its message back, so a big reply goes in parts.
+        :slow ->
+          {:answer, handler, {:reply, ref, Hermetic.Codec.encode({:echo, n, pad})}, nil}
 
         :raise ->
           {:answer, handler, {:fail, ref, :raised},
@@ -1681,6 +1739,10 @@ defmodule Hermetic.Test.Simulation do
   defp show(term), do: inspect(shrink(term), limit: 12, printable_limit: 40, width: 200)
 
   defp shrink({:send, envelope, bytes}), do: {:send, shrink(envelope), byte_size(bytes)}
+
+  defp shrink({:send_parts, envelope, bytes, body}),
+    do: {:send_parts, shrink(envelope), byte_size(bytes) + byte_size(body)}
+
   defp shrink({:data, bytes, now}), do: {:data, decoded(bytes), now}
   defp shrink(bin) when is_binary(bin) and byte_size(bin) > 40, do: {:bytes, byte_size(bin)}
 

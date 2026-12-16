@@ -53,6 +53,34 @@ defmodule Hermetic.Test.Wire do
   """
   def send_term(s, term), do: :gen_tcp.send(s, Hermetic.Codec.frame(term))
 
+  @doc """
+  Sends `term` in parts, as a real peer sends a call, a cast or a reply
+  whose message is longer than 64 KB: its frame with the message's
+  length in its place, then the message, `size` bytes a part. `between`
+  is sent after the first part.
+  """
+  def send_parts(s, term, between \\ [], size \\ 65_536) do
+    {head, bytes} =
+      case term do
+        {:call, ref, message, left} ->
+          bytes = :erlang.term_to_binary(message)
+          {{:call, ref, byte_size(bytes), left}, bytes}
+
+        {kind, n, message} when kind in [:cast, :reply] ->
+          bytes = :erlang.term_to_binary(message)
+          {{kind, n, byte_size(bytes)}, bytes}
+      end
+
+    [first | rest] = for <<part::binary-size(^size) <- bytes>>, do: part
+    tail = binary_part(bytes, (length(rest) + 1) * size, rem(byte_size(bytes), size))
+    rest = if tail == <<>>, do: rest, else: rest ++ [tail]
+    :ok = :gen_tcp.send(s, :erlang.term_to_binary(head))
+    :ok = :gen_tcp.send(s, :erlang.term_to_binary({:part, first}))
+    for frame <- between, do: :ok = send_term(s, frame)
+    for part <- rest, do: :ok = :gen_tcp.send(s, :erlang.term_to_binary({:part, part}))
+    :ok
+  end
+
   @doc "The next frame, as `term/1` reads it."
   def recv_term(s, timeout \\ 1_000) do
     with {:ok, frame} <- :gen_tcp.recv(s, 0, timeout), do: {:ok, term(frame)}

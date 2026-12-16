@@ -4,6 +4,14 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
+### Big messages go in parts, and hold up nothing behind them (wire change, still revision 5)
+
+One big frame held up every frame behind it on its connection (#47): a 1 KB call behind a 6 MB cast on a 500 KB/s link waited twelve seconds and was told `:timeout` though it had never left, and pings, acknowledgements and cancels waited with it. Revision 5 is not deployed anywhere, so it changes in place; both ends move together. A build from before this change closes a connection that sends it a message in parts (`:not_an_envelope`); one with it takes whole messages of any size.
+
+- A call's message, a cast's message or a reply of more than 64 KB goes in parts: its frame carries the message's length where the bytes were, and the bytes follow in `{:part, bytes}` frames of 64 KB. The writer sends frames handed to it meanwhile between two parts, so a small frame waits behind at most one part of a big message. Everything but the parts is still written and read in the order made: a call or cast in parts takes its number, its slot and its bytes against `max_call_bytes:` or the cast window when its frame comes, and is run or handed on once whole, a later cast waiting for it; a reply in parts goes to its caller once whole. Messages in parts go one after another, at most 64 under way each way. `max_frame_bytes:` bounds a message in parts as a whole, and a receiver holds one message in parts at a time as it comes in. A small call behind a 6 MB cast on a 500 KB/s link now answers in about 0.2 s (`slow_link_test`); on `main` it timed out at 4 s.
+- The writer drops a call whose caller stopped waiting before its turn to be written came: it never left, and the other side never runs it.
+- Why parts and not a second connection for bulk: one connection keeps one order, one window and one liveness check, and a second would need its own handshake, registry key and replacement rules. Parts change only the writer and what the core does with a message that is not yet whole.
+- The TLA+ models are unchanged: the frames they model (calls, cancels, replies, casts, acknowledgements, heartbeats) are still written and read in the order made, and a message in parts is, to them, one whose frame came and whose handler or inbox has not yet got to it. The simulation sends calls, casts and replies in parts, with frames between the parts.
 ### A listener holds its clients' calls and casts to one budget (no wire change)
 
 The frames, the handshake and the revision are unchanged (#48). A peer with these changes talks to one without them.

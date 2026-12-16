@@ -75,7 +75,8 @@ defmodule Hermetic.PeerCorePropertyTest do
       handshake_timeout: 500,
       linger: 100,
       flush: 5,
-      big_frame: 65_536
+      big_frame: 65_536,
+      max_frame: 1_048_576
     }
   end
 

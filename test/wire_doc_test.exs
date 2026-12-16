@@ -154,6 +154,7 @@ defmodule Hermetic.WireDocTest do
     checked =
       Map.keys(computed()) ++
         ~w(frame.call frame.cast tls.exporter.label tls.exporter.length frame.hello.later) ++
+        ~w(frame.cast.parts frame.part) ++
         ~w(hs.transcript hs.mac.welcome hs.mac.proof hs.mac.ready hs.mac.refused hs.mac.replaced)
 
     assert Enum.sort(Map.keys(vectors())) == Enum.sort(checked)
@@ -609,7 +610,8 @@ defmodule Hermetic.WireDocTest do
         handshake_timeout: 10_000,
         linger: 1_000,
         flush: 500,
-        big_frame: 65_536
+        big_frame: 65_536,
+        max_frame: 1_048_576
       },
       Map.new(over)
     )
@@ -727,6 +729,45 @@ defmodule Hermetic.WireDocTest do
     assert {:inbox, {:cast, 1, Codec.encode({:note, 7})}} in effects
   end
 
+  test "the parts vectors are what the core and its writer send, and the core takes them" do
+    on_page = vectors()
+    message = Codec.encode({:note, :binary.copy("x", 99_986)})
+    assert byte_size(message) == 100_000
+    {client, _} = up(:client)
+    {client, effects} = Core.handle(client, {:request, caller(), {:cast, message, 1_000}, 0})
+    assert [{:send_parts, {:cast, 1, 100_000}, frame, ^message}] = effects -- replies(effects)
+    assert hex(frame) == on_page["frame.cast.parts"]
+    assert page() =~ "It counts #{(byte_size(frame) + 100_000) |> group()} bytes"
+    assert client.sending.used == byte_size(frame) + 100_000
+
+    part = <<1, 2, 3>>
+    assert hex(Hermetic.Peer.Writer.part_head(3) <> part) == on_page["frame.part"]
+    assert Codec.encode({:part, part}) == unhex(on_page["frame.part"])
+
+    # A server takes the frame, then the two parts the page says.
+    {server, _} = up(:server, max_cast_bytes: 1_000_000)
+    {server, effects} = Core.handle(server, {:data, frame, 0})
+    assert for({:inbox, _} = e <- effects, do: e) == []
+    <<one::binary-size(65_536), two::binary>> = message
+    assert byte_size(two) == 34_464
+    assert page() =~ "of 65,536 bytes and of 34,464"
+
+    {_server, effects} =
+      go(server, [data({:part, one}), data({:part, two})])
+
+    assert {:inbox, {:cast, 1, message}} in effects
+  end
+
+  defp replies(effects), do: for({:reply, _, _} = e <- effects, do: e)
+
+  defp group(n) do
+    n
+    |> Integer.to_string()
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
+  end
+
   test "every frame on the page is one the core sends, and one it takes without closing" do
     documented =
       for [frame, from | _] <- table("frames: connection"),
@@ -787,7 +828,8 @@ defmodule Hermetic.WireDocTest do
       {:ack, 2} => {:ack, 0},
       {:ping, 3} => {:ping, 0, 0},
       {:pong, 3} => {:pong, 0, 0},
-      {:replaced, 2} => {:replaced, :binary.copy(<<0>>, 32)}
+      {:replaced, 2} => {:replaced, :binary.copy(<<0>>, 32)},
+      {:part, 2} => {:part, "x"}
     }
 
     assert Enum.sort(Map.keys(samples)) == Enum.sort(Map.keys(documented))
@@ -833,6 +875,15 @@ defmodule Hermetic.WireDocTest do
 
     {_, effects} = Core.handle(client, data(envelope))
     assert [{:reply, _, _}] = for({:reply, _, _} = e <- effects, do: e)
+    effects
+  end
+
+  # A part, at one that waits for the last byte of a cast in parts.
+  defp take(role, {:part, _} = envelope) do
+    {core, _} = up(role)
+    {core, _} = Core.handle(core, {:data, Codec.encode({:cast, 1, 1}), 0})
+    {_, effects} = Core.handle(core, data(envelope))
+    assert {:inbox, {:cast, 1, "x"}} in effects
     effects
   end
 

@@ -207,6 +207,8 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 
 Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`.
 
+A big message does not hold up the small ones behind it. A call's message, a cast's message or a reply of more than 64 KB goes in parts of 64 KB, and the writer sends frames handed to it meanwhile between two parts, so a ping, an acknowledgement, a cancel or a small call waits for one part of a big message, not all of it (docs/wire.md, "A big message comes in parts"). A call whose caller stops waiting before its turn to be written is dropped, never sent.
+
 A big frame on a slow link is not a dead connection. Over TCP, TLS and `:local` the writer writes a frame 64 KB at a time, so `send_timeout` is spent on each 64 KB: no write, the frame's own or a heartbeat's after it, waits on more than one slice to drain. The reader counts bytes of a frame still on its way as heard, so `dead_after_ms` is how long nothing at all arrives, not how long a frame takes. A 96 MB frame on a 1 Mbit/s uplink takes over twelve minutes and stays up; a reader that stops reading is still cut off within `send_timeout`, and a link that goes silent within `dead_after_ms`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
 
 When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.
@@ -221,8 +223,8 @@ Each limit above bounds one thing a connection holds. Added up, with the default
 | The other side's calls being handled, as they came (`max_call_bytes`) | 16 MB | |
 | This side's casts not yet acknowledged, kept as the frames they went as (`max_cast_bytes`) | 16 MB | times `max_peers` |
 | Frames waiting to be written: replies and acknowledgements go past `max_send_queue_bytes` up to twice it | 16 MB | times `max_peers` |
-| The frame being read, and the socket's buffer | 2 MB | times `max_peers` |
-| In all | about 66 MB | |
+| The frame being read, a reply coming in parts, and the socket's buffer | 3 MB | times `max_peers` |
+| In all | about 67 MB | |
 
 The first two rows are what clients make a listener hold, and a thousand connections each within its own limits could together hold a thousand times them. So a listener holds them all to one number, `max_listener_bytes`. A call that would go past it is answered `:busy`, as at a connection's own limits, and its caller is given `{:remote, :busy}`. A cast can't be turned away (the window it came in was already given), so the connection it came on is closed as `:overloaded`, and its client is given back the casts that were not acknowledged. `held_bytes` in `Hermetic.listener_info/1` says how much is held now. The other rows are per connection: the casts this side sent and the replies its handlers gave are this side's own doing, and the frame being read is bounded by `max_frame_bytes`.
 

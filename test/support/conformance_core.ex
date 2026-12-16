@@ -94,7 +94,8 @@ defmodule Hermetic.Conformance.Core do
       handshake_timeout: 10_000,
       linger: 1_000,
       flush: 500,
-      big_frame: 65_536
+      big_frame: 65_536,
+      max_frame: 1_048_576
     }
   end
 
