@@ -84,7 +84,8 @@ defmodule Hermetic.Test.Whole.Ledger do
   the peers killed outright (whose unacknowledged casts nothing can hand
   back: F2). Events are everything the test process received, in order:
   `{:hermetic, pid, event}` from watching, and `{:whole_synced, sender,
-  upto, handled}` it put there itself when a `sync/2` said `:ok`.
+  upto, handled}` it put there itself when a `sync/2` said `:ok`, and
+  `{:whole_listener_restarted}` before it stopped or killed the listener.
   """
 
   @never_sent [:disconnected, :busy, :not_understood, :refused]
@@ -167,6 +168,14 @@ defmodule Hermetic.Test.Whole.Ledger do
 
         {:error, reason} when reason in @never_sent and ran? ->
           "#{what} said #{inspect(reason)} (never sent / not run) but its handler ran (C3)"
+
+        # The other side's max_calls were running (L2): answered, and
+        # not run, on its word (C3).
+        {:error, {:remote, :busy}} when ran? ->
+          "#{what} said {:remote, :busy} (not run, on the other side's word) but its handler ran (C3)"
+
+        {:error, {:remote, :busy}} ->
+          nil
 
         {:error, reason} when reason in [:raised, :bad_reply] and not ran? ->
           "#{what} said #{inspect(reason)} (it ran, and failed) but its handler never ran"
@@ -389,20 +398,50 @@ defmodule Hermetic.Test.Whole.Ledger do
 
   defp cast_n(message) when is_tuple(message), do: elem(message, 1)
 
-  # ---- watchers (F2) ----
+  # ---- watchers (F2, F6) ----
 
+  # A client told :replaced stands by (F6): it is turned away while the
+  # newer connection holds the id, and for the grace after it goes, so
+  # its next word is :up, and only once the id was free (another client's
+  # connection ended: :down) or the listener, started again, forgot it
+  # (`{:whole_listener_restarted}`, put there before the listener
+  # stopped). Either is looked for since the client's last :up, not its
+  # :replaced: each is told by a process of its own, so the :replaced a
+  # listener said before it stopped, or before the newer client went, may
+  # be heard after. Each event carries whether either came between, in
+  # the order the test received them.
   defp watchers(events) do
-    events
-    |> Enum.filter(&match?({:hermetic, _, _}, &1))
-    |> Enum.group_by(&elem(&1, 1), &elem(&1, 2))
+    {seen, _} =
+      Enum.reduce(events, {[], %{}}, fn
+        {:hermetic, pid, event}, {seen, freed} ->
+          seen = [{pid, {event, Map.get(freed, pid, false)}} | seen]
+
+          case event do
+            :up -> {seen, Map.put(freed, pid, false)}
+            :down -> {seen, Map.new(freed, fn {p, f} -> {p, f or p != pid} end)}
+            _ -> {seen, freed}
+          end
+
+        {:whole_listener_restarted}, {seen, freed} ->
+          {seen, Map.new(freed, fn {p, _} -> {p, true} end)}
+
+        _other, acc ->
+          acc
+      end)
+
+    seen
+    |> Enum.reverse()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Enum.flat_map(fn {pid, seen} -> watcher(pid, seen) end)
   end
 
-  defp watcher(pid, seen) do
+  defp watcher(pid, annotated) do
+    seen = Enum.map(annotated, &elem(&1, 0))
+
     {problems, _} =
-      seen
+      annotated
       |> Enum.with_index()
-      |> Enum.reduce({[], {nil, false}}, fn {event, i}, {problems, {last, unacked?}} ->
+      |> Enum.reduce({[], {nil, false}}, fn {{event, freed?}, i}, {problems, {last, unacked?}} ->
         problem =
           case {event, last, unacked?} do
             {{:unacknowledged, []}, _, _} ->
@@ -422,6 +461,13 @@ defmodule Hermetic.Test.Whole.Ledger do
 
             {status, status, _} ->
               "#{inspect(pid)} said #{inspect(status)} twice in a row (event #{i}): #{inspect(seen)}"
+
+            {:up, :replaced, _} when freed? ->
+              nil
+
+            {:up, :replaced, _} ->
+              "#{inspect(pid)} said :up after :replaced while the id was held, " <>
+                "without the listener restarting (F6): #{inspect(seen)}"
 
             {_, :replaced, _} ->
               "#{inspect(pid)} said #{inspect(event)} after :replaced: #{inspect(seen)}"
