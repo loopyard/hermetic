@@ -515,9 +515,12 @@ defmodule Hermetic.CallTest do
       :ok = :sys.suspend(c)
       unsent = Task.async(fn -> Hermetic.call(c, :quick, 30_000) end)
 
+      # It comes as its bytes: the caller encodes it.
+      quick = :erlang.term_to_binary(:quick)
+
       assert eventually(fn ->
                {:messages, waiting} = Process.info(c, :messages)
-               Enum.any?(waiting, &match?({:"$gen_call", _, {:call, :quick, _}}, &1))
+               Enum.any?(waiting, &match?({:"$gen_call", _, {:call, ^quick, _}}, &1))
              end)
 
       # Stopped as it is: a stop is taken ahead of what waits behind it.

@@ -379,6 +379,16 @@ defmodule Hermetic.Test.Simulation do
   end
 
   defp effect(w, pid, :outbox_over), do: schedule(w, w.now, {:event, pid, :outbox_over})
+  # A reply goes to its caller as its bytes, decoded there, as
+  # Hermetic.call/3 does.
+  defp effect(w, _pid, {:reply, from, {:reply, bytes}}) do
+    case Hermetic.Codec.payload(bytes) do
+      {:ok, _name, reply} -> reply(w, from, {:ok, reply})
+      {:error, :not_understood} -> reply(w, from, {:error, :reply_not_understood})
+      {:error, :not_plain} -> reply(w, from, {:error, :bad_reply})
+    end
+  end
+
   defp effect(w, _pid, {:reply, from, answer}), do: reply(w, from, answer)
 
   defp effect(w, pid, {:start_timer, tag, ms}) do
@@ -415,8 +425,11 @@ defmodule Hermetic.Test.Simulation do
   defp effect(w, pid, {:demonitor, tag}),
     do: update_in(w.peers[pid].monitors, &Map.delete(&1, tag))
 
-  defp effect(w, pid, {:start_handler, handler, ref, _name, message}),
-    do: start_handler(w, pid, handler, ref, message)
+  # Its message comes as its bytes, decoded in the handler's process.
+  defp effect(w, pid, {:start_handler, handler, ref, _name, bytes}) do
+    {:ok, _name, message} = Hermetic.Codec.payload(bytes)
+    start_handler(w, pid, handler, ref, message)
+  end
 
   defp effect(w, pid, {:kill_handler, handler}) do
     peer = w.peers[pid]
@@ -1042,7 +1055,7 @@ defmodule Hermetic.Test.Simulation do
     answer =
       case how do
         how when how in [:answer, :slow] ->
-          {:answer, handler, {:reply, ref, {:echo, n}}, nil}
+          {:answer, handler, {:reply, ref, Hermetic.Codec.encode({:echo, n})}, nil}
 
         :raise ->
           {:answer, handler, {:fail, ref, :raised},
@@ -1082,18 +1095,9 @@ defmodule Hermetic.Test.Simulation do
             {:skip, seq} ->
               {{seq, nil}, 0, nil, w}
 
-            {:cast, seq, {:odd, _n}} ->
-              {{seq, :odd}, 0, {:cast, :odd, :not_understood, nil}, w}
-
-            {:cast, seq, {name, n, ms, _pad}} ->
-              w = %{
-                w
-                | rows: [{{:handled, n}, pid, w.order} | w.rows],
-                  order: w.order + 1,
-                  handled: MapSet.put(w.handled, n)
-              }
-
-              {{seq, name}, ms, nil, w}
+            {:cast, seq, bytes} ->
+              {:ok, _name, message} = Hermetic.Codec.payload(bytes)
+              taken(w, pid, seq, message)
           end
 
         w = put_in(w.peers[pid].inbox, %{inbox | busy: busy, queue: rest})
@@ -1101,6 +1105,24 @@ defmodule Hermetic.Test.Simulation do
 
       _ ->
         w
+    end
+  end
+
+  # What the inbox does with a cast: how long it takes, and what it says.
+  defp taken(w, pid, seq, message) do
+    case message do
+      {:odd, _n} ->
+        {{seq, :odd}, 0, {:cast, :odd, :not_understood, nil}, w}
+
+      {name, n, ms, _pad} ->
+        w = %{
+          w
+          | rows: [{{:handled, n}, pid, w.order} | w.rows],
+            order: w.order + 1,
+            handled: MapSet.put(w.handled, n)
+        }
+
+        {{seq, name}, ms, nil, w}
     end
   end
 
@@ -1197,7 +1219,7 @@ defmodule Hermetic.Test.Simulation do
     info = %{dir: dir, sender: pid, result: :pending, understood?: not odd, at: w.now}
     w = %{w | casts: Map.put(w.casts, n, info)}
     w = %{w | froms: Map.put(w.froms, from, {:cast, n})}
-    w = schedule(w, w.now + 1, {:request, pid, from, {:cast, message, w.now + 5_000}})
+    w = request(w, pid, from, {:cast, message, w.now + 5_000})
     schedule(w, w.now + 6_000, {:caller_timeout, :cast, n})
   end
 
@@ -1234,12 +1256,22 @@ defmodule Hermetic.Test.Simulation do
       })
 
     w = %{w | ledger: ledger, froms: Map.put(w.froms, from, {:call, n})}
-    w = schedule(w, w.now + 1, {:request, pid, from, {:call, message, by}})
+    w = request(w, pid, from, {:call, message, by})
 
     # Hermetic.call/3 waits a second past the timeout, then says :timeout.
     if timeout == :infinity,
       do: w,
       else: schedule(w, w.now + timeout + 1_000, {:caller_timeout, :call, n})
+  end
+
+  # A call or a cast as Hermetic.call/3 and cast/3 make it: checked and
+  # encoded in the caller, and handed to the peer as bytes. One that is
+  # not plain data is answered there, and never reaches the peer.
+  defp request(w, pid, from, {kind, message, by}) do
+    case Hermetic.Codec.say(message) do
+      {:ok, bytes} -> schedule(w, w.now + 1, {:request, pid, from, {kind, bytes, by}})
+      {:error, reason} -> reply(w, from, {:error, {:invalid, reason}})
+    end
   end
 
   # A die is a handler that ends without answering: :raised, to the

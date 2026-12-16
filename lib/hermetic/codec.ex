@@ -12,6 +12,14 @@ defmodule Hermetic.Codec do
   # never loaded, from a build of the other side that is newer, then fails
   # that one message, not the frame and so not the connection.
   #
+  # Who does which: the caller checks and encodes its message (`say/1`,
+  # in `Hermetic.call/3` and `cast/3`) and decodes its reply; the handler's
+  # process decodes a call's message and checks and encodes its reply;
+  # the inbox decodes a cast. The connection's own process only decodes
+  # envelopes, frames bytes, and names a message by its first bytes
+  # (`named/1`) for telemetry. So a big message costs the process it
+  # belongs to, and holds up no other caller of the connection.
+  #
   # Plain data is binaries, numbers, atoms, and proper lists, tuples and
   # maps of them, at most 16 deep. So a process id, a reference, a port, a
   # function, a bitstring that is not whole bytes, a struct or an improper
@@ -29,17 +37,61 @@ defmodule Hermetic.Codec do
   def encode(envelope), do: :erlang.term_to_binary(envelope)
 
   @doc """
+  A message or a reply as the bytes it travels as: `{:ok, bytes}` for
+  plain data, or `{:error, :not_plain}`. Run where the message is, in
+  the caller or the handler's process, not in the connection's: the
+  check and the encoding are the costly part of a big message, and the
+  connection only frames the bytes (`{:call, ref, bytes, left}`).
+  """
+  @spec say(term()) :: {:ok, binary()} | {:error, :not_plain}
+  def say(message) do
+    if plain?(message), do: {:ok, encode(message)}, else: {:error, :not_plain}
+  end
+
+  @doc """
   The frame for an envelope after the handshake, with its message or reply
-  as a payload of its own: `{:call, ref, message, left}` goes as
+  given as a term: `{:call, ref, message, left}` goes as
   `{:call, ref, encode(message), left}`, and so do a reply and a cast.
   So the envelope always decodes, whatever atoms the message names, and a
-  message the other side can't decode fails alone (`payload/1`).
+  message the other side can't decode fails alone (`payload/1`). The
+  connection itself is handed the message's bytes (`say/1`) and encodes
+  the envelope around them; this is the same frame, from a term.
   """
   @spec frame(term()) :: binary()
   def frame({:call, ref, message, left}), do: encode({:call, ref, encode(message), left})
   def frame({:reply, ref, reply}), do: encode({:reply, ref, encode(reply)})
   def frame({:cast, seq, message}), do: encode({:cast, seq, encode(message)})
   def frame(envelope), do: encode(envelope)
+
+  @doc """
+  The name (`name/1`) of the message `bytes` hold, read from its first
+  bytes and without decoding the rest: what telemetry and logs call a
+  message the connection has not decoded. Only an atom that exists
+  already is named; anything else is nil. For bytes that decode
+  (`payload/1`), it is the name of what they decode to.
+  """
+  @spec named(binary()) :: atom()
+  def named(<<131, 104, arity, rest::binary>>) when arity > 0, do: atom_at(rest)
+  def named(<<131, 105, arity::32, rest::binary>>) when arity > 0, do: atom_at(rest)
+  def named(<<131, rest::binary>>), do: atom_at(rest)
+  def named(_bytes), do: nil
+
+  # The atom at the start of `bytes`, in any of the forms an atom is
+  # written in, decoded alone and only if it exists here.
+  defp atom_at(<<tag, n, name::binary-size(n), _::binary>>) when tag in [115, 119],
+    do: existing(<<131, tag, n, name::binary>>)
+
+  defp atom_at(<<tag, n::16, name::binary-size(n), _::binary>>) when tag in [100, 118],
+    do: existing(<<131, tag, n::16, name::binary>>)
+
+  defp atom_at(_bytes), do: nil
+
+  defp existing(bytes) do
+    case decode(bytes) do
+      {:ok, atom} when is_atom(atom) -> atom
+      _ -> nil
+    end
+  end
 
   @doc """
   A message or a reply from the bytes it travelled as: `{:ok, name,
@@ -126,13 +178,26 @@ defmodule Hermetic.Codec do
   def plain?(_v, 0), do: false
   def plain?(v, depth) when is_list(v), do: plain_items?(v, depth - 1)
 
+  # Walked where they are: no list of a map's pairs or a tuple's
+  # elements is made on the way.
   def plain?(v, depth) when is_map(v) and not is_struct(v),
-    do: Enum.all?(v, fn {k, x} -> plain?(k, depth - 1) and plain?(x, depth - 1) end)
+    do: plain_pairs?(:maps.next(:maps.iterator(v)), depth - 1)
 
-  def plain?(v, depth) when is_tuple(v), do: plain_items?(Tuple.to_list(v), depth - 1)
+  def plain?(v, depth) when is_tuple(v), do: plain_elements?(v, tuple_size(v), depth - 1)
   def plain?(_v, _depth), do: false
 
   defp plain_items?([], _depth), do: true
   defp plain_items?([v | rest], depth), do: plain?(v, depth) and plain_items?(rest, depth)
   defp plain_items?(_improper, _depth), do: false
+
+  defp plain_pairs?({k, v, rest}, depth),
+    do: plain?(k, depth) and plain?(v, depth) and plain_pairs?(:maps.next(rest), depth)
+
+  defp plain_pairs?(_none, _depth), do: true
+
+  # The elements from the `i`th back to the first.
+  defp plain_elements?(_tuple, 0, _depth), do: true
+
+  defp plain_elements?(tuple, i, depth),
+    do: plain?(:erlang.element(i, tuple), depth) and plain_elements?(tuple, i - 1, depth)
 end

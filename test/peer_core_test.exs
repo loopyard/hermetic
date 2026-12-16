@@ -81,16 +81,30 @@ defmodule Hermetic.PeerCoreTest do
 
   defp data(envelope, now \\ 0), do: {:data, Codec.frame(envelope), now}
 
+  # A message is handed to the core as its bytes, as `Hermetic.call/3`
+  # and `Hermetic.cast/3` hand it.
   defp call(who, message, by \\ 1_000, now \\ 0),
-    do: {:request, {who, :tag}, {:call, message, by}, now}
+    do: {:request, {who, :tag}, {:call, Codec.encode(message), by}, now}
 
   defp cast(who, message, by \\ 1_000, now \\ 0),
-    do: {:request, {who, :tag}, {:cast, message, by}, now}
+    do: {:request, {who, :tag}, {:cast, Codec.encode(message), by}, now}
 
   defp sync(who, by, now \\ 0), do: {:request, {who, :tag}, {:sync, by}, now}
 
-  defp sent(effects), do: for({:send, envelope, _bytes} <- effects, do: envelope)
-  defp replies(effects), do: for({:reply, {who, :tag}, answer} <- effects, do: {who, answer})
+  # What was sent, with each message and reply read back from its bytes.
+  defp sent(effects), do: for({:send, envelope, _bytes} <- effects, do: read(envelope))
+
+  defp read({:call, ref, bytes, left}), do: {:call, ref, :erlang.binary_to_term(bytes), left}
+  defp read({:cast, seq, bytes}), do: {:cast, seq, :erlang.binary_to_term(bytes)}
+  defp read({:reply, ref, bytes}), do: {:reply, ref, :erlang.binary_to_term(bytes)}
+  defp read(envelope), do: envelope
+
+  # What callers were told; a reply as what it decodes to.
+  defp replies(effects),
+    do: for({:reply, {who, :tag}, answer} <- effects, do: {who, answered(answer)})
+
+  defp answered({:reply, bytes}), do: {:ok, :erlang.binary_to_term(bytes)}
+  defp answered(answer), do: answer
   # How the connection ended, if it did: what :telemetry is told.
   defp ended(effects),
     do: for({:telemetry, :connection, _meta, [status, reason]} <- effects, do: {status, reason})
@@ -256,12 +270,14 @@ defmodule Hermetic.PeerCoreTest do
       {core, effects} = Core.handle(up(:client), call(:a, {:grant, "h"}, 1_000, 400))
 
       assert [
-               {:send, {:call, 0, {:grant, "h"}, 600}, bytes},
+               {:send, {:call, 0, message, 600}, bytes},
                {:start_timer, {:call_timeout, 0}, 600},
                {:monitor, {:call, 0}, :a},
                {:telemetry, :call_start, _, [:grant, 0, _]}
              ] = effects
 
+      # The message as its caller encoded it, framed.
+      assert message == Codec.encode({:grant, "h"})
       assert bytes == Codec.frame({:call, 0, {:grant, "h"}, 600})
       assert Core.info(core, 400).pending == 1
 
@@ -269,21 +285,24 @@ defmodule Hermetic.PeerCoreTest do
       {_, effects} = Core.handle(core, call(:b, {:grant, "h"}, :infinity))
 
       assert [
-               {:send, {:call, 1, {:grant, "h"}, nil}, _},
+               {:send, {:call, 1, _, nil}, _},
                {:monitor, {:call, 1}, :b},
                {:telemetry, :call_start, _, [:grant, 1, _]}
              ] = effects
     end
 
-    test "is never sent when it is late, not plain data, or there is no room" do
+    test "is never sent when it is late, not bytes, or there is no room" do
       core = up(:client)
       never = fn core, request -> Core.handle(core, request) |> elem(1) end
 
       assert never.(core, call(:a, {:grant, "h"}, 100, 101)) ==
                [{:reply, {:a, :tag}, {:error, :timeout}}]
 
-      for not_plain <- [{:grant, self()}, {:grant, make_ref()}, [1 | 2], %URI{}] do
-        assert never.(core, call(:a, not_plain)) ==
+      # Whether a message is plain data is its caller's to check, as it
+      # encodes it (`Hermetic.call/3`); a message handed over as anything
+      # but bytes is never sent.
+      for request <- [{:call, {:grant, "h"}, 1_000}, {:cast, {:grant, "h"}, 1_000}] do
+        assert never.(core, {:request, {:a, :tag}, request, 0}) ==
                  [{:reply, {:a, :tag}, {:error, {:invalid, :not_plain}}}]
       end
 
@@ -308,13 +327,16 @@ defmodule Hermetic.PeerCoreTest do
       {core, _} = go(up(:client), [call(:a, {:grant, "h"})])
       {core, effects} = Core.handle(core, data({:reply, 0, {:granted, 9}}))
 
+      # The reply goes to its caller as its bytes, to decode there.
       assert [
                {:cancel_timer, {:call_timeout, 0}},
                {:demonitor, {:call, 0}},
-               {:reply, {:a, :tag}, {:ok, {:granted, 9}}},
-               {:telemetry, :call, _, [:grant, 0, _, {:ok, {:granted, 9}}]},
+               {:reply, {:a, :tag}, {:reply, reply}},
+               {:telemetry, :call, _, [:grant, 0, _, {:ok, nil}]},
                {:read_next, false}
              ] = effects
+
+      assert reply == Codec.encode({:granted, 9})
 
       assert {_, [{:read_next, false}]} = Core.handle(core, data({:reply, 0, {:granted, 9}}))
       assert {_, []} = Core.handle(core, {:call_timeout, 0})
@@ -332,7 +354,10 @@ defmodule Hermetic.PeerCoreTest do
       assert answer.({:fail, 0, :timeout}) == [a: {:error, :timeout}]
       assert answer.({:fail, 0, :disconnected}) == [a: {:error, :failed}]
       assert answer.({:fail, 0, :not_understood}) == [a: {:error, :not_understood}]
-      assert answer.({:reply, 0, {:nonsense, self()}}) == [a: {:error, :bad_reply}]
+      # A reply is its caller's to check (`Hermetic.call/3`): handed over
+      # as it came.
+      assert [a: {:ok, {:nonsense, pid}}] = answer.({:reply, 0, {:nonsense, self()}})
+      assert pid == self()
     end
 
     test "that times out is told so, and the other side is told to stop" do
@@ -367,11 +392,14 @@ defmodule Hermetic.PeerCoreTest do
     test "runs in a handler, no longer than its caller waits or call_timeout" do
       {core, effects} = Core.handle(up(:server), data({:call, 0, {:grant, "h"}, 300}))
 
+      # Its message goes to the handler as the bytes it came as, named.
       assert [
-               {:start_handler, 0, 0, :grant, {:grant, "h"}},
+               {:start_handler, 0, 0, :grant, bytes},
                {:start_timer, {:handler_timeout, 0}, 300},
                {:read_next, false}
              ] = effects
+
+      assert bytes == Codec.encode({:grant, "h"})
 
       {core, effects} = Core.handle(core, data({:call, 1, {:grant, "h"}, nil}))
 
@@ -407,19 +435,23 @@ defmodule Hermetic.PeerCoreTest do
              ] = effects
 
       # One answers, one is cancelled: nothing is held.
-      {core, _} = Core.handle(core, {:answer, 0, {:reply, 0, :ok}, nil})
+      {core, _} = Core.handle(core, {:answer, 0, {:reply, 0, Codec.encode(:ok)}, nil})
       {core, _} = Core.handle(core, data({:cancel, 1}))
       assert %{running: 0, running_bytes: 0} = Core.info(core, 0)
     end
 
     test "is answered when its handler answers: once" do
       {core, _} = go(up(:server), [data({:call, 0, {:grant, "h"}, 300})])
-      {core, effects} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
 
-      assert [{:cancel_timer, {:handler_timeout, 0}}, {:send, {:reply, 0, {:granted, 1}}, _}] =
-               effects
+      {core, effects} =
+        Core.handle(core, {:answer, 0, {:reply, 0, Codec.encode({:granted, 1})}, nil})
 
-      assert {^core, []} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+      assert [{:cancel_timer, {:handler_timeout, 0}}, {:send, {:reply, 0, _}, _}] = effects
+      assert [{:reply, 0, {:granted, 1}}] = sent(effects)
+
+      assert {^core, []} =
+               Core.handle(core, {:answer, 0, {:reply, 0, Codec.encode({:granted, 1})}, nil})
+
       assert {^core, []} = Core.handle(core, {:handler_down, 0})
       assert {^core, []} = Core.handle(core, {:handler_timeout, 0})
     end
@@ -457,13 +489,15 @@ defmodule Hermetic.PeerCoreTest do
                {:read_next, false}
              ]
 
-      assert {^core, []} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+      assert {^core, []} =
+               Core.handle(core, {:answer, 0, {:reply, 0, Codec.encode({:granted, 1})}, nil})
+
       assert {^core, []} = Core.handle(core, {:handler_down, 0})
       # One that is not running is nothing to do.
       assert {_, [{:read_next, false}]} = Core.handle(core, data({:cancel, 0}))
     end
 
-    test "is refused when its number was said before, or it is not plain data" do
+    test "is refused when its number was said before, or it is not plain data where it is decoded" do
       {core, _} = go(up(:server), [data({:call, 3, {:grant, "h"}, nil})])
       {core, effects} = Core.handle(core, data({:call, 3, {:grant, "h"}, nil}))
 
@@ -475,10 +509,15 @@ defmodule Hermetic.PeerCoreTest do
              ] =
                effects
 
-      # Only the first refusal on a connection is logged.
-      {_, effects} = Core.handle(core, data({:call, 4, {:grant, self()}, nil}))
+      # One that is not plain data is found so in its handler's process,
+      # which says so with its answer. Only the first refusal on a
+      # connection is logged.
+      {core, effects} = Core.handle(core, data({:call, 4, {:grant, self()}, nil}))
+      assert [{:start_handler, handler, 4, :grant, _}, _, _] = effects
+      refused = {:call, :grant, :refused, :not_plain}
+      {_, effects} = Core.handle(core, {:answer, handler, {:fail, 4, :refused}, refused})
 
-      assert [{:send, {:fail, 4, :refused}, _}, {:telemetry, :refused, _, [:call, :not_plain]}, _] =
+      assert [_, {:send, {:fail, 4, :refused}, _}, {:telemetry, :refused, _, [:call, :not_plain]}] =
                effects
     end
 
@@ -521,7 +560,8 @@ defmodule Hermetic.PeerCoreTest do
 
     test "a message that is not an atom or a tuple of one has no name, and is run all the same" do
       {_, effects} = Core.handle(up(:server), data({:call, 0, %{"ask" => 1}, nil}))
-      assert [{:start_handler, 0, 0, nil, %{"ask" => 1}}, _timer, _read] = effects
+      assert [{:start_handler, 0, 0, nil, bytes}, _timer, _read] = effects
+      assert bytes == Codec.encode(%{"ask" => 1})
     end
 
     test "a handler that failed is logged once, and counted every time" do
@@ -547,7 +587,8 @@ defmodule Hermetic.PeerCoreTest do
   describe "casts" do
     test "are numbered and sent, and a sync waits until they are acknowledged" do
       {core, effects} = Core.handle(up(:client), cast(:a, {:note, "one"}))
-      assert [{:send, {:cast, 1, {:note, "one"}}, _}, {:reply, {:a, :tag}, :ok}] = effects
+      assert [{:send, {:cast, 1, _}, _}, {:reply, {:a, :tag}, :ok}] = effects
+      assert [{:cast, 1, {:note, "one"}}] = sent(effects)
 
       {core, effects} = Core.handle(core, sync(:s, 500))
       assert effects == [{:monitor, {:sync, 0}, :s}, {:start_timer, {:sync_timeout, 0}, 500}]
@@ -605,13 +646,13 @@ defmodule Hermetic.PeerCoreTest do
 
       assert effects == [
                {:start_timer, {:cast_timeout, 0}, 7_000},
-               {:inbox, {:cast, 1, {:note, "one"}}},
+               {:inbox, {:cast, 1, Codec.encode({:note, "one"})}},
                {:read_next, false}
              ]
 
       # The second waits its turn: its clock starts when the first is done.
       {core, effects} = Core.handle(core, data({:cast, 2, {:note, "two"}}))
-      assert effects == [{:inbox, {:cast, 2, {:note, "two"}}}, {:read_next, false}]
+      assert effects == [{:inbox, {:cast, 2, Codec.encode({:note, "two"})}}, {:read_next, false}]
 
       {core, effects} = Core.handle(core, {:handled, 1, nil})
 
@@ -625,8 +666,13 @@ defmodule Hermetic.PeerCoreTest do
     end
 
     test "one that is not plain data still takes its number and its turn" do
-      {_, effects} = Core.handle(up(:server), data({:cast, 1, {:revoke, self()}}))
-      assert [{:start_timer, _, _}, {:inbox, {:skip, 1}}, {:log, :warning, _}, _, _] = effects
+      # Found so in the inbox, which says so when it is handled.
+      {core, effects} = Core.handle(up(:server), data({:cast, 1, {:revoke, self()}}))
+      assert [{:start_timer, _, _}, {:inbox, {:cast, 1, _}}, _] = effects
+      {_, effects} = Core.handle(core, {:handled, 1, {:cast, :revoke, :refused, :not_plain}})
+
+      assert [{:log, :warning, _}, {:telemetry, :refused, _, [:cast, :not_plain]} | _] = effects
+      assert [{:ack, 1}] = sent(effects)
     end
 
     test "a gap, or more than the window, ends the connection" do
@@ -711,18 +757,18 @@ defmodule Hermetic.PeerCoreTest do
           data({:call, 1, {:grant, "h"}, nil})
         ])
 
-      {core, effects} = Core.handle(core, {:answer, 0, {:reply, 0, big}, nil})
+      {core, effects} = Core.handle(core, {:answer, 0, {:reply, 0, Codec.encode(big)}, nil})
       assert [{:fail, 0, :bad_reply}] = sent(effects)
       assert [{:log, :error, text}] = for({:log, _, _} = log <- effects, do: log)
       assert text =~ "more than the other side reads in a frame (its max_frame_bytes: 64)"
 
-      {core, effects} = Core.handle(core, {:answer, 1, {:reply, 1, big}, nil})
+      {core, effects} = Core.handle(core, {:answer, 1, {:reply, 1, Codec.encode(big)}, nil})
       assert [{:fail, 1, :bad_reply}] = sent(effects)
       assert [] = for({:log, _, _} = log <- effects, do: log)
 
       # One that fits goes as it is; so does a failure, whatever its size.
       {core, _} = Core.handle(core, data({:call, 2, {:grant, "h"}, nil}))
-      {_, effects} = Core.handle(core, {:answer, 2, {:reply, 2, :ok}, nil})
+      {_, effects} = Core.handle(core, {:answer, 2, {:reply, 2, Codec.encode(:ok)}, nil})
       assert [{:reply, 2, :ok}] = sent(effects)
     end
   end
@@ -796,14 +842,23 @@ defmodule Hermetic.PeerCoreTest do
 
     defp wire(envelope, now \\ 0), do: {:data, :erlang.term_to_binary(envelope), now}
 
-    test "a call is answered :not_understood, and the connection stays up" do
+    # The connection never decodes them: the handler's process, the
+    # inbox or the caller does, and says back what it could not
+    # (test/two_builds_test.exs). Here: what the core does with that.
+    test "a call goes to its handler, which answers :not_understood, and the connection stays up" do
       {core, effects} = Core.handle(up(:server), wire({:call, 0, unknown(), nil}))
+      assert [{:start_handler, handler, 0, nil, _}, _, {:read_next, false}] = effects
+
+      refused = {:call, nil, :refused, :undecodable}
+
+      {core, effects} =
+        Core.handle(core, {:answer, handler, {:fail, 0, :not_understood}, refused})
 
       assert [
+               {:cancel_timer, _},
                {:send, {:fail, 0, :not_understood}, _},
                {:log, :warning, _},
-               {:telemetry, :refused, _, [:call, :undecodable]},
-               {:read_next, false}
+               {:telemetry, :refused, _, [:call, :undecodable]}
              ] = effects
 
       assert core.status == :up
@@ -811,28 +866,32 @@ defmodule Hermetic.PeerCoreTest do
       # Its number is taken: the next call is run.
       {_, effects} = Core.handle(core, data({:call, 1, {:grant, "h"}, nil}))
 
-      assert [{:start_handler, _, 1, :grant, {:grant, "h"}}] =
+      assert [{:start_handler, _, 1, :grant, _}] =
                for({:start_handler, _, _, _, _} = e <- effects, do: e)
     end
 
-    test "a cast is skipped in its turn and acknowledged, and the connection stays up" do
+    test "a cast is handled in its turn, refused there, and acknowledged; the connection stays up" do
       {core, effects} = Core.handle(up(:server), wire({:cast, 1, unknown()}))
-      assert {:inbox, {:skip, 1}} in effects
-      assert {:telemetry, :refused, :_, [:cast, :undecodable]} in Enum.map(effects, &meta_free/1)
+      assert {:inbox, {:cast, 1, unknown}} = Enum.find(effects, &match?({:inbox, _}, &1))
+      assert Codec.named(unknown) == nil
       assert ended(effects) == []
 
-      {core, effects} = Core.handle(core, {:handled, 1, nil})
+      {core, effects} = Core.handle(core, {:handled, 1, {:cast, nil, :refused, :undecodable}})
+      assert {:telemetry, :refused, :_, [:cast, :undecodable]} in Enum.map(effects, &meta_free/1)
       assert [{:ack, 1}] = sent(effects)
       {_, effects} = Core.handle(core, data({:cast, 2, {:note, "two"}}))
-      assert {:inbox, {:cast, 2, {:note, "two"}}} in effects
+      assert {:inbox, {:cast, 2, Codec.encode({:note, "two"})}} in effects
     end
 
-    test "a reply is told to its caller as :reply_not_understood, and the connection stays up" do
+    test "a reply goes to its caller as it came, who says back that it can't decode it" do
       {core, _} = Core.handle(up(:client), call(:a, {:grant, "h"}))
-      {core, effects} = Core.handle(core, wire({:reply, 0, unknown()}))
-      assert replies(effects) == [a: {:error, :reply_not_understood}]
-      assert {:telemetry, :refused, :_, [:reply, :undecodable]} in Enum.map(effects, &meta_free/1)
+      bytes = unknown()
+      {core, effects} = Core.handle(core, wire({:reply, 0, bytes}))
+      assert [{:reply, {:a, :tag}, {:reply, ^bytes}}] = for({:reply, _, _} = e <- effects, do: e)
       assert ended(effects) == []
+
+      {core, effects} = Core.handle(core, {:refused, :reply, :undecodable})
+      assert {:telemetry, :refused, :_, [:reply, :undecodable]} in Enum.map(effects, &meta_free/1)
       assert core.status == :up
     end
 
@@ -847,11 +906,12 @@ defmodule Hermetic.PeerCoreTest do
       assert ended(effects) == [{:down, :not_an_envelope}]
     end
 
-    test "a compressed message is not plain data" do
+    test "a compressed message is not plain data, and is never inflated" do
       bytes = :erlang.term_to_binary({:grant, String.duplicate("h", 1_000)}, compressed: 9)
       assert <<131, 80, _::binary>> = bytes
-      {_, effects} = Core.handle(up(:server), wire({:call, 0, bytes, nil}))
-      assert [{:fail, 0, :refused}] = sent(effects)
+      assert {:error, :not_plain} = Codec.payload(bytes)
+      # Nor named: nothing of it is read.
+      assert Codec.named(bytes) == nil
     end
   end
 
@@ -1043,7 +1103,9 @@ defmodule Hermetic.PeerCoreTest do
       assert Core.phase(core) == :stopping
       assert Core.info(core, 0).running == 0
       # An answer that slips out of a handler already stopped is dropped.
-      assert {^core, []} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+      assert {^core, []} =
+               Core.handle(core, {:answer, 0, {:reply, 0, Codec.encode({:granted, 1})}, nil})
+
       assert {^core, []} = Core.handle(core, {:handler_down, 1})
       assert {^core, []} = Core.handle(core, {:handler_timeout, 1})
       assert {_, [{:stop, :normal}]} = Core.handle(core, :stop)
@@ -1155,10 +1217,11 @@ defmodule Hermetic.PeerCoreTest do
       assert effects == [{:drain, 5_000}]
       assert Core.phase(core) == :draining
 
-      {core, effects} = Core.handle(core, {:answer, 0, {:reply, 0, {:granted, 1}}, nil})
+      {core, effects} =
+        Core.handle(core, {:answer, 0, {:reply, 0, Codec.encode({:granted, 1})}, nil})
 
-      assert [{:cancel_timer, {:handler_timeout, 0}}, {:send, {:reply, 0, {:granted, 1}}, _}] =
-               effects
+      assert [{:cancel_timer, {:handler_timeout, 0}}, {:send, {:reply, 0, _}, _}] = effects
+      assert [{:reply, 0, {:granted, 1}}] = sent(effects)
 
       {core, effects} = Core.handle(core, :drained)
 

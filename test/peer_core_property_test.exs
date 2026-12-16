@@ -140,13 +140,14 @@ defmodule Hermetic.PeerCorePropertyTest do
 
     request =
       case rem(a, 8) do
-        0 -> {:call, {:grant, "h"}, by}
-        1 -> {:call, {:slow, 1}, by}
-        # Not plain data: never sent.
+        # A message comes as its bytes, as `Hermetic.call/3` hands it.
+        0 -> {:call, Codec.encode({:grant, "h"}), by}
+        1 -> {:call, Codec.encode({:slow, 1}), by}
+        # Not bytes (not through `Hermetic`): never sent.
         2 -> {:call, {:grant, self()}, by}
-        3 -> {:cast, {:note, "n"}, if(by == :infinity, do: peer.now + 10, else: by)}
-        4 -> {:cast, {:revoke, "h"}, peer.now + 10}
-        5 -> {:cast, {:note, String.duplicate("x", 300)}, peer.now + 10}
+        3 -> {:cast, Codec.encode({:note, "n"}), if(by == :infinity, do: peer.now + 10, else: by)}
+        4 -> {:cast, Codec.encode({:revoke, "h"}), peer.now + 10}
+        5 -> {:cast, Codec.encode({:note, String.duplicate("x", 300)}), peer.now + 10}
         _ -> {:sync, by}
       end
 
@@ -312,7 +313,7 @@ defmodule Hermetic.PeerCorePropertyTest do
             {:plain, {:answer, handler, {:fail, 0, :bad_reply}, {:call, :grant, :bad_reply, :no}}}
 
           _ ->
-            {:plain, {:answer, handler, {:reply, 0, {:granted, 1}}, nil}}
+            {:plain, {:answer, handler, {:reply, 0, Codec.encode({:granted, 1})}, nil}}
         end
     end
   end
@@ -414,7 +415,8 @@ defmodule Hermetic.PeerCorePropertyTest do
         assert before.status == :up, "sent on a connection that was not up, at #{inspect(event)}"
     end
 
-    assert bytes == Codec.frame(envelope)
+    # What the core frames, a message or reply in it as its bytes.
+    assert bytes == Codec.encode(envelope)
     peer
   end
 
@@ -594,7 +596,7 @@ defmodule Hermetic.PeerCorePropertyTest do
       for handler <- Enum.sort(peer.handlers),
           handler not in peer.killed,
           rem(handler, 2) == 0,
-          do: {:answer, handler, {:reply, 0, {:granted, 1}}, nil}
+          do: {:answer, handler, {:reply, 0, Codec.encode({:granted, 1})}, nil}
 
     finished = for {:answer, handler, _, _} <- ending, into: peer.finished, do: handler
     %{peer | forced: ending ++ [:drained], finished: finished}

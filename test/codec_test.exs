@@ -220,6 +220,92 @@ defmodule Hermetic.CodecTest do
     end
   end
 
+  describe "say/1 and named/1 (#68)" do
+    property "what is plain is said as its bytes, named as its term is" do
+      check all(term <- Generators.plain(), max_runs: 300) do
+        assert {:ok, bytes} = Codec.say(term)
+        assert bytes == Codec.encode(term)
+        assert Codec.named(bytes) == Codec.name(term)
+        assert {:ok, Codec.name(term), term} == Codec.payload(bytes)
+      end
+    end
+
+    property "what is not plain is never said" do
+      check all(term <- Generators.tainted(), max_runs: 300) do
+        assert {:error, :not_plain} = Codec.say(term)
+      end
+    end
+
+    test "a name is read from the first bytes, in every form an atom is written in" do
+      for name <- [:charge, :é, String.to_atom(String.duplicate("a", 255))] do
+        for message <- [name, {name}, {name, 1, "x"}] do
+          assert Codec.named(:erlang.term_to_binary(message)) == name
+          # The latin-1 forms an older encoder writes.
+          assert Codec.named(:erlang.term_to_binary(message, minor_version: 0)) == name
+        end
+      end
+
+      big = List.to_tuple([:big | List.duplicate(0, 300)])
+      assert <<131, 105, _::binary>> = :erlang.term_to_binary(big)
+      assert Codec.named(:erlang.term_to_binary(big)) == :big
+    end
+
+    test "what has no name, or names an atom this side never loaded, is nil and makes no atom" do
+      for message <- [{}, {"charge", 1}, [:charge], 42, %{a: 1}] do
+        assert Codec.named(:erlang.term_to_binary(message)) == nil
+      end
+
+      name = "hermetic_named_never_#{System.unique_integer([:positive])}"
+      assert Codec.named(<<131, 104, 2, 119, byte_size(name), name::binary, 97, 1>>) == nil
+      assert Codec.named(<<131, 119, byte_size(name), name::binary>>) == nil
+      assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
+
+      for bytes <- [<<>>, <<131>>, <<131, 104>>, <<131, 119, 200, "ab">>, <<1, 2, 3>>],
+          do: assert(Codec.named(bytes) == nil)
+    end
+  end
+
+  describe "plain?/2 walks maps and tuples where they are (#74)" do
+    property "it says what the walk that made lists of them said, for any term" do
+      check all(
+              term <-
+                StreamData.one_of([small_term(), Generators.plain(), Generators.tainted()]),
+              depth <- StreamData.integer(0..18),
+              max_runs: 500
+            ) do
+        assert Codec.plain?(term, depth) == listed?(term, depth)
+      end
+    end
+
+    test "it reads every element of a tuple and every pair of a map" do
+      for at <- [0, 1, 50, 99] do
+        tuple = List.to_tuple(List.replace_at(List.duplicate(1, 100), at, self()))
+        refute Codec.plain?(tuple)
+        refute Codec.plain?(Map.new(Enum.with_index(Tuple.to_list(tuple), &{&2, &1})))
+        refute Codec.plain?(%{{:key, at} => 1, self() => 2})
+      end
+
+      assert Codec.plain?(Map.new(1..100, &{&1, {&1}}))
+      assert Codec.plain?(List.to_tuple(Enum.to_list(1..100)))
+    end
+  end
+
+  # plain?/2 as it was before #74: lists of a map's pairs and a tuple's
+  # elements made, and walked.
+  defp listed?(v, _depth) when is_binary(v) or is_number(v) or is_atom(v), do: true
+  defp listed?(_v, 0), do: false
+  defp listed?(v, depth) when is_list(v), do: listed_items?(v, depth - 1)
+
+  defp listed?(v, depth) when is_map(v) and not is_struct(v),
+    do: Enum.all?(v, fn {k, x} -> listed?(k, depth - 1) and listed?(x, depth - 1) end)
+
+  defp listed?(v, depth) when is_tuple(v), do: listed_items?(Tuple.to_list(v), depth - 1)
+  defp listed?(_v, _depth), do: false
+
+  defp listed_items?([], _depth), do: true
+  defp listed_items?([v | rest], depth), do: listed?(v, depth) and listed_items?(rest, depth)
+  defp listed_items?(_improper, _depth), do: false
+
   # Terms of every shape, kept small so the property runs in milliseconds.
   defp small_term, do: StreamData.term() |> StreamData.scale(&min(&1, 8))
 end

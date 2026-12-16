@@ -11,9 +11,14 @@
 #     reference, port, function, struct or improper list, and is at most
 #     `depth` deep, is tested (test/codec_test.exs, test/fuzz_test.exs),
 #     not proved.
-#   * message/1, name/1 and hello/1, which call plain?/2 at depth 16 and
-#     read no more of the term than its first element: tested.
-#   * Depth: the law holds at every Lynx call depth past a bound.
+#   * message/1, say/1, name/1, named/1 and hello/1, which call plain?/2
+#     at depth 16 or read no more of the term than its first element:
+#     tested.
+#
+# plain?/2 walks a map by its iterator and a tuple by index, so Lean can't
+# see by itself that it ends: it is translated as a partial fixpoint, and
+# the law, proved by induction on the term, is what says it ends on every
+# term.
 
 defmodule Hermetic.CodecLawsTest do
   use ExUnit.Case, async: false
@@ -28,6 +33,11 @@ defmodule Hermetic.CodecLawsTest do
     cutoff(&Stream.Reducers.zip_with/2)
     cutoff(&Range.to_list/1)
     postlude("codec_lean")
+
+    # plain?/2 walks a map by its iterator and a tuple by index, which Lean
+    # can't see get smaller: the walk is a partial fixpoint, and the law
+    # below is what says it always ends.
+    termination_suffix(&Codec.plain?/2, ~LEAN"partial_fixpoint", recur: true)
 
     # B4
     law(plain_total(v, depth),

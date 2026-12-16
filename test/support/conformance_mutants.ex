@@ -230,7 +230,7 @@ defmodule Hermetic.Conformance.Mutants do
     def handle(%{status: :up, running: running} = core, {:answer, handler, frame, _} = event)
         when not is_map_key(running.handlers, handler) do
       {next, effects} = Hermetic.Peer.Core.handle(core, event)
-      {next, effects ++ [{:send, frame, Hermetic.Codec.frame(frame)}]}
+      {next, effects ++ [{:send, frame, Hermetic.Codec.encode(frame)}]}
     end
 
     def handle(core, event), do: Hermetic.Peer.Core.handle(core, event)

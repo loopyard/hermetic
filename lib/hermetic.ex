@@ -98,7 +98,7 @@ defmodule Hermetic do
   Check the names your code uses in its tests, with `GenServer.whereis/1`.
   """
 
-  alias Hermetic.{Client, Listener, Watch}
+  alias Hermetic.{Client, Codec, Listener, Watch}
 
   # How many peers a broadcast tells at a time.
   @broadcast_at_once 64
@@ -242,6 +242,11 @@ defmodule Hermetic do
       iex> Hermetic.call(:nobody, :ping)
       {:error, :disconnected}
 
+  The message is checked and encoded here, in the calling process, and
+  its reply decoded here: a big message costs its caller, and holds up no
+  other call on the connection. One that is not plain data is
+  `{:error, {:invalid, :not_plain}}`, and the peer is never asked.
+
   `timeout` counts from now, not from when the peer gets to it: a call
   still waiting its turn when its time is up is never sent. What is left
   of it goes with the call, and the other side stops the handler when it
@@ -263,7 +268,39 @@ defmodule Hermetic do
   @spec call(peer(), message(), timeout()) :: {:ok, message()} | {:error, reason()}
   def call(peer, message, timeout \\ 5_000) do
     {by, wait} = deadline(timeout)
-    safely(fn -> GenServer.call(peer, {:call, message, by}, wait) end)
+
+    # Checked and encoded here, in the caller, and its reply decoded
+    # here: the connection's process only frames bytes, so one big
+    # message holds up no other caller of it.
+    with {:ok, bytes} <- said(message) do
+      case safely(fn -> GenServer.call(peer, {:call, bytes, by}, wait) end) do
+        {:reply, reply, pid} -> reply(reply, pid)
+        answer -> answer
+      end
+    end
+  end
+
+  # A reply, from the bytes it came as. One this side can't decode is
+  # said back to the connection, which counts it as a refusal.
+  defp reply(bytes, pid) do
+    case Codec.payload(bytes) do
+      {:ok, _name, reply} ->
+        {:ok, reply}
+
+      {:error, :not_understood} ->
+        send(pid, {:hermetic_refused, :reply, :undecodable})
+        {:error, :reply_not_understood}
+
+      {:error, :not_plain} ->
+        {:error, :bad_reply}
+    end
+  end
+
+  defp said(message) do
+    case Codec.say(message) do
+      {:ok, bytes} -> {:ok, bytes}
+      {:error, reason} -> {:error, {:invalid, reason}}
+    end
   end
 
   @doc """
@@ -309,8 +346,11 @@ defmodule Hermetic do
     # that, as call/3 does: one taken just before `by` and answered a
     # moment later is :ok here, never :timeout and then handed back.
     {by, wait} = deadline(timeout)
-    safely(fn -> GenServer.call(peer, {:cast, message, by}, wait) end)
+    with {:ok, bytes} <- said(message), do: cast_bytes(peer, bytes, by, wait)
   end
+
+  defp cast_bytes(peer, bytes, by, wait),
+    do: safely(fn -> GenServer.call(peer, {:cast, bytes, by}, wait) end)
 
   @doc """
   Wait until the other side has handled every cast this peer has sent so
@@ -342,18 +382,28 @@ defmodule Hermetic do
   @spec broadcast(listener(), message()) :: {:ok, non_neg_integer()} | {:error, :disconnected}
   def broadcast(listener, message) do
     with :ok <- Listener.running(listener) do
-      sent =
-        listener
-        |> peers()
-        |> Task.async_stream(fn {_id, peer} -> cast(peer, message) end,
-          max_concurrency: @broadcast_at_once,
-          ordered: false,
-          timeout: :infinity
-        )
-        |> Enum.count(&(&1 == {:ok, :ok}))
-
-      {:ok, sent}
+      # Checked and encoded once, here, for every peer. What is not plain
+      # data goes to none.
+      case Codec.say(message) do
+        {:ok, bytes} -> {:ok, cast_all(listener, bytes)}
+        {:error, _} -> {:ok, 0}
+      end
     end
+  end
+
+  defp cast_all(listener, bytes) do
+    listener
+    |> peers()
+    |> Task.async_stream(
+      fn {_id, peer} ->
+        {by, wait} = deadline(5_000)
+        cast_bytes(peer, bytes, by, wait)
+      end,
+      max_concurrency: @broadcast_at_once,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.count(&(&1 == {:ok, :ok}))
   end
 
   @doc """

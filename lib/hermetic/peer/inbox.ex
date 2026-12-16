@@ -7,7 +7,7 @@ defmodule Hermetic.Peer.Inbox do
   # cast is running is the peer's to know: it handed them over in order.
   use GenServer
 
-  alias Hermetic.{Handler, Telemetry}
+  alias Hermetic.{Codec, Handler, Telemetry}
 
   # Bytes of binaries held after a cast past which it collects at once.
   @big 65_536
@@ -28,10 +28,10 @@ defmodule Hermetic.Peer.Inbox do
   def start_link({handler, owner, hibernate_after}),
     do: GenServer.start_link(__MODULE__, {handler, owner}, hibernate_after: hibernate_after)
 
-  @doc "A cast to handle, after those handed over before it."
-  @spec cast(pid(), non_neg_integer(), term(), term(), map(), map()) :: :ok
-  def cast(inbox, seq, name, message, peer, meta),
-    do: GenServer.cast(inbox, {:cast, seq, name, message, peer, meta})
+  @doc "A cast to handle, as its bytes, after those handed over before it."
+  @spec cast(pid(), non_neg_integer(), atom(), binary(), map(), map()) :: :ok
+  def cast(inbox, seq, name, bytes, peer, meta),
+    do: GenServer.cast(inbox, {:cast, seq, name, bytes, peer, meta})
 
   @doc "A cast not to handle (it was refused), said handled in its turn."
   @spec skip(pid(), non_neg_integer()) :: :ok
@@ -46,23 +46,32 @@ defmodule Hermetic.Peer.Inbox do
     {:noreply, state}
   end
 
-  def handle_cast({:cast, seq, name, message, peer, meta}, state) do
+  # The cast comes as the bytes it travelled as, and is decoded and
+  # checked here, not in the peer. One that can't be (an atom this side
+  # never loaded, or not plain data) is dropped, and said refused.
+  def handle_cast({:cast, seq, name, bytes, peer, meta}, state) do
     complaint =
-      try do
-        result =
-          Telemetry.handler(meta, :cast, name, fn ->
-            Handler.run(state.handler, :handle_cast, message, peer)
-          end)
-
-        # No clause of handle_cast/2 matched it: dropped, and said so.
-        if result == :not_understood, do: {:cast, name, :not_understood, nil}
-      catch
-        kind, reason -> {:cast, name, :raised, {kind, reason, __STACKTRACE__}}
+      case Codec.payload(bytes) do
+        {:ok, _name, message} -> run(state, name, message, peer, meta)
+        {:error, :not_understood} -> {:cast, name, :refused, :undecodable}
+        {:error, :not_plain} -> {:cast, name, :refused, :not_plain}
       end
 
     # Handled, however it ended: the handler ran to its end.
     send(state.owner, {:handled, self(), seq, complaint})
     {:noreply, state, {:continue, :collect}}
+  end
+
+  defp run(state, name, message, peer, meta) do
+    result =
+      Telemetry.handler(meta, :cast, name, fn ->
+        Handler.run(state.handler, :handle_cast, message, peer)
+      end)
+
+    # No clause of handle_cast/2 matched it: dropped, and said so.
+    if result == :not_understood, do: {:cast, name, :not_understood, nil}
+  catch
+    kind, reason -> {:cast, name, :raised, {kind, reason, __STACKTRACE__}}
   end
 
   # A big cast handled: what it held goes now, not at some later
