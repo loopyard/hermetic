@@ -841,6 +841,7 @@ defmodule Hermetic.Test.Simulation do
     other = if side == :client, do: w.cfg.server, else: w.cfg.client
 
     %{
+      revision: 5,
       version: 1,
       their_hello: %{},
       window: {other.max_casts, other.max_cast_bytes},
