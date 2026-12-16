@@ -52,8 +52,8 @@ defmodule Hermetic.Authority do
   works until you refuse it.
 
   Without moving a private key: the machine makes a key (`key/0`) and
-  sends the public half over the connection it already has, as a call in
-  your contract. The server answers with `certify/5` for the name that
+  sends the public half over the connection it already has, as a call to
+  your handler. The server answers with `certify/5` for the name that
   connection was authenticated as, and the machine puts the two together
   with `identity/3`.
 

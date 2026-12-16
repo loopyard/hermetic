@@ -22,7 +22,7 @@ defmodule Hermetic.WholeTest do
   import ExUnit.CaptureLog
 
   alias Hermetic.Test.Listening
-  alias Hermetic.Test.Whole.{Contract, ContractB, ServerRouter, ClientRouter, ClientRouterB}
+  alias Hermetic.Test.Whole.{Client, Server}
   alias Hermetic.Test.Whole.{Ledger, Leaks, Proxy}
 
   @runs String.to_integer(System.get_env("WHOLE_RUNS", "25"))
@@ -288,8 +288,8 @@ defmodule Hermetic.WholeTest do
     opts =
       [
         transport: state.variant,
-        contract: Contract,
-        router: ServerRouter,
+        protocol: "whole",
+        handler: Server,
         anyone: true,
         handshake_timeout: 1_000,
         authenticate: fn hello ->
@@ -353,9 +353,6 @@ defmodule Hermetic.WholeTest do
   end
 
   defp dial(state) do
-    {contract, router} =
-      if state.shared, do: {Contract, ClientRouter}, else: {ContractB, ClientRouterB}
-
     link =
       case state.variant do
         :memory -> [address: state.where]
@@ -365,8 +362,8 @@ defmodule Hermetic.WholeTest do
     opts =
       [
         transport: state.variant,
-        contract: contract,
-        router: router,
+        protocol: "whole",
+        handler: Client,
         anyone: true,
         hello: %{id: @id},
         assigns: %{tab: state.tab},
@@ -434,13 +431,17 @@ defmodule Hermetic.WholeTest do
 
   defp command(:extra, state) do
     {n, state} = next(state)
-    message = if state.shared, do: {:extra, n}, else: {:extra, n, "t"}
-    ask(state, client(state), n, message, :answer, 400, :c2s)
+
+    # Said with a tag as well, no clause of the server's handler matches
+    # it: sent, and answered :not_understood.
+    if state.shared,
+      do: ask(state, client(state), n, {:extra, n}, :answer, 400, :c2s),
+      else: ask(state, client(state), n, {:extra, n, "t"}, :not_understood, 400, :c2s)
   end
 
   defp command(:invalid, state) do
     {n, state} = next(state)
-    ask(state, client(state), n, {:ask, n, :nonsense, 0}, :answer, 400, :c2s)
+    ask(state, client(state), n, {:ask, n, :nonsense, 0}, :not_understood, 400, :c2s)
   end
 
   defp command({:cast, :c2s, ms}, state), do: tell(state, client(state), :c2s, &{:note, &1, ms})
@@ -453,8 +454,9 @@ defmodule Hermetic.WholeTest do
   end
 
   defp command(:extra_cast, state) do
-    shape = if state.shared, do: &{:extra_note, &1}, else: &{:extra_note, &1, "t"}
-    tell(state, client(state), :c2s, shape)
+    if state.shared,
+      do: tell(state, client(state), :c2s, &{:extra_note, &1}),
+      else: tell(state, client(state), :c2s, &{:extra_note, &1, "t"}, false)
   end
 
   defp command({:sync, dir}, state) do
@@ -626,10 +628,13 @@ defmodule Hermetic.WholeTest do
     %{state | ledger: ledger, inflight: inflight}
   end
 
-  defp tell(state, peer, dir, shape) do
+  # `understood?` false: no clause of the other side's handler matches
+  # it, so it is taken, dropped there and acknowledged.
+  defp tell(state, peer, dir, shape, understood? \\ true) do
     {n, state} = next(state)
     result = Hermetic.cast(peer, shape.(n))
-    %{state | ledger: Ledger.cast(state.ledger, n, %{dir: dir, sender: peer, result: result})}
+    info = %{dir: dir, sender: peer, result: result, understood?: understood?}
+    %{state | ledger: Ledger.cast(state.ledger, n, info)}
   end
 
   # Every call made so far returns, or its caller was killed; one that

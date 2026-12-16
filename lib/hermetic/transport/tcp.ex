@@ -102,7 +102,7 @@ defmodule Hermetic.Transport.TCP do
   def classify(_socket, _message), do: :other
 
   @impl true
-  @spec private!(Transport.host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
+  @spec private!(Transport.host() | nil, keyword(), Hermetic.Transport.role()) :: :ok
   def private!(where, opts, role) do
     Options.bind_with_ip!(opts, role)
 

@@ -1,33 +1,22 @@
-defmodule Hermetic.GapsTest.C do
-  use Hermetic.Contract, name: :gaps
-
-  call(:boom, [], from: :client, reply: [done: []])
-  call(:lie, [], from: :client, reply: [done: []])
-  call(:ping, [], from: :client, reply: [pong: []])
-  cast(:crash, [], from: :client)
-  cast(:slow, [ms: {:integer, min: 0, max: 5_000}], from: :client)
-  cast(:blob, [data: {:binary, max: 2_000_000}], from: :client)
-end
-
 defmodule Hermetic.GapsTest.H do
   @moduledoc false
-  def boom, do: raise("boom on purpose")
-  def lie, do: :not_in_the_contract
-  def ping, do: :pong
-  def crash, do: raise("crash on purpose")
-  def slow(ms), do: Process.sleep(ms)
-  def blob(_data), do: :ok
-end
+  # The listener's side of the protocol "gaps".
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.GapsTest.R do
-  use Hermetic.Router, contract: Hermetic.GapsTest.C, role: :server
+  @impl true
+  def handle_call(:boom, _peer), do: raise("boom on purpose")
+  # Not plain data: its caller is told :bad_reply.
+  def handle_call(:lie, _peer), do: {:not_plain, self()}
+  def handle_call(:ping, _peer), do: :pong
 
-  call(:boom, Hermetic.GapsTest.H, :boom)
-  call(:lie, Hermetic.GapsTest.H, :lie)
-  call(:ping, Hermetic.GapsTest.H, :ping)
-  cast(:crash, Hermetic.GapsTest.H, :crash)
-  cast(:slow, Hermetic.GapsTest.H, :slow)
-  cast(:blob, Hermetic.GapsTest.H, :blob)
+  @impl true
+  def handle_cast(:crash, _peer), do: raise("crash on purpose")
+
+  def handle_cast({:slow, ms}, _peer) when is_integer(ms) and ms in 0..5_000,
+    do: Process.sleep(ms)
+
+  def handle_cast({:blob, data}, _peer) when is_binary(data) and byte_size(data) <= 2_000_000,
+    do: :ok
 end
 
 defmodule Hermetic.GapsTest do
@@ -40,7 +29,7 @@ defmodule Hermetic.GapsTest do
 
   import ExUnit.CaptureLog
 
-  alias Hermetic.GapsTest.{C, R}
+  alias Hermetic.GapsTest.H
   alias Hermetic.Test.{Listening, Wire}
 
   @secret "SUPERSECRET-" <> String.duplicate("x", 30)
@@ -50,7 +39,7 @@ defmodule Hermetic.GapsTest do
   defp listen(opts \\ []) do
     {:ok, l} =
       Listening.start(
-        [contract: C, router: R, transport: :tcp, port: 0, secret: @secret]
+        [protocol: "gaps", handler: H, transport: :tcp, port: 0, secret: @secret]
         |> Keyword.merge(opts)
         |> Enum.reject(fn {_k, v} -> v == nil end)
       )
@@ -62,7 +51,7 @@ defmodule Hermetic.GapsTest do
   defp connect(l, opts \\ []) do
     {:ok, c} =
       [
-        contract: C,
+        protocol: "gaps",
         transport: :tcp,
         host: "127.0.0.1",
         port: if(l, do: Hermetic.address(l)),
@@ -173,8 +162,8 @@ defmodule Hermetic.GapsTest do
       assert {:argument, message} =
                start_error(fn ->
                  Hermetic.listen(
-                   contract: C,
-                   router: R,
+                   protocol: "gaps",
+                   handler: H,
                    port: 0,
                    socket: [certfile: "#{@certs}/cert.pem", keyfile: "#{@certs}/key.pem"]
                  )
@@ -187,7 +176,7 @@ defmodule Hermetic.GapsTest do
       assert {:argument, _} =
                start_error(fn ->
                  Hermetic.connect(
-                   contract: C,
+                   protocol: "gaps",
                    host: "127.0.0.1",
                    port: 1,
                    socket: [verify: :verify_none]
@@ -197,7 +186,7 @@ defmodule Hermetic.GapsTest do
       assert {:argument, _} =
                start_error(fn ->
                  Hermetic.connect(
-                   contract: C,
+                   protocol: "gaps",
                    host: "127.0.0.1",
                    port: 1,
                    socket: [
@@ -212,8 +201,8 @@ defmodule Hermetic.GapsTest do
       assert {:started, l} =
                start_error(fn ->
                  Hermetic.listen(
-                   contract: C,
-                   router: R,
+                   protocol: "gaps",
+                   handler: H,
                    port: 0,
                    ip: "127.0.0.1",
                    socket: [
@@ -231,8 +220,8 @@ defmodule Hermetic.GapsTest do
       assert {:started, l} =
                start_error(fn ->
                  Hermetic.listen(
-                   contract: C,
-                   router: R,
+                   protocol: "gaps",
+                   handler: H,
                    port: 0,
                    ip: "127.0.0.1",
                    anyone: true,
@@ -245,7 +234,7 @@ defmodule Hermetic.GapsTest do
       assert {:started, c} =
                start_error(fn ->
                  Hermetic.connect(
-                   contract: C,
+                   protocol: "gaps",
                    host: "localhost",
                    port: 1,
                    socket: [cacertfile: "#{@certs}/ca.pem"]
@@ -257,7 +246,7 @@ defmodule Hermetic.GapsTest do
       assert {:started, c} =
                start_error(fn ->
                  Hermetic.connect(
-                   contract: C,
+                   protocol: "gaps",
                    host: "127.0.0.1",
                    port: 1,
                    anyone: true,
@@ -296,14 +285,14 @@ defmodule Hermetic.GapsTest do
     test "is refused at start, either side, unless anyone: true" do
       assert {:argument, message} =
                start_error(fn ->
-                 Hermetic.listen(contract: C, router: R, port: 0, transport: :tcp)
+                 Hermetic.listen(protocol: "gaps", handler: H, port: 0, transport: :tcp)
                end)
 
       assert message =~ "secret:" and message =~ "anyone: true"
 
       assert {:argument, _} =
                start_error(fn ->
-                 Hermetic.connect(contract: C, host: "127.0.0.1", port: 1, transport: :tcp)
+                 Hermetic.connect(protocol: "gaps", host: "127.0.0.1", port: 1, transport: :tcp)
                end)
 
       l = listen(secret: nil, anyone: true)
@@ -363,26 +352,35 @@ defmodule Hermetic.GapsTest do
   end
 
   defp listen_opts(extra),
-    do: [contract: C, router: R, transport: :tcp, port: 0, secret: @secret] ++ extra
+    do: [protocol: "gaps", handler: H, transport: :tcp, port: 0, secret: @secret] ++ extra
 
   defp connect_opts(extra),
-    do: [contract: C, transport: :tcp, host: "127.0.0.1", port: 1, secret: @secret] ++ extra
+    do: [protocol: "gaps", transport: :tcp, host: "127.0.0.1", port: 1, secret: @secret] ++ extra
 
   # ---- 6. the old handshake forms are gone ----
 
   describe "6. legacy handshake forms" do
-    test "a proof carrying {hello, shape} or {hello, shape, instance} is refused" do
+    test "a proof carrying revision 4's {hello, shape, instance, window}, or less, is refused" do
       l = listen(secret: nil, anyone: true)
       port = Hermetic.address(l)
 
-      for said <- [{%{}, nil}, {%{}, nil, "run"}] do
+      for said <- [{%{}, nil}, {%{}, "run"}, {%{}, nil, "run", Wire.window()}] do
         s = Wire.open(port)
-        :ok = Wire.send_term(s, Wire.hello(C.__hermetic__(:name), Wire.print(C)))
-        assert {:ok, {:welcome, _, _, _, _}} = Wire.recv_term(s)
+        :ok = Wire.send_term(s, Wire.hello("gaps"))
+        assert {:ok, {:welcome, 1, _, _, _, _}} = Wire.recv_term(s)
         :ok = Wire.send_term(s, {:proof, nil, :erlang.term_to_binary(said)})
         assert {:ok, {:refused, :bad_hello}} = Wire.recv_term(s), inspect(said)
         :gen_tcp.close(s)
       end
+    end
+
+    test "revision 4's hello, a contract's name and fingerprint, is refused :handshake" do
+      l = listen(secret: nil, anyone: true)
+      s = Wire.open(Hermetic.address(l))
+      first = {:hello, 4, "gaps", :crypto.strong_rand_bytes(16), :crypto.strong_rand_bytes(32)}
+      :ok = Wire.send_term(s, first)
+      assert {:ok, {:refused, :handshake}} = Wire.recv_term(s)
+      :gen_tcp.close(s)
     end
 
     test "a :ready that says no window is not taken" do
@@ -557,7 +555,7 @@ defmodule Hermetic.GapsTest do
     test "50 raising calls, bad replies or raising casts: one line each connection" do
       for {what, line} <- [
             boom: "raised",
-            lie: "reply the contract does not allow",
+            lie: "reply that is not plain data",
             crash: "raised"
           ] do
         l = listen()
@@ -613,7 +611,7 @@ defmodule Hermetic.GapsTest do
     assert %ArgumentError{message: "max_peers: is not an option of a client"} =
              assert_raise(ArgumentError, fn ->
                Hermetic.connect(
-                 contract: Hermetic.Test.Greeting,
+                 protocol: "greeting",
                  host: "127.0.0.1",
                  port: 1,
                  hello: %{id: "runner"},
@@ -625,8 +623,8 @@ defmodule Hermetic.GapsTest do
     assert %ArgumentError{message: "backoff_ms: is not an option of a listener"} =
              assert_raise(ArgumentError, fn ->
                Hermetic.listen(
-                 contract: Hermetic.Test.Greeting,
-                 router: Hermetic.Test.GreetingRouter,
+                 protocol: "greeting",
+                 handler: Hermetic.Test.Greeter,
                  port: 0,
                  hello: %{site: "here"},
                  secret: secret,

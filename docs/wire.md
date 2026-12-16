@@ -2,7 +2,7 @@
 
 This page is for someone writing a second Hermetic peer, in Elixir or
 in another language, without reading Hermetic's code. It describes
-handshake revision 4, the one running in production. Every byte string
+handshake revision 5. Every byte string
 and every frame shape on it is checked against the code by
 `test/wire_doc_test.exs`, so if the wire changes and this page doesn't,
 CI fails.
@@ -16,16 +16,16 @@ Two things to know first:
 - The receiver is a BEAM node that decodes with `[:safe]`. An atom
   that the receiver doesn't already know makes the frame undecodable,
   and the connection is closed. Only send atoms that appear on this
-  page or in the contract.
+  page or that the application on the other side is known to use.
 
 ## A connection, start to end
 
 ```text
 client                                              server
   |  TLS 1.3 handshake (transport :ssl)               |
-  |-- {:hello, 4, name, fingerprint, nonce} --------->|  read as bytes
-  |<- {:welcome, fingerprint, hello, nonce, proof} ---|  or {:refused, reason}
-  |   check proof; only then decode the server's hello
+  |-- {:hello, 5, protocol, versions, nonce} -------->|  read as bytes; picks a version
+  |<- {:welcome, version, versions, hello, nonce, proof}  or {:refused, reason}
+  |   check proof and the pick; only then decode the server's hello
   |-- {:proof, proof, payload} ---------------------->|  check proof; then decode
   |<- {:ready, payload, proof} -----------------------|  or {:refused, reason}
   |                                                   |  or {:refused, :replaced, proof}
@@ -57,8 +57,8 @@ read: the receiver closes the connection without sending anything.
 
 Neither cap is sent to the other side. The two sides must be configured
 alike: a frame within the sender's `max_frame_bytes` and over the receiver's
-closes the connection. A contract's shape is held under 48,000 bytes
-when it compiles, so the handshake always fits under `max_hello_bytes`.
+closes the connection. During the handshake the only things of any
+size are the two hellos, so each must fit under `max_hello_bytes`.
 
 What else closes a connection: there is no goodbye frame. A peer just
 closes the socket. It does so on a frame it refuses (see "What a
@@ -121,14 +121,14 @@ compressed terms (`0x83 0x50`), which are refused unread.
 Erlang encodes a list of small integers as `6b` (2-byte length, bytes);
 a decoder must take that too.
 
-A message is a tuple of its name and its fields, in the order the
-contract lists them: `{:echo, "hi"}`. A message or a reply with no
-fields is its bare name, `:refused`, never a one-element tuple.
+By custom a message is its name, an atom, or a tuple that starts with
+it: `{:echo, "hi"}`, `:refused`. Hermetic itself only asks that it is
+plain data (see "What may be said").
 
 ## The canonical encoding is Hermetic's own
 
-Fingerprints and proofs hash terms, and both sides must get the same
-bytes on any OTP release, so these are hashed in an encoding of
+Proofs hash a term, the transcript, and both sides must get the same
+bytes on any OTP release, so it is hashed in an encoding of
 Hermetic's own (`Hermetic.Canonical`), never in ETF. It is never sent.
 
 Every value is a one-byte tag, a 4-byte big-endian size where there is
@@ -172,149 +172,54 @@ A worked example, `{:ok, -1, "hi", [1.5], %{"b" => true, "a" => nil}}`:
 62610000000474727565
 ```
 
-## A contract is a name, a shape and a fingerprint
+## A protocol is a name and the versions each side speaks
 
-Two peers agree on what may be said through a contract. They never send
-it whole; they send its fingerprint, and when the fingerprints differ,
-its shape.
+Two applications agree on what they say to each other outside Hermetic:
+in their code. What Hermetic carries of that agreement is two things.
 
-### Each message is reduced to a normal form
+The **name** is a string of 1 to 255 bytes, such as `"tiny"`. Both
+sides give the same one; a server refuses a client that names another.
 
-Every field type is written as a term with its options filled in the
-same way, so that two contracts that say the same thing in different
-words hash alike:
+The **versions** are the versions of the protocol a side speaks:
+positive integers, each at most 2,147,483,647, at most 32 of them. What
+a version means is the applications' business. On the wire a list of
+versions is one binary: each version as 4 bytes, big-endian, unsigned,
+the smallest first, each bigger than the one before. So `[1, 2]` is
 
-| Type | Normal form |
+```vector versions.example
+0000000100000002
+```
+
+A list that is empty, longer than 32, not a multiple of 4 bytes, not
+ascending, or that holds a `0` or a version over the maximum is not a
+list of versions, and the frame that carries it is refused.
+
+The client says its versions in `hello`. The server picks the highest
+one that is in both lists and says it, with its own list, in `welcome`.
+With none in common it refuses, `:no_common_version`. The client works
+the pick out again from the two lists and refuses a welcome that says
+anything else. Both lists and the pick are in the transcript T, so
+under a secret no one between the two can change them.
+
+## What may be said: plain data
+
+A message, a reply and a hello are plain data, and nothing else is
+taken or sent:
+
+| Plain | Not plain |
 |---|---|
-| `:string`, `:binary`, `:integer`, `:float`, `:boolean`, `:plain` | `{type, options}` |
-| `{:list, t}` | `{:list, t, options}` |
-| `{:map_of, k, v}` | `{:map_of, k, v, options}` |
-| `{:map, fields}` | `{:map, fields}`, the fields sorted by name |
-| `{:tuple, types}` | `{:tuple, types}` |
-| `{:one_of, values}` | `{:one_of, values}`, duplicates removed, sorted by canonical bytes |
-| `{:optional, t}` | `{:optional, t}` |
+| binaries, integers, floats, atoms | bit strings that are not whole bytes |
+| proper lists, tuples, maps of plain data | improper lists |
+| at most 16 levels of lists, tuples and maps inside one another | process ids, ports, references, functions |
+| | a map with the key `:__struct__` and an atom under it (an Elixir struct) |
 
-`options` is a list of `{atom, integer}` tuples, sorted by key, with
-any option equal to its default left out:
+A hello is, besides, a map. Nothing else about a message is checked:
+which messages exist, what their fields are and how big each may be is
+for the application that receives them, clause by clause. How big a
+message may be in all is the frame's cap.
 
-| Type | Defaults left out |
-|---|---|
-| `:string`, `:binary` | `max: 65536` |
-| `:integer` | `min: -9223372036854775808`, `max: 9223372036854775807` |
-| `:list`, `:map_of` | `max: 1000` |
-| `:plain` | `max: 10000` |
-
-So `{:string, max: 16}` is `{:string, [{:max, 16}]}` and `:integer` is
-`{:integer, []}`. A message's fields are a list of `{name, type}`
-tuples in declared order; a hello's fields are sorted by name.
-
-### Digests make the shape
-
-A digest is the first 16 bytes of SHA-256 of the canonical bytes. The
-shape is a map with four binary keys:
-
-| Key | Value |
-|---|---|
-| `"name"` | the contract's name: the module name without `Elixir.`, or `name:` |
-| `"pins"` | digest of the pins, a keyword list sorted by key at every depth (`[]` when none) |
-| `"hello"` | digest of `%{client: fields \| nil, server: fields \| nil}` |
-| `"messages"` | a map of each message's name, as a binary, to the digest of `%{kind: :call \| :cast, from: :client \| :server \| :either, fields: fields, replies: replies}` |
-
-`replies` is `nil` for a cast, and for a call a map of each reply's
-name (an atom) to its fields.
-
-The fingerprint is the first 12 bytes of SHA-256 of the canonical bytes
-of the shape, in URL-safe base64 without padding: 16 ASCII characters.
-It travels as a 16-byte binary.
-
-### What two contracts share
-
-When the fingerprints are equal, everything is shared. When they
-differ, each side sends its shape (as an ETF map) under its proof, and
-each decides alone:
-
-1. A different `"name"`: refused, `:wrong_contract`.
-2. Different `"pins"`, or a shape without a `"messages"` map: refused,
-   `:contract_mismatch`.
-3. Otherwise the shared messages are those whose name is in both
-   `"messages"` maps with exactly the same digest. None: refused,
-   `:contract_mismatch`.
-
-`"hello"` is not compared; each side checks the other's hello against
-its own contract. A message that isn't shared is never sent: the caller
-is told `{:error, :not_shared}`.
-
-### A tiny contract, worked through
-
-```elixir
-defmodule Tiny do
-  use Hermetic.Contract, name: "tiny"
-
-  call :echo, [text: {:string, max: 16}],
-    from: :client,
-    reply: [said: [text: {:string, max: 16}]]
-
-  cast :note, [n: :integer], from: :either
-end
-```
-
-The canonical bytes `note` is hashed from, that is of
-`%{kind: :cast, from: :either, fields: [n: {:integer, []}], replies: nil}`:
-
-```vector tiny.entry.note
-6d00000004610000000466726f6d610000000665697468657261000000046b69
-6e6461000000046361737461000000066669656c64736c000000017400000002
-61000000016e74000000026100000007696e74656765726c0000000061000000
-077265706c69657361000000036e696c
-```
-
-And `echo`'s:
-
-```vector tiny.entry.echo
-6d00000004610000000466726f6d6100000006636c69656e7461000000046b69
-6e64610000000463616c6c61000000066669656c64736c000000017400000002
-61000000047465787474000000026100000006737472696e676c000000017400
-00000261000000036d61786900000002313661000000077265706c6965736d00
-0000016100000004736169646c00000001740000000261000000047465787474
-000000026100000006737472696e676c00000001740000000261000000036d61
-7869000000023136
-```
-
-The four digests:
-
-```vector tiny.digest.pins
-42bdc9134111965957ab250a630025ea
-```
-
-```vector tiny.digest.hello
-cae7ead9784ea6ecdbc6c400f3019a57
-```
-
-```vector tiny.digest.echo
-b317c2c935d13d233d5f65463e095303
-```
-
-```vector tiny.digest.note
-d254dfb6ccbd9eca47493b82f0f93495
-```
-
-The canonical bytes of the shape. Note the key order: `"name"` and
-`"pins"` (4 bytes) before `"hello"` (5) before `"messages"` (8):
-
-```vector tiny.shape
-6d0000000462000000046e616d65620000000474696e79620000000470696e73
-620000001042bdc9134111965957ab250a630025ea620000000568656c6c6f62
-00000010cae7ead9784ea6ecdbc6c400f3019a5762000000086d657373616765
-736d0000000262000000046563686f6200000010b317c2c935d13d233d5f6546
-3e09530362000000046e6f74656200000010d254dfb6ccbd9eca47493b82f0f9
-3495
-```
-
-And its fingerprint:
-
-```vector tiny.fingerprint
-C7o9-pyOVlT4w05K
-```
+A receiver that has no clause for a message it was sent says so: see
+`:not_understood` under "A call carries its number and its deadline".
 
 ## The handshake proves the server first
 
@@ -323,8 +228,8 @@ C7o9-pyOVlT4w05K
 <!-- frames: handshake -->
 | Frame | From | Fields |
 |---|---|---|
-| `{:hello, revision, name, fingerprint, nonce}` | client | `revision` is `4`; `name` the contract's name; `fingerprint` 0 to 64 bytes; `nonce` 32 random bytes |
-| `{:welcome, fingerprint, hello, nonce, proof}` | server | `hello` the ETF bytes of the server's hello; `nonce` 32 random bytes; `proof` label `server` |
+| `{:hello, revision, protocol, versions, nonce}` | client | `revision` is `5`; `protocol` the protocol's name, 1 to 255 bytes; `versions` the client's versions, 4 to 128 bytes; `nonce` 32 random bytes |
+| `{:welcome, version, versions, hello, nonce, proof}` | server | `version` the one picked, an integer; `versions` the server's versions, 4 to 128 bytes; `hello` the ETF bytes of the server's hello; `nonce` 32 random bytes; `proof` label `server` |
 | `{:proof, proof, payload}` | client | `proof` label `client`; `payload` the ETF bytes of the client's payload below |
 | `{:ready, payload, proof}` | server | `payload` the ETF bytes of the server's payload below; `proof` label `ready` |
 | `{:refused, reason}` | server | `reason` an atom (see "Reasons on the wire") |
@@ -336,14 +241,14 @@ no secret. The payloads inside `proof` and `ready`:
 <!-- payloads -->
 | Payload | Inside | Fields |
 |---|---|---|
-| `{hello, shape, instance, window}` | `:proof` | `hello` the client's hello map; `shape` the client's shape when the fingerprints differ, else `nil`; `instance` 0 to 32 bytes, random for each run of the client (Hermetic sends 16); `window` |
-| `{shape, window}` | `:ready` | `shape` the server's shape when the fingerprints differ, else `nil`; `window` |
+| `{hello, instance, window}` | `:proof` | `hello` the client's hello map; `instance` 0 to 32 bytes, random for each run of the client (Hermetic sends 16); `window` |
+| `{max_casts, max_cast_bytes}` | `:ready` | the server's `window`, and nothing else |
 
 A `window` is `{max_casts, max_cast_bytes}`: how many casts, and how
 many bytes of them, the side that sends it will hold unhandled. Both
 are integers, the count 1 to 1,000,000, the bytes 1 to 2^60. Hermetic
-sends `{1000, 16777216}` unless configured otherwise. A hello is a map,
-`%{}` when the contract describes none.
+sends `{1000, 16777216}` unless configured otherwise. A hello is a map
+of plain data, `%{}` when a side has nothing to say.
 
 ### The first three frames are read as bytes
 
@@ -362,37 +267,49 @@ nothing after the last field
 ```
 
 So a binary must be `6d`, never a bit string or a list, and a tuple must
-be `68`. The client's hello for `Tiny`, with a nonce of 32 bytes of
-`0x11`:
+be `68`. The hello of a client that speaks versions 1 and 2 of `"tiny"`,
+with a nonce of 32 bytes of `0x11`:
 
 ```text
 83 68 05
   77 05 68656c6c6f                         hello
-  61 04                                    4
+  61 05                                    5
   6d 00000004 74696e79                     "tiny"
-  6d 00000010 43376f392d70794f566c54347730354b   "C7o9-pyOVlT4w05K"
+  6d 00000008 00000001 00000002            versions 1 and 2
   6d 00000020 1111...11                    nonce, 32 bytes
 ```
 
 ```vector frame.hello
-836805770568656c6c6f61046d0000000474696e796d0000001043376f392d70
-794f566c54347730354b6d000000201111111111111111111111111111111111
-111111111111111111111111111111
+836805770568656c6c6f61056d0000000474696e796d00000008000000010000
+00026d0000002011111111111111111111111111111111111111111111111111
+11111111111111
 ```
+
+The welcome's `version` is read as an `int` of that layout, which is
+why a version is at most 2,147,483,647.
 
 ### The transcript T
 
-Every proof covers the same transcript, the canonical bytes of a
-7-tuple:
+Every proof covers the same transcript, the canonical bytes of an
+8-tuple:
 
 ```text
-T = canonical({4, name, client_fingerprint, server_fingerprint,
+T = canonical({5, protocol, client_versions, server_versions, version,
                client_nonce, server_nonce, binding})
 ```
 
-`4` is an integer, the rest binaries. `binding` is the TLS exporter, or
-empty over TCP. The client's fingerprint and nonce come before the
-server's, whichever side computes it.
+`5` and `version` are integers. The two lists of versions are lists of
+integers, as each side said them (not the packed bytes). The rest are
+binaries. `binding` is the TLS exporter, or empty over TCP. The client's
+versions and nonce come before the server's, whichever side computes
+it.
+
+Because the lists and the pick are in T, a proof made over one choice
+of versions holds for no other: someone in the middle who takes the
+newest version out of the client's hello, or rewrites the server's
+pick, makes the two sides compute different transcripts, and the next
+proof fails. Without a secret there are no proofs, and only the link
+(TLS) keeps the versions as they were sent.
 
 ### Each proof is an HMAC with a label
 
@@ -423,18 +340,18 @@ equal to the one it computes.
 
 The server:
 
-1. Reads the hello as bytes. Compressed: `:compressed`. A 5-tuple
-   starting `:hello` with a revision other than 4: `:handshake`. Any
-   other layout: `:not_a_hello`. A name not its own: `:wrong_contract`.
-2. Computes T, sends `welcome`.
-3. Reads `proof` as bytes. A wrong layout or a proof that doesn't hold:
+1. Reads the hello as bytes. Compressed: `:compressed`. A tuple of 2
+   to 8 elements starting `:hello` and a revision other than 5, whatever
+   follows: `:handshake`. Any other layout, or versions that are not a list of
+   versions: `:not_a_hello`. A name not its own: `:wrong_protocol`.
+2. Picks the highest version in both lists. None:
+   `:no_common_version`.
+3. Computes T, sends `welcome`.
+4. Reads `proof` as bytes. A wrong layout or a proof that doesn't hold:
    `:not_allowed`.
-4. Decodes the payload. Compressed: `:compressed`. Not a term: `:not_a_term`. Not a 4-tuple with
+5. Decodes the payload. Compressed: `:compressed`. Not a term: `:not_a_term`. Not a 3-tuple with
    an `instance` of at most 32 bytes and a valid `window`: `:bad_hello`.
-5. Decides what is shared. Equal fingerprints and a shape:
-   `:bad_hello`. Different fingerprints and no shape:
-   `:contract_mismatch`. Otherwise as in "What two contracts share".
-6. Checks the client's hello against the contract: `:bad_hello`.
+6. Checks the client's hello is a map of plain data: `:bad_hello`.
 7. Runs its `authenticate:`. Refused, raised or too slow:
    `:not_allowed`.
 8. Asks its listener whether this `instance` was already replaced under
@@ -446,18 +363,18 @@ The client:
 
 1. Sends `hello`.
 2. Reads the answer as bytes: a `welcome`, or `{:refused, atom}`
-   (taken as a failed dial; dial again later). Anything else is
-   `:not_a_welcome`.
+   (taken as a failed dial; dial again later). Anything else, or
+   versions that are not a list of versions, is `:not_a_welcome`.
 3. Computes T and checks the welcome's proof with each of its secrets.
    None holds: `:server_not_proven`.
-4. Decodes the server's hello and checks it against the contract.
-5. Runs its own `authenticate:` on the server's hello, if it has one.
-6. Sends `proof`, its payload carrying its shape only if the
-   fingerprints differ.
-7. Reads and decodes the answer. `{:ready, payload, proof}`: checks the
-   proof, decodes the payload, checks the window, decides what is
-   shared (equal fingerprints need a `nil` shape, different ones a
-   shape). `{:refused, :replaced, proof}` with a proof that holds: this
+4. Checks `version` is the highest version in its own list and the
+   server's: `:wrong_version`.
+5. Decodes the server's hello and checks it is a map of plain data.
+6. Runs its own `authenticate:` on the server's hello, if it has one.
+7. Sends `proof`.
+8. Reads and decodes the answer. `{:ready, payload, proof}`: checks the
+   proof, decodes the payload, checks the window.
+   `{:refused, :replaced, proof}` with a proof that holds: this
    run stops for good and never dials again; with one that doesn't, or
    bare, it is a failed dial. `{:refused, atom}`: a failed dial.
 
@@ -490,18 +407,19 @@ after `:here` without waiting.
 | Frame | From | Fields |
 |---|---|---|
 | `:here` | client | none; the first frame after `ready`, and only then |
-| `{:call, ref, message, left}` | either | `ref` the call's number; `message` a call in the contract; `left` milliseconds its caller still waits, or `nil` |
+| `{:call, ref, message, left}` | either | `ref` the call's number; `message` plain data; `left` milliseconds its caller still waits, or `nil` |
 | `{:cancel, ref}` | either | the caller of `ref` stopped waiting |
-| `{:reply, ref, reply}` | either | `reply` one of the call's replies in the contract |
+| `{:reply, ref, reply}` | either | `reply` plain data |
 | `{:fail, ref, reason}` | either | `reason` an atom (see "Reasons on the wire") |
-| `{:cast, seq, message}` | either | `seq` the cast's number; `message` a cast in the contract |
+| `{:cast, seq, message}` | either | `seq` the cast's number; `message` plain data |
 | `{:ack, seq}` | either | every cast up to `seq` has been handled |
 | `{:ping, sent, handled}` | either | `sent` casts this side has sent on this connection; `handled` the highest of the other side's casts it has handled |
 | `{:pong, sent, handled}` | either | the answer to a ping, the same fields from the answering side |
 | `{:replaced, proof}` | server | another connection took this client's id; `proof` label `replaced` |
 
-Both sides send everything but `:here` and `:replaced`. The contract
-says which side may send each message.
+Both sides send everything but `:here` and `:replaced`. Which messages
+a side understands is its application's business: one it has no clause
+for is answered `:not_understood`.
 
 ### A call carries its number and its deadline
 
@@ -528,15 +446,19 @@ ignored.
 
 | The receiver of a call | Answers |
 |---|---|
-| Runs it, and the handler returns a reply the contract allows | `{:reply, ref, reply}` |
-| The handler returns a reply the contract doesn't allow | `{:fail, ref, :bad_reply}` |
+| Runs it, and the handler returns plain data | `{:reply, ref, reply}` |
+| The handler returns something that is not plain data | `{:fail, ref, :bad_reply}` |
 | The handler raises, or dies | `{:fail, ref, :raised}` |
 | `max_calls` (100) handlers already running | `{:fail, ref, :busy}` |
-| It has no router for calls | `{:fail, ref, :no_route}` |
-| Not a call in the contract, not from this side, wrong fields, not shared, or a number said again | `{:fail, ref, :refused}` |
+| No clause of its handler matches the message, or it has no handler | `{:fail, ref, :not_understood}` |
+| The message is not plain data, or its number was said before | `{:fail, ref, :refused}` |
 | Its own `call_timeout` passed before `left` | `{:fail, ref, :timeout}` |
 
-The caller takes a `reply` that its contract doesn't allow as
+`:not_understood` is how two sides at different versions of an
+application find out what the other lacks: the call was not run, the
+connection stays up, and the caller is told `{:error, :not_understood}`.
+
+The caller takes a `reply` that is not plain data as
 `{:error, :bad_reply}`, and a `fail` with a reason not in "Reasons on
 the wire" as `{:error, :failed}`.
 
@@ -562,7 +484,7 @@ and its own limits:
 |---|---|
 | `seq` is not one more than the last | closes, `:gap` |
 | `received - handled >= its count window`, or `held bytes + size > its byte window` | closes, `:overloaded` |
-| a cast it may not handle (not in the contract, wrong side or fields, not shared, no router) | takes its number and bytes, skips it, acknowledges it in turn |
+| a cast it won't handle (not plain data, no clause of its handler matches it, no handler) | takes its number and bytes, drops it, acknowledges it in turn |
 | otherwise | handles casts one at a time, in order |
 
 The receiver acknowledges the highest number it has handled, never one
@@ -625,13 +547,13 @@ Closing sends nothing.
 | Reason | Why |
 |---|---|
 | `:compressed` | the hello, or the proof's payload, was a compressed term |
-| `:handshake` | the hello's revision is not 4 |
-| `:not_a_hello` | the first frame is not a hello of the layout above |
-| `:wrong_contract` | a different contract name, in the hello or in the shape |
+| `:handshake` | the hello's revision is not 5 |
+| `:not_a_hello` | the first frame is not a hello of the layout above, or its versions are not a list of versions |
+| `:wrong_protocol` | the hello names another protocol |
+| `:no_common_version` | no version is in both the client's list and the server's |
 | `:not_allowed` | no proof frame, a proof that doesn't hold, or `authenticate:` refused |
 | `:not_a_term` | the proof's payload is not a term |
-| `:bad_hello` | the payload, the shape or the client's hello is not what the contract says |
-| `:contract_mismatch` | different fingerprints with no shape, different pins, or nothing shared |
+| `:bad_hello` | the payload is not `{hello, instance, window}`, or the client's hello is not a map of plain data |
 | `:replaced` | sent as `{:refused, :replaced, proof}`: this run of the client was replaced under its id |
 | `:closing` | the listener is stopping |
 
@@ -644,11 +566,11 @@ client takes any atom it doesn't know as a failed dial.
 <!-- fail-reasons -->
 | Reason | Why |
 |---|---|
-| `:refused` | the contract doesn't allow the call from this side, or it is not shared, or its number was said before |
+| `:refused` | the message is not plain data, or its number was said before |
 | `:busy` | `max_calls` handlers are running (the caller is given `{:error, {:remote, :busy}}`) |
-| `:no_route` | the receiver has no router |
+| `:not_understood` | no clause of the receiver's handler matches the message, or it has no handler |
 | `:raised` | the handler raised or died |
-| `:bad_reply` | the handler's reply is not one the contract allows |
+| `:bad_reply` | the handler's reply is not plain data |
 | `:timeout` | the receiver's `call_timeout` passed before the caller's deadline |
 
 ## Test vectors
@@ -658,12 +580,12 @@ All byte strings are hex. Each is checked by `test/wire_doc_test.exs`.
 | Vector | Where it comes from |
 |---|---|
 | `canonical.example` | `Hermetic.Canonical.encode/1` of the worked example |
-| `tiny.*` | the `Tiny` contract above, compiled by `use Hermetic.Contract` in the test |
+| `versions.example` | what the real client sends for `versions: [1, 2]` |
 | `frame.hello`, `frame.call`, `frame.cast` | `:erlang.term_to_binary/1`, and the same bytes made and taken by the real handshake and `Hermetic.Peer.Core` |
-| `hs.*` | case "tcp, same contract" of `formal/handshake/vectors.json`, recomputed from the formulas above |
+| `hs.*` | case "tcp, one version" of `formal/handshake/vectors.json`, recomputed from the formulas above |
 | `tls.exporter.*` | a real TLS 1.3 connection through `Hermetic.Transport.TLS` |
 
-`Tiny`'s client calls `{:echo, "hi"}` as its first call, with 5 seconds
+A client calls `{:echo, "hi"}` as its first call, with 5 seconds
 left:
 
 ```text
@@ -698,63 +620,65 @@ On the wire it is preceded by its length, `0000001f`. The first cast,
 
 This cast counts 21 bytes against the byte window.
 
-The handshake, from `formal/handshake/vectors.json`, case "tcp, same
-contract": contract name `demo`, both fingerprints 32 bytes of `0x01`,
-client nonce 32 bytes of `0x11`, server nonce 32 bytes of `0x22`, an
-empty binding, and the secret 32 bytes of `k` (`0x6b`). The bytes each
-proof covers are given in the file; the transcript:
+The handshake, from `formal/handshake/vectors.json`, case "tcp, one
+version": protocol `demo`, both sides speaking version `1` alone, so
+the pick is `1`; client nonce 32 bytes of `0x11`, server nonce 32 bytes
+of `0x22`, an empty binding, and the secret 32 bytes of `k` (`0x6b`).
+The bytes each proof covers are given in the file; the transcript:
 
 ```vector hs.transcript
-7400000007690000000134620000000464656d6f620000002001010101010101
-0101010101010101010101010101010101010101010101010162000000200101
-0101010101010101010101010101010101010101010101010101010101016200
-0000201111111111111111111111111111111111111111111111111111111111
-1111116200000020222222222222222222222222222222222222222222222222
-22222222222222226200000000
+7400000008690000000135620000000464656d6f6c000000016900000001316c
+0000000169000000013169000000013162000000201111111111111111111111
+1111111111111111111111111111111111111111116200000020222222222222
+22222222222222222222222222222222222222222222222222226200000000
 ```
 
 ```vector hs.mac.welcome
-0465a485f988710b28bc18b5db7bf930a65b0671e5ff08a4aceeb0491af09fa0
+90ae33416df39e76c7a193e89c96ea3a0140be8b92c28b781b31ca1a64c49eae
 ```
 
 ```vector hs.mac.proof
-ce983bfe1619586b7ee3806d57e886ca1cd9175397d3ef5d16128dff2f63feac
+b61937f0ef5d8bac3037e05c0c91ccc20e7e3ccda995cb6efb60ec608bb9d853
 ```
 
 ```vector hs.mac.ready
-37c7a0db250354439519123b6f3ea0958fac9212e144a76c3e050c459b9b55ae
+82738bfedb791f6265d2afdcbcddda149eef7da2703a8f7c5056b61658f08ab3
 ```
 
 ```vector hs.mac.refused
-60dd8ef6afc329715a48056fb000549478cecd7a9e79f23e220d0fa5c166a548
+385cd1fccc2a486edea01e3d5a3d35cd149988f8e0919462ce18e2ad83201b9f
 ```
 
 ```vector hs.mac.replaced
-5cd19d02f5d1aeddd18c4a8878a2bc4a211f5e7b550c16590d310145beef57a7
+60395dc18448380d03c02d973576caacd49693e3b4cfd36e734b2157b4c6f7ed
 ```
 
-The file's second case is the same over TLS, with a binding and
-different fingerprints.
+The file's second case is the same over TLS, with a binding, a client
+that speaks versions 1, 2 and 3 and a server that speaks 2, 3 and 4:
+the pick is 3.
 
 ## What a second implementation must get right
 
-1. **The canonical map order.** Pairs sort by the encoded key's bytes,
-   size before content, so `"pins"` comes before `"hello"`. Integers
-   are decimal text, not binary. Get this wrong and every fingerprint
-   and every proof differs.
-2. **The transcript's order and the MAC's framing.** Client fingerprint,
-   server fingerprint, client nonce, server nonce, binding last, on
-   both sides. Then `"hermetic "`, the label, one zero byte, T's length
-   as 4 bytes, T, and the bytes exactly as they were sent.
+1. **The canonical encoding.** Integers are decimal text, not binary,
+   and a list of versions is a canonical list of integers, not the
+   packed bytes that travel. Get this wrong and every proof differs.
+2. **The transcript's order and the MAC's framing.** Revision, name,
+   client versions, server versions, the pick, client nonce, server
+   nonce, binding last, on both sides. Then `"hermetic "`, the label,
+   one zero byte, T's length as 4 bytes, T, and the bytes exactly as
+   they were sent.
 3. **The first three frames as exact bytes.** Binaries as `6d`, tuples
    as `68`, integers as `61` or `62`, nothing trailing, a 32-byte nonce,
-   a shape only when the fingerprints differ, and no atom the other
+   versions packed 4 bytes each and ascending, and no atom the other
    side doesn't know.
-4. **The cast window in frame bytes.** A cast's size is its ETF length
+4. **The pick, checked on both sides.** The server picks the highest
+   version in both lists; the client works it out again and refuses any
+   other.
+5. **The cast window in frame bytes.** A cast's size is its ETF length
    without the 4-byte prefix; numbers start at 1 on every connection;
    acknowledge only what was handled; a ping's `sent` comes after the
    casts it counts.
-5. **`:here`, then numbered calls with a deadline.** `:here` first and
+6. **`:here`, then numbered calls with a deadline.** `:here` first and
    once; call numbers that only grow; `left` in milliseconds or `nil`,
    never negative; answer every ping.
 
@@ -765,8 +689,8 @@ different fingerprints.
 | Framing and caps | `lib/hermetic/transport.ex`, `lib/hermetic/transport/options.ex` |
 | TLS and the exporter | `lib/hermetic/transport/tls.ex` |
 | Canonical encoding | `lib/hermetic/canonical.ex` |
-| Normal form, shape, fingerprint, shared | `lib/hermetic/contract.ex` |
-| Decoding and checking messages | `lib/hermetic/codec.ex` |
+| Decoding, and what is plain data | `lib/hermetic/codec.ex` |
+| What a side does with a message | `lib/hermetic/handler.ex` |
 | Handshake frames read as bytes | `lib/hermetic/frame.ex` |
 | Handshake and proofs | `lib/hermetic/handshake.ex` |
 | Frames after the handshake | `lib/hermetic/peer/core.ex` |

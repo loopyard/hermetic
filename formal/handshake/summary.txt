@@ -1,123 +1,133 @@
 tamarin-prover 1.12.0
 == tcp
-  exec_same (exists-trace): verified (8 steps)  [10 s]  ok
-  exec_diff (exists-trace): verified (7 steps)  [12 s]  ok
-  welcome_injective_agreement (all-traces): verified (84 steps)  [2 s]  ok
-  proof_injective_agreement (all-traces): verified (156 steps)  [3 s]  ok
-  ready_injective_agreement (all-traces): verified (308 steps)  [11 s]  ok
-  window_agreement_client (all-traces): verified (408 steps)  [18 s]  ok
-  window_agreement_server (all-traces): verified (172 steps)  [4 s]  ok
-  hello_secrecy (all-traces): falsified - found trace (8 steps)  [3 s]  ok
-  instance_secrecy (all-traces): falsified - found trace (8 steps)  [3 s]  ok
-  app_data_origin (all-traces): falsified - found trace (4 steps)  [21 s]  ok
-  server_auth_with_compromised_client (all-traces): falsified - found trace (8 steps)  [2 s]  ok
-  intended_server (all-traces): falsified - found trace (8 steps)  [3 s]  ok
-  refusal_authentic (all-traces): verified (90 steps)  [8 s]  ok
-  live_replaced_authentic (all-traces): verified (316 steps)  [38 s]  ok
-  stop_no_replay (all-traces): verified (704 steps)  [58 s]  ok
-  here_before_register (all-traces): falsified - found trace (4 steps)  [3 s]  ok
-  relay_then_speak_tcp (exists-trace): verified (16 steps)  [71 s]  ok
+  exec_newest (exists-trace): verified (8 steps)  [13 s]  ok
+  exec_older (exists-trace): verified (8 steps)  [17 s]  ok
+  welcome_injective_agreement (all-traces): verified (102 steps)  [4 s]  ok
+  proof_injective_agreement (all-traces): verified (148 steps)  [5 s]  ok
+  ready_injective_agreement (all-traces): verified (305 steps)  [17 s]  ok
+  no_downgrade (all-traces): verified (30 steps)  [3 s]  ok
+  no_downgrade_server (all-traces): verified (70 steps)  [6 s]  ok
+  window_agreement_client (all-traces): verified (407 steps)  [32 s]  ok
+  window_agreement_server (all-traces): verified (148 steps)  [5 s]  ok
+  hello_secrecy (all-traces): falsified - found trace (8 steps)  [4 s]  ok
+  instance_secrecy (all-traces): falsified - found trace (8 steps)  [6 s]  ok
+  app_data_origin (all-traces): falsified - found trace (4 steps)  [24 s]  ok
+  server_auth_with_compromised_client (all-traces): falsified - found trace (8 steps)  [3 s]  ok
+  intended_server (all-traces): falsified - found trace (8 steps)  [4 s]  ok
+  refusal_authentic (all-traces): verified (113 steps)  [17 s]  ok
+  live_replaced_authentic (all-traces): verified (466 steps)  [260 s]  ok
+  stop_no_replay (all-traces): verified (1032 steps)  [90 s]  ok
+  here_before_register (all-traces): falsified - found trace (4 steps)  [5 s]  ok
+  relay_then_speak_tcp (exists-trace): verified (16 steps)  [140 s]  ok
 == tls
-  exec_same (exists-trace): verified (6 steps)  [4 s]  ok
-  exec_diff (exists-trace): verified (6 steps)  [4 s]  ok
-  welcome_injective_agreement (all-traces): verified (32 steps)  [5 s]  ok
-  proof_injective_agreement (all-traces): verified (31 steps)  [5 s]  ok
-  ready_injective_agreement (all-traces): verified (30 steps)  [4 s]  ok
-  window_agreement_client (all-traces): verified (32 steps)  [5 s]  ok
-  window_agreement_server (all-traces): verified (33 steps)  [5 s]  ok
-  hello_secrecy (all-traces): verified (18 steps)  [4 s]  ok
-  instance_secrecy (all-traces): verified (18 steps)  [5 s]  ok
-  app_data_origin (all-traces): verified (14 steps)  [4 s]  ok
-  server_auth_with_compromised_client (all-traces): falsified - found trace (9 steps)  [6 s]  ok
-  intended_server (all-traces): verified (16 steps)  [4 s]  ok
-  refusal_authentic (all-traces): verified (14 steps)  [5 s]  ok
-  live_replaced_authentic (all-traces): verified (14 steps)  [4 s]  ok
-  stop_no_replay (all-traces): verified (88 steps)  [5 s]  ok
-  here_before_register (all-traces): verified (14 steps)  [4 s]  ok
-  exec_here (exists-trace): verified (8 steps)  [4 s]  ok
-  relay_server_side (all-traces): verified (19 steps)  [5 s]  ok
-  relay_client_side (all-traces): verified (18 steps)  [5 s]  ok
+  exec_newest (exists-trace): verified (7 steps)  [7 s]  ok
+  exec_older (exists-trace): verified (8 steps)  [9 s]  ok
+  welcome_injective_agreement (all-traces): verified (42 steps)  [8 s]  ok
+  proof_injective_agreement (all-traces): verified (34 steps)  [8 s]  ok
+  ready_injective_agreement (all-traces): verified (34 steps)  [7 s]  ok
+  no_downgrade (all-traces): verified (24 steps)  [7 s]  ok
+  no_downgrade_server (all-traces): verified (28 steps)  [7 s]  ok
+  window_agreement_client (all-traces): verified (34 steps)  [8 s]  ok
+  window_agreement_server (all-traces): verified (34 steps)  [8 s]  ok
+  hello_secrecy (all-traces): verified (27 steps)  [10 s]  ok
+  instance_secrecy (all-traces): verified (27 steps)  [11 s]  ok
+  app_data_origin (all-traces): verified (22 steps)  [11 s]  ok
+  server_auth_with_compromised_client (all-traces): falsified - found trace (9 steps)  [11 s]  ok
+  intended_server (all-traces): verified (24 steps)  [7 s]  ok
+  refusal_authentic (all-traces): verified (22 steps)  [7 s]  ok
+  live_replaced_authentic (all-traces): verified (22 steps)  [8 s]  ok
+  stop_no_replay (all-traces): verified (136 steps)  [10 s]  ok
+  here_before_register (all-traces): verified (22 steps)  [6 s]  ok
+  exec_here (exists-trace): verified (7 steps)  [7 s]  ok
+  relay_server_side (all-traces): verified (25 steps)  [7 s]  ok
+  relay_client_side (all-traces): verified (27 steps)  [6 s]  ok
 == tls-noverify
-  exec_same (exists-trace): verified (6 steps)  [7 s]  ok
-  exec_diff (exists-trace): verified (6 steps)  [7 s]  ok
-  welcome_injective_agreement (all-traces): verified (52 steps)  [6 s]  ok
-  proof_injective_agreement (all-traces): verified (50 steps)  [7 s]  ok
-  ready_injective_agreement (all-traces): verified (48 steps)  [6 s]  ok
-  window_agreement_client (all-traces): verified (52 steps)  [7 s]  ok
-  window_agreement_server (all-traces): verified (54 steps)  [6 s]  ok
-  hello_secrecy (all-traces): verified (22 steps)  [6 s]  ok
-  instance_secrecy (all-traces): verified (22 steps)  [7 s]  ok
-  app_data_origin (all-traces): verified (18 steps)  [7 s]  ok
-  server_auth_with_compromised_client (all-traces): falsified - found trace (9 steps)  [7 s]  ok
-  intended_server (all-traces): falsified - found trace (5 steps)  [9 s]  ok
-  refusal_authentic (all-traces): verified (18 steps)  [9 s]  ok
-  live_replaced_authentic (all-traces): verified (18 steps)  [7 s]  ok
-  stop_no_replay (all-traces): verified (128 steps)  [10 s]  ok
-  here_before_register (all-traces): verified (18 steps)  [6 s]  ok
-  exec_here (exists-trace): verified (8 steps)  [7 s]  ok
-  relay_server_side (all-traces): verified (24 steps)  [6 s]  ok
-  relay_client_side (all-traces): verified (22 steps)  [7 s]  ok
+  exec_newest (exists-trace): verified (7 steps)  [9 s]  ok
+  exec_older (exists-trace): verified (8 steps)  [10 s]  ok
+  welcome_injective_agreement (all-traces): verified (66 steps)  [9 s]  ok
+  proof_injective_agreement (all-traces): verified (53 steps)  [9 s]  ok
+  ready_injective_agreement (all-traces): verified (53 steps)  [10 s]  ok
+  no_downgrade (all-traces): verified (30 steps)  [8 s]  ok
+  no_downgrade_server (all-traces): verified (38 steps)  [9 s]  ok
+  window_agreement_client (all-traces): verified (53 steps)  [10 s]  ok
+  window_agreement_server (all-traces): verified (53 steps)  [11 s]  ok
+  hello_secrecy (all-traces): verified (33 steps)  [10 s]  ok
+  instance_secrecy (all-traces): verified (33 steps)  [10 s]  ok
+  app_data_origin (all-traces): verified (29 steps)  [9 s]  ok
+  server_auth_with_compromised_client (all-traces): falsified - found trace (9 steps)  [10 s]  ok
+  intended_server (all-traces): falsified - found trace (5 steps)  [10 s]  ok
+  refusal_authentic (all-traces): verified (29 steps)  [10 s]  ok
+  live_replaced_authentic (all-traces): verified (29 steps)  [9 s]  ok
+  stop_no_replay (all-traces): verified (200 steps)  [14 s]  ok
+  here_before_register (all-traces): verified (29 steps)  [9 s]  ok
+  exec_here (exists-trace): verified (7 steps)  [10 s]  ok
+  relay_server_side (all-traces): verified (32 steps)  [10 s]  ok
+  relay_client_side (all-traces): verified (33 steps)  [10 s]  ok
 == tcp-check
-  exec_same (exists-trace): verified (8 steps)  [11 s]  ok
-  welcome_injective_agreement (all-traces): verified (84 steps)  [2 s]  ok
-  intended_server (all-traces): verified (20 steps)  [2 s]  ok
+  exec_newest (exists-trace): verified (8 steps)  [13 s]  ok
+  welcome_injective_agreement (all-traces): verified (102 steps)  [4 s]  ok
+  intended_server (all-traces): verified (30 steps)  [4 s]  ok
   server_auth_with_compromised_client (all-traces): falsified - found trace (8 steps)  [3 s]  ok
 == tls-noverify-check
-  exec_same (exists-trace): verified (6 steps)  [6 s]  ok
-  intended_server (all-traces): verified (20 steps)  [6 s]  ok
-  server_auth_with_compromised_client (all-traces): falsified - found trace (9 steps)  [7 s]  ok
+  exec_newest (exists-trace): verified (7 steps)  [10 s]  ok
+  intended_server (all-traces): verified (30 steps)  [10 s]  ok
+  server_auth_with_compromised_client (all-traces): falsified - found trace (9 steps)  [10 s]  ok
 == tls-nobind
-  relay_server_side (all-traces): falsified - found trace (13 steps)  [5 s]  ok
-  relay_client_side (all-traces): falsified - found trace (9 steps)  [4 s]  ok
-  app_data_origin (all-traces): falsified - found trace (10 steps)  [6 s]  ok
+  relay_server_side (all-traces): falsified - found trace (11 steps)  [9 s]  ok
+  relay_client_side (all-traces): falsified - found trace (9 steps)  [8 s]  ok
+  app_data_origin (all-traces): falsified - found trace (10 steps)  [9 s]  ok
 == tls-nohere
-  here_before_register (all-traces): falsified - found trace (3 steps)  [2 s]  ok
+  here_before_register (all-traces): falsified - found trace (3 steps)  [3 s]  ok
 == tcp-oldrefusal
-  refusal_authentic (all-traces): falsified - found trace (4 steps)  [5 s]  ok
+  refusal_authentic (all-traces): falsified - found trace (4 steps)  [8 s]  ok
 == tcp-oldlive
-  live_replaced_authentic (all-traces): falsified - found trace (4 steps)  [20 s]  ok
+  live_replaced_authentic (all-traces): falsified - found trace (4 steps)  [31 s]  ok
 == tcp-conflate
-  welcome_injective_agreement (all-traces): verified (176 steps)  [13 s]  ok
-  proof_injective_agreement (all-traces): verified (156 steps)  [4 s]  ok
-  ready_injective_agreement (all-traces): falsified - found trace (12 steps)  [20 s]  ok
-  refusal_authentic (all-traces): falsified - found trace (8 steps)  [5 s]  ok
-  live_replaced_authentic (all-traces): falsified - found trace (8 steps)  [31 s]  ok
+  welcome_injective_agreement (all-traces): verified (222 steps)  [29 s]  ok
+  proof_injective_agreement (all-traces): verified (148 steps)  [6 s]  ok
+  ready_injective_agreement (all-traces): falsified - found trace (8 steps)  [10 s]  ok
+  refusal_authentic (all-traces): falsified - found trace (8 steps)  [8 s]  ok
+  live_replaced_authentic (all-traces): falsified - found trace (8 steps)  [26 s]  ok
 == tcp-windowout
-  window_agreement_client (all-traces): falsified - found trace (8 steps)  [7 s]  ok
-  window_agreement_server (all-traces): falsified - found trace (8 steps)  [8 s]  ok
+  window_agreement_client (all-traces): falsified - found trace (8 steps)  [6 s]  ok
+  window_agreement_server (all-traces): falsified - found trace (8 steps)  [6 s]  ok
 == tcp-oldpeer
-  exec_same (exists-trace): verified (8 steps)  [10 s]  ok
-  revision_agreement (all-traces): verified (20 steps)  [2 s]  ok
+  exec_newest (exists-trace): verified (8 steps)  [13 s]  ok
+  revision_agreement (all-traces): verified (30 steps)  [4 s]  ok
 == tcp-revout
-  revision_agreement (all-traces): falsified - found trace (8 steps)  [2 s]  ok
+  revision_agreement (all-traces): falsified - found trace (8 steps)  [6 s]  ok
+== tcp-versout
+  no_downgrade (all-traces): falsified - found trace (8 steps)  [9 s]  ok
+  no_downgrade_server (all-traces): falsified - found trace (8 steps)  [4 s]  ok
 == tcp-rotate
-  rotation_exec (exists-trace): verified (16 steps)  [8 s]  ok
-  rotation_welcome_agreement (all-traces): verified (26 steps)  [3 s]  ok
-  rotation_proof_agreement (all-traces): verified (50 steps)  [3 s]  ok
-  rotation_old_secret_harmless (all-traces): falsified - found trace (8 steps)  [2 s]  ok
-  rotation_old_secret_cannot_stop (all-traces): falsified - found trace (10 steps)  [42 s]  ok
+  rotation_exec (exists-trace): verified (16 steps)  [11 s]  ok
+  rotation_welcome_agreement (all-traces): verified (36 steps)  [5 s]  ok
+  rotation_proof_agreement (all-traces): verified (58 steps)  [7 s]  ok
+  rotation_old_secret_harmless (all-traces): falsified - found trace (8 steps)  [5 s]  ok
+  rotation_old_secret_cannot_stop (all-traces): falsified - found trace (10 steps)  [80 s]  ok
 == tls-rotate
-  rotation_exec (exists-trace): verified (11 steps)  [4 s]  ok
-  rotation_welcome_agreement (all-traces): verified (22 steps)  [5 s]  ok
-  rotation_proof_agreement (all-traces): verified (25 steps)  [4 s]  ok
-  rotation_old_secret_harmless (all-traces): falsified - found trace (9 steps)  [5 s]  ok
-  rotation_old_secret_cannot_stop (all-traces): falsified - found trace (11 steps)  [5 s]  ok
+  rotation_exec (exists-trace): verified (10 steps)  [6 s]  ok
+  rotation_welcome_agreement (all-traces): verified (30 steps)  [13 s]  ok
+  rotation_proof_agreement (all-traces): verified (25 steps)  [14 s]  ok
+  rotation_old_secret_harmless (all-traces): falsified - found trace (9 steps)  [10 s]  ok
+  rotation_old_secret_cannot_stop (all-traces): falsified - found trace (11 steps)  [13 s]  ok
 == tls-identity
-  identity_exec (exists-trace): verified (6 steps)  [5 s]  ok
-  identity_welcome_agreement (all-traces): verified (26 steps)  [5 s]  ok
-  identity_proof_agreement (all-traces): verified (17 steps)  [4 s]  ok
-  identity_ready_agreement (all-traces): verified (10 steps)  [5 s]  ok
-  identity_window_agreement (all-traces): verified (10 steps)  [4 s]  ok
-  identity_hello_secrecy (all-traces): verified (10 steps)  [4 s]  ok
-  identity_refusal_authentic (all-traces): verified (8 steps)  [4 s]  ok
-  identity_live_replaced_authentic (all-traces): verified (8 steps)  [4 s]  ok
-  identity_here_before_register (all-traces): verified (8 steps)  [4 s]  ok
-  identity_app_data_origin (all-traces): verified (8 steps)  [5 s]  ok
+  identity_exec (exists-trace): verified (5 steps)  [9 s]  ok
+  identity_welcome_agreement (all-traces): verified (33 steps)  [13 s]  ok
+  identity_proof_agreement (all-traces): verified (22 steps)  [11 s]  ok
+  identity_ready_agreement (all-traces): verified (11 steps)  [9 s]  ok
+  identity_no_downgrade (all-traces): verified (15 steps)  [8 s]  ok
+  identity_window_agreement (all-traces): verified (11 steps)  [8 s]  ok
+  identity_hello_secrecy (all-traces): verified (15 steps)  [8 s]  ok
+  identity_refusal_authentic (all-traces): verified (11 steps)  [7 s]  ok
+  identity_live_replaced_authentic (all-traces): verified (11 steps)  [7 s]  ok
+  identity_here_before_register (all-traces): verified (11 steps)  [7 s]  ok
+  identity_app_data_origin (all-traces): verified (11 steps)  [7 s]  ok
 == tls-identity-noclientcert
-  identity_proof_agreement (all-traces): falsified - found trace (9 steps)  [6 s]  ok
-  identity_app_data_origin (all-traces): falsified - found trace (7 steps)  [7 s]  ok
+  identity_proof_agreement (all-traces): falsified - found trace (8 steps)  [11 s]  ok
+  identity_app_data_origin (all-traces): falsified - found trace (7 steps)  [11 s]  ok
 == tls-identity-norole
-  identity_welcome_agreement (all-traces): falsified - found trace (8 steps)  [5 s]  ok
-  identity_hello_secrecy (all-traces): falsified - found trace (9 steps)  [4 s]  ok
+  identity_welcome_agreement (all-traces): falsified - found trace (8 steps)  [7 s]  ok
+  identity_hello_secrecy (all-traces): falsified - found trace (9 steps)  [8 s]  ok
 exit: 0
-total: 821 s
+total: 1578 s

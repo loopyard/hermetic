@@ -2,15 +2,15 @@ defmodule Hermetic.Canonical do
   @moduledoc false
   # One byte string for one term, the same on every OTP release.
   #
-  # Fingerprints and handshake proofs hash a term, and both sides must get
+  # Handshake proofs hash a term, and both sides must get
   # the same bytes. `:erlang.term_to_binary(term, [:deterministic])` only
   # promises that within one OTP release; a relay and a server upgraded at
   # different times could disagree, and refuse each other with the right
-  # contract and the right secret. This encoding is Hermetic's own and does
+  # protocol and the right secret. This encoding is Hermetic's own and does
   # not change: a tag, a length where there is one, then the contents, with
   # map keys in a fixed order.
   #
-  # It encodes what contracts and hellos are made of: atoms, integers,
+  # It encodes what a transcript is made of, and more: atoms, integers,
   # floats, binaries, lists, tuples and maps.
 
   @spec encode(term()) :: binary()

@@ -1,32 +1,3 @@
-defmodule Hermetic.WireDocTest.Tiny do
-  @moduledoc false
-  # The contract docs/wire.md works through. Change it and the page's
-  # vectors change with it.
-  use Hermetic.Contract, name: "tiny"
-
-  call(:echo, [text: {:string, max: 16}],
-    from: :client,
-    reply: [said: [text: {:string, max: 16}]]
-  )
-
-  cast(:note, [n: :integer], from: :either)
-end
-
-defmodule Hermetic.WireDocTest.TinyMore do
-  @moduledoc false
-  # The same contract and one cast more: a different fingerprint, so the
-  # handshake carries shapes.
-  use Hermetic.Contract, name: "tiny"
-
-  call(:echo, [text: {:string, max: 16}],
-    from: :client,
-    reply: [said: [text: {:string, max: 16}]]
-  )
-
-  cast(:note, [n: :integer], from: :either)
-  cast(:extra, [], from: :client)
-end
-
 defmodule Hermetic.WireDocTest.Link do
   @moduledoc false
   # A link with no socket: each frame sent goes to `to` as {:wire, side,
@@ -94,7 +65,7 @@ defmodule Hermetic.WireDocTest do
 
   alias Hermetic.{Canonical, Codec, Handshake, Transport}
   alias Hermetic.Peer.Core
-  alias Hermetic.WireDocTest.{Link, Tiny, TinyMore}
+  alias Hermetic.WireDocTest.Link
 
   @root Path.expand("..", __DIR__)
   @page Path.join(@root, "docs/wire.md")
@@ -160,25 +131,17 @@ defmodule Hermetic.WireDocTest do
   # ------------------------------------------------------------- vectors
 
   defp computed do
-    shape = Tiny.__hermetic__(:shape)
-    messages = Tiny.__hermetic__(:messages)
-    entry = fn name -> Canonical.encode(Map.delete(messages[name], :name)) end
-
     %{
       "canonical.example" =>
         hex(Canonical.encode({:ok, -1, "hi", [1.5], %{"b" => true, "a" => nil}})),
-      "tiny.entry.note" => hex(entry.(:note)),
-      "tiny.entry.echo" => hex(entry.(:echo)),
-      "tiny.digest.pins" => hex(shape["pins"]),
-      "tiny.digest.hello" => hex(shape["hello"]),
-      "tiny.digest.echo" => hex(shape["messages"]["echo"]),
-      "tiny.digest.note" => hex(shape["messages"]["note"]),
-      "tiny.shape" => hex(Canonical.encode(shape)),
-      "tiny.fingerprint" => Tiny.__hermetic__(:fingerprint),
-      "frame.hello" =>
-        hex(Codec.encode({:hello, 4, "tiny", Tiny.__hermetic__(:fingerprint), nonce(0x11)}))
+      "versions.example" => hex(pack([1, 2])),
+      "frame.hello" => hex(Codec.encode({:hello, 5, "tiny", pack([1, 2]), nonce(0x11)}))
     }
   end
+
+  # A list of versions as the page says it travels.
+  defp pack(versions), do: for(v <- versions, into: <<>>, do: <<v::32>>)
+  defp unpack(bytes), do: for(<<v::32 <- bytes>>, do: v)
 
   defp nonce(byte), do: :binary.copy(<<byte>>, 32)
 
@@ -191,71 +154,64 @@ defmodule Hermetic.WireDocTest do
     assert Enum.sort(Map.keys(vectors())) == Enum.sort(checked)
   end
 
-  test "the canonical bytes, digests and fingerprint are the code's" do
+  test "the canonical bytes, the versions and the hello are the code's" do
     on_page = vectors()
 
     for {name, value} <- computed(),
         do: assert(on_page[name] == value, "docs/wire.md: vector #{name} is not the code's")
   end
 
-  test "a digest and a fingerprint are computed as the page says" do
-    shape = Tiny.__hermetic__(:shape)
-    messages = Tiny.__hermetic__(:messages)
-    digest = &binary_part(:crypto.hash(:sha256, Canonical.encode(&1)), 0, 16)
+  test "what the page calls plain data is what the code takes" do
+    [_, rest] = String.split(page(), "## What may be said: plain data", parts: 2)
+    [section | _] = String.split(rest, "\n## ", parts: 2)
+    assert section =~ "at most 16 levels"
 
-    # The normal form the page writes out, by hand.
-    assert digest.(%{
-             kind: :cast,
-             from: :either,
-             fields: [{:n, {:integer, []}}],
-             replies: nil
-           }) == shape["messages"]["note"]
+    deep = fn levels -> Enum.reduce(1..levels, 0, fn _, inner -> [inner] end) end
 
-    assert digest.(%{
-             kind: :call,
-             from: :client,
-             fields: [{:text, {:string, [{:max, 16}]}}],
-             replies: %{said: [{:text, {:string, [{:max, 16}]}}]}
-           }) == shape["messages"]["echo"]
+    for plain <- ["hi", 1, 1.5, :ok, nil, [1, "a"], {:echo, "hi"}, %{"a" => %{b: 1}}, deep.(16)] do
+      assert {:ok, _} = Codec.message(plain), inspect(plain)
+    end
 
-    assert Map.delete(messages[:note], :name) == %{
-             kind: :cast,
-             from: :either,
-             fields: [{:n, {:integer, []}}],
-             replies: nil
-           }
+    for not_plain <- [
+          <<1::3>>,
+          [1 | 2],
+          self(),
+          make_ref(),
+          fn -> :ok end,
+          %URI{},
+          {:in, [%{a: self()}]},
+          deep.(17)
+        ] do
+      assert {:error, :not_plain} = Codec.message(not_plain), inspect(not_plain)
+    end
 
-    assert digest.([]) == shape["pins"]
-    assert digest.(%{client: nil, server: nil}) == shape["hello"]
-    assert Map.keys(shape) |> Enum.sort() == ~w(hello messages name pins)
-
-    fingerprint =
-      :crypto.hash(:sha256, Canonical.encode(shape))
-      |> binary_part(0, 12)
-      |> Base.url_encode64(padding: false)
-
-    assert fingerprint == Tiny.__hermetic__(:fingerprint)
-    assert byte_size(fingerprint) == 16
+    # A hello is a map as well.
+    assert :ok = Codec.hello(%{shop: "Main Street"})
+    assert {:error, :bad_hello} = Codec.hello([])
+    assert {:error, :bad_hello} = Codec.hello(%{pid: self()})
   end
 
   test "the handshake vectors are formal/handshake/vectors.json's, and its formula's" do
     on_page = vectors()
     json = @json |> File.read!() |> JSON.decode!()
     [tcp | _] = json["cases"]
-    assert tcp["case"] == "tcp, same contract"
-    assert json["revision"] == 4
+    assert tcp["case"] == "tcp, one version"
+    assert json["revision"] == 5
 
     assert on_page["hs.transcript"] == tcp["transcript"]
 
     for {frame, mac} <- tcp["macs"],
         do: assert(on_page["hs.mac.#{frame}"] == mac, "hs.mac.#{frame}")
 
-    input = Map.new(tcp["inputs"], fn {k, v} -> {k, if(k == "name", do: v, else: unhex(v))} end)
+    input =
+      Map.new(tcp["inputs"], fn {k, v} ->
+        {k, if(is_binary(v) and k != "name", do: unhex(v), else: v)}
+      end)
 
     t =
       Canonical.encode(
-        {4, input["name"], input["cprint"], input["sprint"], input["cnonce"], input["snonce"],
-         input["binding"]}
+        {5, input["name"], input["cversions"], input["sversions"], input["version"],
+         input["cnonce"], input["snonce"], input["binding"]}
       )
 
     assert hex(t) == on_page["hs.transcript"]
@@ -340,7 +296,7 @@ defmodule Hermetic.WireDocTest do
       Task.async(fn ->
         receive do
           {:socket, socket} ->
-            Handshake.server(transport(socket), opts, Tiny, %{}, callbacks)
+            Handshake.server(transport(socket), [protocol: "tiny"] ++ opts, %{}, callbacks)
         end
       end)
 
@@ -372,8 +328,8 @@ defmodule Hermetic.WireDocTest do
   end
 
   defp hello(over \\ []) do
-    {:hello, Keyword.get(over, :revision, 4), Keyword.get(over, :name, "tiny"),
-     Keyword.get(over, :print, Tiny.__hermetic__(:fingerprint)), nonce(0x11)}
+    {:hello, Keyword.get(over, :revision, 5), Keyword.get(over, :name, "tiny"),
+     Keyword.get(over, :versions, pack([1])), nonce(0x11)}
     |> Codec.encode()
   end
 
@@ -381,7 +337,7 @@ defmodule Hermetic.WireDocTest do
 
   defp payload(over \\ []) do
     Codec.encode(
-      {%{}, Keyword.get(over, :shape), <<1::128>>,
+      {Keyword.get(over, :hello, %{}), <<1::128>>,
        Keyword.get(over, :window, {1_000, 16_777_216})}
     )
   end
@@ -393,8 +349,18 @@ defmodule Hermetic.WireDocTest do
     {{{:ok, client}, {:ok, server}}, frames} =
       pair(
         binding,
-        &Handshake.client(&1, [secret: @secret], TinyMore, %{}, instance),
-        &Handshake.server(&1, [secret: @secret], Tiny, %{}, callbacks())
+        &Handshake.client(
+          &1,
+          [secret: @secret, protocol: "tiny", versions: [1, 2]],
+          %{},
+          instance
+        ),
+        &Handshake.server(
+          &1,
+          [secret: @secret, protocol: "tiny", versions: [2, 3]],
+          %{},
+          callbacks()
+        )
       )
 
     [hello, proof] = Enum.map(frames.client, &decode!/1)
@@ -415,28 +381,34 @@ defmodule Hermetic.WireDocTest do
       assert documented[shape_of(frame)] == from, "#{inspect(shape_of(frame))} from #{from}"
     end
 
-    {:hello, 4, "tiny", cprint, cnonce} = hello
-    {:welcome, sprint, server_hello, snonce, welcome_mac} = welcome
+    {:hello, 5, "tiny", cversions, cnonce} = hello
+    {:welcome, version, sversions, server_hello, snonce, welcome_mac} = welcome
     {:proof, proof_mac, proof_bytes} = proof
     {:ready, ready_bytes, ready_mac} = ready
     assert byte_size(cnonce) == 32 and byte_size(snonce) == 32
-    assert cprint == TinyMore.__hermetic__(:fingerprint)
-    assert sprint == Tiny.__hermetic__(:fingerprint)
 
-    # The payloads: their arity as the page writes them, shapes and windows
+    # Each side's versions as the page packs them, and the pick: the
+    # highest in both.
+    assert cversions == pack([1, 2]) and sversions == pack([2, 3])
+    assert version == 2
+    assert client.version == 2 and server.version == 2
+
+    # The payloads: their arity as the page writes them, and windows
     # where it says.
     [proof_payload, ready_payload] = for [cell | _] <- table("payloads"), do: shape(code(cell))
     theirs = decode!(proof_bytes)
     ours = decode!(ready_bytes)
     assert {nil, tuple_size(theirs)} == proof_payload
     assert {nil, tuple_size(ours)} == ready_payload
-    assert {%{}, TinyMore.__hermetic__(:shape), instance, {1_000, 16_777_216}} == theirs
-    assert {Tiny.__hermetic__(:shape), {1_000, 16_777_216}} == ours
-    assert client.shared == MapSet.new([:echo, :note])
-    assert server.shared == MapSet.new([:echo, :note])
+    assert {%{}, instance, {1_000, 16_777_216}} == theirs
+    assert {1_000, 16_777_216} == ours
 
     # T and every proof, by the page's formula and labels.
-    t = Canonical.encode({4, "tiny", cprint, sprint, cnonce, snonce, binding})
+    t =
+      Canonical.encode(
+        {5, "tiny", unpack(cversions), unpack(sversions), version, cnonce, snonce, binding}
+      )
+
     assert client.transcript == t and server.transcript == t
     labels = labels()
     assert mac(@secret, labels.welcome, t, server_hello) == welcome_mac
@@ -451,10 +423,9 @@ defmodule Hermetic.WireDocTest do
              serve([secret: @secret], callbacks({:error, :replaced}), [
                hello(),
                fn welcome ->
-                 {:welcome, _, server_hello, snonce, _} = decode!(welcome)
-                 t = Canonical.encode({4, "tiny", sprint, sprint, nonce(0x11), snonce, ""})
+                 {:welcome, 1, _, _server_hello, snonce, _} = decode!(welcome)
+                 t = Canonical.encode({5, "tiny", [1], [1], 1, nonce(0x11), snonce, ""})
                  send(self(), {:t, t})
-                 _ = server_hello
                  bytes = payload()
                  proof(bytes, mac(@secret, labels.proof, t, bytes))
                end
@@ -468,8 +439,11 @@ defmodule Hermetic.WireDocTest do
   test "the server takes the page's hello, byte for byte" do
     bytes = unhex(vectors()["frame.hello"])
 
-    assert {:ok, %{shared: :all}} =
-             serve([], callbacks(), [bytes, fn _welcome -> proof(payload()) end])
+    assert {:ok, %{version: 2}} =
+             serve([versions: [1, 2, 3]], callbacks(), [
+               bytes,
+               fn _welcome -> proof(payload()) end
+             ])
   end
 
   test "the refusals on the page are the ones the server gives" do
@@ -484,23 +458,55 @@ defmodule Hermetic.WireDocTest do
 
     given = [
       refused.([], callbacks(), [
-        :erlang.term_to_binary({:hello, 4, String.duplicate("a", 1_000)}, compressed: 9)
+        :erlang.term_to_binary({:hello, 5, String.duplicate("a", 1_000)}, compressed: 9)
       ]),
-      refused.([], callbacks(), [hello(revision: 3)]),
+      refused.([], callbacks(), [hello(revision: 4)]),
       refused.([], callbacks(), [Codec.encode({:nope})]),
       refused.([], callbacks(), [hello(name: "other")]),
+      refused.([], callbacks(), [hello(versions: pack([2, 3]))]),
       refused.([secret: @secret], callbacks(), [
         hello(),
         welcome_then.(proof(payload(), :binary.copy(<<0>>, 32)))
       ]),
       refused.([], callbacks(), [hello(), welcome_then.(proof("not a term"))]),
       refused.([], callbacks(), [hello(), welcome_then.(proof(payload(window: {0, 0})))]),
-      refused.([], callbacks(), [hello(print: "other"), welcome_then.(proof(payload()))]),
       refused.([], callbacks({:error, :replaced}), [hello(), welcome_then.(proof(payload()))]),
       refused.([], callbacks({:error, :closing}), [hello(), welcome_then.(proof(payload()))])
     ]
 
     assert Enum.sort(given) == Enum.sort(atoms("refused-reasons"))
+
+    # Revision 4's own hello, of another form, is told :handshake too; and
+    # what the page says is no list of versions is no hello.
+    assert :handshake ==
+             refused.([], callbacks(), [
+               Codec.encode({:hello, 4, "tiny", "C7o9-pyOVlT4w05K", nonce(0x11)})
+             ])
+
+    for versions <- [
+          <<>>,
+          <<1::24>>,
+          pack([0]),
+          pack([2, 1]),
+          pack([1, 1]),
+          pack([0x80000000]),
+          pack(Enum.to_list(1..33))
+        ] do
+      assert :not_a_hello == refused.([], callbacks(), [hello(versions: versions)]),
+             inspect(versions)
+    end
+
+    assert {:ok, %{version: 32}} =
+             serve([versions: [32]], callbacks(), [
+               hello(versions: pack(Enum.to_list(1..32))),
+               welcome_then.(proof(payload()))
+             ])
+
+    # A hello that is not a map of plain data.
+    for bad <- [[], %{pid: self()}] do
+      assert :bad_hello ==
+               refused.([], callbacks(), [hello(), welcome_then.(proof(payload(hello: bad)))])
+    end
 
     # Each said as {:refused, reason}, a frame of the page's.
     assert ["{:refused, reason}", "server"] in for(
@@ -511,15 +517,14 @@ defmodule Hermetic.WireDocTest do
 
   # ------------------------------------------------- after the handshake
 
-  @done %{shared: :all, their_hello: %{}, window: {1_000, 16_777_216}, id: :shop, assigns: %{}}
+  @done %{version: 1, their_hello: %{}, window: {1_000, 16_777_216}, id: :shop, assigns: %{}}
 
   defp new(role, over) do
     Map.merge(
       %{
         role: role,
         name: :wire_doc,
-        contract: Tiny,
-        router: :a_router,
+        handler: :a_handler,
         assigns: %{},
         now: 0,
         rand: :rand.seed_s(:exsss, {1, 2, 3}),
@@ -639,7 +644,7 @@ defmodule Hermetic.WireDocTest do
     {server, _} = up(:server)
     {server, effects} = Core.handle(server, {:data, call, 0})
 
-    assert [{:start_handler, _, 0, _entry, {:echo, "hi"}}] =
+    assert [{:start_handler, _, 0, :echo, {:echo, "hi"}}] =
              for({:start_handler, _, _, _, _} = e <- effects, do: e)
 
     {_server, effects} = Core.handle(server, {:data, cast, 0})
@@ -672,16 +677,17 @@ defmodule Hermetic.WireDocTest do
     made = [{:pong, sent(effects)} | made]
     {server, _} = Core.handle(server, data({:call, 0, {:echo, "hi"}, 5_000}))
     {server, busy} = Core.handle(server, data({:call, 1, {:echo, "hi"}, 5_000}))
-    {server, refused} = Core.handle(server, data({:call, 2, {:note, 7}, 5_000}))
+    {server, refused} = Core.handle(server, data({:call, 2, {:echo, self()}, 5_000}))
     {_server, timeout} = Core.handle(server, {:handler_timeout, 0})
 
-    {_, no_route} =
-      up(:server, router: nil) |> elem(0) |> Core.handle(data({:call, 0, {:echo, "hi"}, nil}))
+    {_, no_handler} =
+      up(:server, handler: nil) |> elem(0) |> Core.handle(data({:call, 0, {:echo, "hi"}, nil}))
 
     fails =
-      for {{:fail, _, reason}, _} <- sent(busy ++ refused ++ timeout ++ no_route), do: reason
+      for {{:fail, _, reason}, _} <- sent(busy ++ refused ++ timeout ++ no_handler),
+          do: reason
 
-    assert Enum.sort(fails) == [:busy, :no_route, :refused, :timeout]
+    assert Enum.sort(fails) == [:busy, :not_understood, :refused, :timeout]
 
     made = [
       {:fail, sent(busy)},

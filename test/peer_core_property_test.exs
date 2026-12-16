@@ -40,17 +40,14 @@ defmodule Hermetic.PeerCorePropertyTest do
 
   alias Hermetic.{Calls, Codec, Outbox, Running}
   alias Hermetic.Peer.Core
-  alias Hermetic.Test.V1
-
-  @done %{shared: :all, their_hello: %{}, window: {4, 400}, id: :shop, assigns: %{}}
-  @some %{@done | shared: MapSet.new([:grant, :note])}
+  @done %{version: 1, their_hello: %{}, window: {4, 400}, id: :shop, assigns: %{}}
+  @some %{@done | version: 2}
 
   defp config(role, a) do
     %{
       role: role,
-      name: :demo,
-      contract: V1,
-      router: if(rem(a, 9) == 0, do: nil, else: :a_router),
+      name: "demo",
+      handler: if(rem(a, 9) == 0, do: nil, else: :a_handler),
       assigns: %{},
       now: 0,
       rand: :rand.seed_s(:exsss, {a, 2, 3}),
@@ -135,7 +132,8 @@ defmodule Hermetic.PeerCorePropertyTest do
       case rem(a, 8) do
         0 -> {:call, {:grant, "h"}, by}
         1 -> {:call, {:slow, 1}, by}
-        2 -> {:call, {:grant, :not_a_string}, by}
+        # Not plain data: never sent.
+        2 -> {:call, {:grant, self()}, by}
         3 -> {:cast, {:note, "n"}, if(by == :infinity, do: peer.now + 10, else: by)}
         4 -> {:cast, {:revoke, "h"}, peer.now + 10}
         5 -> {:cast, {:note, String.duplicate("x", 300)}, peer.now + 10}
@@ -272,7 +270,13 @@ defmodule Hermetic.PeerCorePropertyTest do
   # The inbox handled the cast it was on.
   defp event({:handled, a, _}, %{status: :up, receiving: r}, %{inbox: true})
        when r.handled < r.received do
-    complaint = if rem(a, 3) == 0, do: {:cast, :note, :raised, {:error, %RuntimeError{}, []}}
+    complaint =
+      case rem(a, 5) do
+        0 -> {:cast, :note, :raised, {:error, %RuntimeError{}, []}}
+        1 -> {:cast, :note, :not_understood, nil}
+        _ -> nil
+      end
+
     {:plain, {:handled, r.handled + 1, complaint}}
   end
 
@@ -284,9 +288,14 @@ defmodule Hermetic.PeerCorePropertyTest do
       handlers ->
         handler = Enum.at(handlers, rem(a, length(handlers)))
 
-        case rem(b, 4) do
+        case rem(b, 5) do
           0 ->
             {:handler_down, handler}
+
+          4 ->
+            {:plain,
+             {:answer, handler, {:fail, 0, :not_understood},
+              {:call, :grant, :not_understood, nil}}}
 
           1 ->
             {:plain, {:answer, handler, {:fail, 0, :bad_reply}, {:call, :grant, :bad_reply, :no}}}
@@ -438,7 +447,7 @@ defmodule Hermetic.PeerCorePropertyTest do
     %{peer | monitors: Map.delete(peer.monitors, tag)}
   end
 
-  defp effect({:start_handler, handler, ref, %{name: _}, _message}, peer, _, _) do
+  defp effect({:start_handler, handler, ref, _name, _message}, peer, _, _) do
     refute handler in peer.started, "handler #{handler} started twice"
     assert is_integer(ref)
 
@@ -557,7 +566,7 @@ defmodule Hermetic.PeerCorePropertyTest do
     peer
   end
 
-  defp effect({:telemetry, event, %{name: :demo, role: _, id: _, shared: _}, args}, peer, _, _) do
+  defp effect({:telemetry, event, %{name: "demo", role: _, id: _, version: _}, args}, peer, _, _) do
     Code.ensure_loaded!(Hermetic.Telemetry)
     assert function_exported?(Hermetic.Telemetry, event, length(args) + 1)
     peer

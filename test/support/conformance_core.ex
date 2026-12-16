@@ -1,13 +1,3 @@
-defmodule Hermetic.Conformance.Core.Contract do
-  @moduledoc false
-  use Hermetic.Contract, name: :trace
-
-  # One call each way: `n` says which of the model's calls it is, and its
-  # answer says it back, so an answer given to the wrong call shows.
-  call(:ask, [n: :integer], from: :client, reply: [ok: [n: :integer]])
-  call(:ask_back, [n: :integer], from: :server, reply: [ok: [n: :integer]])
-end
-
 defmodule Hermetic.Conformance.Core do
   @moduledoc """
   Replays one trace of formal/tla/Peer.tla (through PeerTrace.tla)
@@ -73,7 +63,6 @@ defmodule Hermetic.Conformance.Core do
 
   import Hermetic.Conformance, only: [walk: 3, same: 4, at: 2]
 
-  @contract Hermetic.Conformance.Core.Contract
   # This side's limit on a handler: a call that waits longer than this
   # is told `:timeout` when its handler is stopped at it (the model's
   # `own`), and one that waits less is told nothing.
@@ -86,8 +75,7 @@ defmodule Hermetic.Conformance.Core do
     %{
       role: if(p == "0", do: :client, else: :server),
       name: :trace,
-      contract: @contract,
-      router: :a_router,
+      handler: :a_handler,
       assigns: %{},
       now: 0,
       rand: :rand.seed_s(:exsss, {1, 2, 3}),
@@ -335,7 +323,7 @@ defmodule Hermetic.Conformance.Core do
 
         acc =
           Enum.reduce(effects, acc, fn
-            {:start_handler, handler, _ref, _entry, {_ask, n}}, acc ->
+            {:start_handler, handler, _ref, _name, {_ask, n}}, acc ->
               %{acc | handlers: Map.put(acc.handlers, "c#{n}", {p, handler})}
 
             _, acc ->
@@ -414,7 +402,7 @@ defmodule Hermetic.Conformance.Core do
   end
 
   defp done,
-    do: %{shared: :all, their_hello: %{}, window: {1_000, 1_000_000}, id: :an_id, assigns: %{}}
+    do: %{version: 1, their_hello: %{}, window: {1_000, 1_000_000}, id: :an_id, assigns: %{}}
 
   # ---- what a step must have done ----
 
@@ -519,7 +507,7 @@ defmodule Hermetic.Conformance.Core do
                next: core.calls.next,
                pending:
                  Enum.sort(
-                   for {ref, {{:call, ref}, {{c, _tag}, _entry, _timed?, _started}}} <-
+                   for {ref, {{:call, ref}, {{c, _tag}, _name, _timed?, _started}}} <-
                          core.calls.waiting,
                        do: {ref, c}
                  ),

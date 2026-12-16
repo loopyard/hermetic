@@ -2,7 +2,7 @@ defmodule Hermetic.FaultsTest do
   @moduledoc "Layer 6: the network cutting, stalling, going silent and lagging, at chosen moments."
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.{V1, ServerRouter, ClientRouter, Proxy}
+  alias Hermetic.Test.{ServerHandler, ClientHandler, Proxy}
 
   @timing [heartbeat_ms: 100, dead_after_ms: 600, backoff_ms: {20, 100}]
   @timing_listener Keyword.delete(@timing, :backoff_ms)
@@ -14,8 +14,8 @@ defmodule Hermetic.FaultsTest do
       start_supervised!(
         {Hermetic.Listener,
          [
-           contract: V1,
-           router: ServerRouter,
+           protocol: "demo",
+           handler: ServerHandler,
            transport: :tcp,
            anyone: true,
            port: 0,
@@ -30,8 +30,8 @@ defmodule Hermetic.FaultsTest do
       start_supervised!(
         {Hermetic.Peer,
          [
-           contract: V1,
-           router: ClientRouter,
+           protocol: "demo",
+           handler: ClientHandler,
            transport: :tcp,
            anyone: true,
            host: "127.0.0.1",

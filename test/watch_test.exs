@@ -6,7 +6,7 @@ defmodule Hermetic.WatchTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -19,8 +19,8 @@ defmodule Hermetic.WatchTest do
        [
          transport: :memory,
          address: at,
-         contract: Greeting,
-         router: GreetingRouter,
+         protocol: "greeting",
+         handler: Greeter,
          hello: %{site: "here"},
          authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
        ] ++ @fast_listener},
@@ -31,7 +31,7 @@ defmodule Hermetic.WatchTest do
   end
 
   defp client(at, opts \\ []) do
-    [transport: :memory, address: at, contract: Greeting, hello: %{id: "runner"}] ++
+    [transport: :memory, address: at, protocol: "greeting", hello: %{id: "runner"}] ++
       opts ++ @fast
   end
 

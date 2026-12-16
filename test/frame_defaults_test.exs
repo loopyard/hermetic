@@ -7,18 +7,12 @@ defmodule Hermetic.FrameDefaultsTest do
   """
   use ExUnit.Case, async: true
 
-  defmodule Contract do
-    use Hermetic.Contract, name: :frame_defaults
-    cast(:note, [text: {:binary, max: 33_554_432}], from: :client)
-  end
+  defmodule Handler do
+    @behaviour Hermetic.Handler
 
-  defmodule Handlers do
-    def noted(text, peer), do: send(peer.assigns.test, {:noted, byte_size(text)})
-  end
-
-  defmodule Router do
-    use Hermetic.Router, contract: Contract, role: :server
-    cast(:note, Handlers, :noted, peer: true)
+    @impl true
+    def handle_cast({:note, text}, peer) when is_binary(text),
+      do: send(peer.assigns.test, {:noted, byte_size(text)})
   end
 
   @big 32 * 1_048_576
@@ -28,8 +22,8 @@ defmodule Hermetic.FrameDefaultsTest do
 
   test "a bigger max_frame alone starts, with a queue and a cast window of a frame" do
     opts = options(max_frame_bytes: @big)
-    {:ok, listener} = Hermetic.listen([contract: Contract] ++ opts)
-    {:ok, peer} = Hermetic.connect([contract: Contract] ++ opts)
+    {:ok, listener} = Hermetic.listen([protocol: "frame_defaults"] ++ opts)
+    {:ok, peer} = Hermetic.connect([protocol: "frame_defaults"] ++ opts)
     peer_ref = Hermetic.watch(peer)
     assert_receive {:hermetic, ^peer_ref, :up}, 5_000
 
@@ -48,13 +42,13 @@ defmodule Hermetic.FrameDefaultsTest do
     {:ok, listener} =
       Hermetic.listen(
         [
-          contract: Contract,
-          router: Router,
+          protocol: "frame_defaults",
+          handler: Handler,
           authenticate: fn _hello -> {:ok, "a", %{test: test}} end
         ] ++ opts
       )
 
-    {:ok, peer} = Hermetic.connect([contract: Contract] ++ opts)
+    {:ok, peer} = Hermetic.connect([protocol: "frame_defaults"] ++ opts)
     peer_ref = Hermetic.watch(peer)
     assert_receive {:hermetic, ^peer_ref, :up}, 5_000
 
@@ -72,7 +66,9 @@ defmodule Hermetic.FrameDefaultsTest do
     opts = options(max_frame_bytes: @big, max_send_queue_bytes: 1_048_576)
 
     assert %ArgumentError{message: message} =
-             assert_raise(ArgumentError, fn -> Hermetic.connect([contract: Contract] ++ opts) end)
+             assert_raise(ArgumentError, fn ->
+               Hermetic.connect([protocol: "frame_defaults"] ++ opts)
+             end)
 
     assert message =~ "max_send_queue"
   end

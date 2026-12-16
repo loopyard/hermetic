@@ -6,7 +6,7 @@ defmodule Hermetic.TransportBehaviourTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
   alias Hermetic.Transport
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
@@ -95,8 +95,8 @@ defmodule Hermetic.TransportBehaviourTest do
              transport: Marked,
              marked: true,
              port: 0,
-             contract: Greeting,
-             router: GreetingRouter,
+             protocol: "greeting",
+             handler: Greeter,
              hello: %{site: "here"},
              authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
            ] ++ @fast_listener}
@@ -112,7 +112,7 @@ defmodule Hermetic.TransportBehaviourTest do
              marked: true,
              host: "localhost",
              port: port,
-             contract: Greeting,
+             protocol: "greeting",
              hello: %{id: "custom"}
            ] ++ @fast}
         )

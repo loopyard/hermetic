@@ -5,7 +5,7 @@ defmodule Hermetic.NotDistributionTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   test "peers talk without either side becoming a node, or connecting to one" do
     refute Node.alive?()
@@ -13,8 +13,8 @@ defmodule Hermetic.NotDistributionTest do
 
     {:ok, listener} =
       Hermetic.listen(
-        contract: Greeting,
-        router: GreetingRouter,
+        protocol: "greeting",
+        handler: Greeter,
         transport: :tcp,
         anyone: true,
         port: 0,
@@ -24,7 +24,7 @@ defmodule Hermetic.NotDistributionTest do
 
     {:ok, peer} =
       Hermetic.connect(
-        contract: Greeting,
+        protocol: "greeting",
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",
@@ -46,11 +46,14 @@ defmodule Hermetic.NotDistributionTest do
     assert node(peer) == node()
   end
 
-  test "nothing of the other side's processes crosses: a pid is no field, and no reply" do
-    for term <- [self(), make_ref(), fn -> :ok end, {:erpc, :call, [node(), System, :halt, []]}] do
-      refute Hermetic.Codec.valid?({:plain, []}, term)
-      refute Hermetic.Codec.valid?({:binary, []}, term)
-      refute Hermetic.Codec.valid?({:list, {:integer, []}, []}, [term])
+  test "nothing of the other side's processes crosses: a pid is no message, and no reply" do
+    for term <- [self(), make_ref(), fn -> :ok end, hd(Port.list())] do
+      assert Hermetic.Codec.message(term) == {:error, :not_plain}
+      assert Hermetic.Codec.message({:charge, term}) == {:error, :not_plain}
+      assert Hermetic.Codec.message(%{held: [term]}) == {:error, :not_plain}
     end
+
+    # A tuple that names a function is only a tuple: nothing here runs it.
+    assert {:ok, :erpc} = Hermetic.Codec.message({:erpc, :call, [node(), System, :halt, []]})
   end
 end

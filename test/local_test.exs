@@ -8,7 +8,7 @@ defmodule Hermetic.LocalTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -24,8 +24,8 @@ defmodule Hermetic.LocalTest do
 
   defp listen(opts) do
     defaults = [
-      contract: Greeting,
-      router: GreetingRouter,
+      protocol: "greeting",
+      handler: Greeter,
       transport: :tcp,
       anyone: true,
       hello: %{site: "here"},
@@ -38,7 +38,7 @@ defmodule Hermetic.LocalTest do
   end
 
   defp dial(opts) do
-    defaults = [contract: Greeting, hello: %{id: "runner"}]
+    defaults = [protocol: "greeting", hello: %{id: "runner"}]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -103,7 +103,7 @@ defmodule Hermetic.LocalTest do
     defp client(opts) do
       Hermetic.Peer.init(
         Keyword.merge(
-          [contract: Greeting, transport: :tcp, anyone: true, hello: %{id: "x"}, port: 1],
+          [protocol: "greeting", transport: :tcp, anyone: true, hello: %{id: "x"}, port: 1],
           opts
         )
       )

@@ -3,5 +3,4 @@ defmodule Hermetic.DoctestTest do
 
   # The examples in the docs, run.
   doctest Hermetic
-  doctest Hermetic.Contract
 end

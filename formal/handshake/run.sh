@@ -8,14 +8,14 @@
 # Usage: formal/handshake/run.sh [seconds-per-lemma, default 300]
 #          [tcp|tls|tls-noverify|tcp-check|tls-noverify-check|tls-nobind|
 #           tcp-oldrefusal|tcp-oldlive|tcp-conflate|tcp-windowout|tls-nohere|
-#           tcp-oldpeer|tcp-revout|tcp-rotate|tls-rotate|tls-identity|
+#           tcp-oldpeer|tcp-revout|tcp-versout|tcp-rotate|tls-rotate|tls-identity|
 #           tls-identity-noclientcert|tls-identity-norole ...]
 set -u
 cd "$(dirname "$0")"
 limit=${1:-300}
 shift 2>/dev/null || true
 all_modes="tcp tls tls-noverify tcp-check tls-noverify-check tls-nobind tls-nohere tcp-oldrefusal tcp-oldlive tcp-conflate tcp-windowout
-  tcp-oldpeer tcp-revout tcp-rotate tls-rotate tls-identity tls-identity-noclientcert tls-identity-norole"
+  tcp-oldpeer tcp-revout tcp-versout tcp-rotate tls-rotate tls-identity tls-identity-noclientcert tls-identity-norole"
 modes=${*:-$all_modes}
 mkdir -p out
 tamarin_version=$(tamarin-prover --version 2>&1 | sed -n 's/.*tamarin-prover \([0-9][0-9.]*\),.*/\1/p' | head -1)
@@ -25,14 +25,14 @@ if [ -n "${TAMARIN_EXPECT:-}" ] && [ "$tamarin_version" != "$TAMARIN_EXPECT" ]; 
   echo "!! expected tamarin-prover $TAMARIN_EXPECT, found ${tamarin_version:-none}"; exit 2
 fi
 
-common="exec_same exec_diff welcome_injective_agreement proof_injective_agreement
-  ready_injective_agreement window_agreement_client window_agreement_server hello_secrecy instance_secrecy app_data_origin
+common="exec_newest exec_older welcome_injective_agreement proof_injective_agreement
+  ready_injective_agreement no_downgrade no_downgrade_server window_agreement_client window_agreement_server hello_secrecy instance_secrecy app_data_origin
   server_auth_with_compromised_client intended_server refusal_authentic
   live_replaced_authentic stop_no_replay here_before_register"
 rotation="rotation_exec rotation_welcome_agreement rotation_proof_agreement
   rotation_old_secret_harmless rotation_old_secret_cannot_stop"
 identity="identity_exec identity_welcome_agreement identity_proof_agreement
-  identity_ready_agreement identity_window_agreement identity_hello_secrecy
+  identity_ready_agreement identity_no_downgrade identity_window_agreement identity_hello_secrecy
   identity_refusal_authentic identity_live_replaced_authentic identity_here_before_register
   identity_app_data_origin"
 
@@ -51,7 +51,8 @@ falsified() {
     tcp-check:server_auth_with_compromised_client) return 0 ;;
     tls-noverify-check:server_auth_with_compromised_client) return 0 ;;
     tls-nobind:*|tcp-oldrefusal:*|tcp-oldlive:*|tcp-windowout:*) return 0 ;;
-    tcp-revout:*|tls-identity-noclientcert:*|tls-identity-norole:*) return 0 ;;
+    tcp-revout:*|tcp-versout:*) return 0 ;;
+    tls-identity-noclientcert:*|tls-identity-norole:*) return 0 ;;
     # A leaked secret that no server uses any more, still in a client's
     # list, lets its holder pass as the server to that client and stop it.
     tcp-rotate:rotation_old_secret_*|tls-rotate:rotation_old_secret_*) return 0 ;;
@@ -79,10 +80,10 @@ case "$mode" in
   # A client whose authenticate: accepts only the server it meant, by the
   # name in the server's proven hello (intended/3).
   tcp-check) flag="-D=CHECKSERVER"
-    lemmas="exec_same welcome_injective_agreement intended_server
+    lemmas="exec_newest welcome_injective_agreement intended_server
       server_auth_with_compromised_client" ;;
   tls-noverify-check) flag="-D=TLS -D=NOVERIFY -D=CHECKSERVER"
-    lemmas="exec_same intended_server server_auth_with_compromised_client" ;;
+    lemmas="exec_newest intended_server server_auth_with_compromised_client" ;;
   # Control: TLS, but T without the binding. The relay lemmas must fail.
   tls-nobind) flag="-D=TLS -D=NOBIND"
     lemmas="relay_server_side relay_client_side app_data_origin" ;;
@@ -100,11 +101,14 @@ case "$mode" in
   # Control: windows beside the MAC'd bytes, not inside. Must fail.
   tcp-windowout) flag="-D=WINDOWOUT"
     lemmas="window_agreement_client window_agreement_server" ;;
-  # A revision 2 server with the same secret beside revision 3 ones: the
-  # revision in T keeps its welcome from a revision 3 client.
-  tcp-oldpeer) flag="-D=OLDPEER"; lemmas="exec_same revision_agreement" ;;
+  # A server on another revision with the same secret beside revision 5
+  # ones: the revision in T keeps its welcome from a revision 5 client.
+  tcp-oldpeer) flag="-D=OLDPEER"; lemmas="exec_newest revision_agreement" ;;
   # Control: T without the revision, as revision 2 had it. Must fail.
   tcp-revout) flag="-D=OLDPEER -D=REVOUT"; lemmas="revision_agreement" ;;
+  # Control: T without the versions each side said and the one picked.
+  # Someone in the middle takes the newest version out. Must fail.
+  tcp-versout) flag="-D=VERSOUT"; lemmas="no_downgrade no_downgrade_server" ;;
   # secret: [a, b] on clients; a server uses its first.
   tcp-rotate) flag="-D=ROTATE"; lemmas="$rotation" ;;
   tls-rotate) flag="-D=TLS -D=ROTATE"; lemmas="$rotation" ;;

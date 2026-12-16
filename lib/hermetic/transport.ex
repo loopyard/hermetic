@@ -73,6 +73,9 @@ defmodule Hermetic.Transport do
   @typedoc "An open connection or listening socket, with the link that made it."
   @type t :: %__MODULE__{mod: module(), kind: kind(), socket: socket()}
 
+  @typedoc "A side of a connection."
+  @type role :: :client | :server
+
   @typedoc "A name or address to dial or bind."
   @type host :: String.t() | charlist() | :inet.ip_address()
 
@@ -152,7 +155,7 @@ defmodule Hermetic.Transport do
   Raise `ArgumentError` unless `opts` keep the link private. `where` is
   the `host:` dialled, or a listener's `ip:`.
   """
-  @callback private!(where :: host() | nil, opts :: keyword(), Hermetic.Contract.role()) :: :ok
+  @callback private!(where :: host() | nil, opts :: keyword(), role()) :: :ok
 
   @doc """
   The options of its own this link takes, besides Hermetic's: any other
@@ -348,7 +351,7 @@ defmodule Hermetic.Transport do
   `where` is the `host:` dialled, or a listener's `ip:` (nil, for TCP,
   binds loopback).
   """
-  @spec private!(kind(), host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
+  @spec private!(kind(), host() | nil, keyword(), role()) :: :ok
   def private!(kind, where, opts, role) do
     link = link!(kind)
 

@@ -11,7 +11,7 @@ defmodule Hermetic.ArrivingTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Test.{Greeting, GreetingRouter, Listening, Wire}
+  alias Hermetic.Test.{Greeter, Listening, Wire}
 
   @moduletag :capture_log
 
@@ -34,8 +34,8 @@ defmodule Hermetic.ArrivingTest do
     end
 
     defaults = [
-      contract: Greeting,
-      router: GreetingRouter,
+      protocol: "greeting",
+      handler: Greeter,
       hello: %{site: "here"},
       authenticate: authenticate
     ]
@@ -53,7 +53,7 @@ defmodule Hermetic.ArrivingTest do
   defp tcp, do: [transport: :tcp, anyone: true, port: 0]
 
   defp dial(opts) do
-    defaults = [contract: Greeting, hello: %{id: "runner"}, backoff_ms: {20, 50}]
+    defaults = [protocol: "greeting", hello: %{id: "runner"}, backoff_ms: {20, 50}]
     c = start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
     Hermetic.watch(c)
     c
@@ -149,8 +149,8 @@ defmodule Hermetic.ArrivingTest do
       assert until(fn -> match?([{"runner", _}], Hermetic.peers(l)) end)
       [{"runner", live}] = Hermetic.peers(l)
 
-      {s, {:ready, nil}} =
-        Wire.handshake(port, contract: Greeting, hello: %{id: "runner"}, here: false)
+      {s, {:ready, 1}} =
+        Wire.handshake(port, protocol: "greeting", hello: %{id: "runner"}, here: false)
 
       # Closed by the listener, having said nothing more.
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 3_000)
@@ -167,8 +167,8 @@ defmodule Hermetic.ArrivingTest do
       l = listen(tcp() ++ [max_handshakes: 1, handshake_timeout: 5_000])
       port = Hermetic.address(l)
 
-      {s, {:ready, nil}} =
-        Wire.handshake(port, contract: Greeting, hello: %{id: "a"}, here: false)
+      {s, {:ready, 1}} =
+        Wire.handshake(port, protocol: "greeting", hello: %{id: "a"}, here: false)
 
       assert map_size(Listening.rules(l).admission.handshaking) == 1
 
@@ -190,8 +190,8 @@ defmodule Hermetic.ArrivingTest do
       assert until(fn -> match?([{"runner", _}], Hermetic.peers(l)) end)
       [{"runner", live}] = Hermetic.peers(l)
 
-      {s, {:ready, nil}} =
-        Wire.handshake(port, contract: Greeting, hello: %{id: "runner"}, here: false)
+      {s, {:ready, 1}} =
+        Wire.handshake(port, protocol: "greeting", hello: %{id: "runner"}, here: false)
 
       [arriving] = server_peers(l) -- [live]
       # The listener is busy (as it is while it starts a peer, or stops).
@@ -223,8 +223,8 @@ defmodule Hermetic.ArrivingTest do
       port = Hermetic.address(l)
 
       for frame <- [{:call, 0, :me, nil}, {:ping, 0, 0}, {:cast, 1, {:shout, "hi"}}, {:here}, 7] do
-        {s, {:ready, nil}} =
-          Wire.handshake(port, contract: Greeting, hello: %{id: "w"}, here: false)
+        {s, {:ready, 1}} =
+          Wire.handshake(port, protocol: "greeting", hello: %{id: "w"}, here: false)
 
         :ok = Wire.send_term(s, frame)
         assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000), inspect(frame)
@@ -247,8 +247,8 @@ defmodule Hermetic.ArrivingTest do
       l = listen(tcp())
       port = Hermetic.address(l)
 
-      {s, {:ready, nil}} =
-        Wire.handshake(port, contract: Greeting, hello: %{id: "seen"}, here: false)
+      {s, {:ready, 1}} =
+        Wire.handshake(port, protocol: "greeting", hello: %{id: "seen"}, here: false)
 
       assert [arriving] = server_peers(l)
       assert Hermetic.peers(l) == []
@@ -269,11 +269,11 @@ defmodule Hermetic.ArrivingTest do
       l = listen(tcp())
       port = Hermetic.address(l)
 
-      {first, {:ready, nil}} =
-        Wire.handshake(port, contract: Greeting, hello: %{id: "w"}, here: false)
+      {first, {:ready, 1}} =
+        Wire.handshake(port, protocol: "greeting", hello: %{id: "w"}, here: false)
 
-      {second, {:ready, nil}} =
-        Wire.handshake(port, contract: Greeting, hello: %{id: "w"}, here: false)
+      {second, {:ready, 1}} =
+        Wire.handshake(port, protocol: "greeting", hello: %{id: "w"}, here: false)
 
       :ok = Wire.send_term(second, Wire.here())
       assert until(fn -> match?([{"w", _}], Hermetic.peers(l)) end)

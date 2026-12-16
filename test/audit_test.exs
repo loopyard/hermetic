@@ -7,7 +7,7 @@ defmodule Hermetic.AuditTest do
 
   import ExUnit.CaptureLog
 
-  alias Hermetic.Test.{Greeting, V1, Wire}
+  alias Hermetic.Test.Wire
 
   @tls Path.expand("support/tls", __DIR__)
 
@@ -77,7 +77,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: V1,
+          protocol: "demo",
           host: "localhost",
           port: port,
           transport: :tls,
@@ -160,9 +160,10 @@ defmodule Hermetic.AuditTest do
 
     with {:ok, s} <- :ssl.handshake(s, 2_000),
          {:ok, frame} <- :ssl.recv(s, 0, 2_000),
-         {:hello, 4, _name, print, _nonce} = :erlang.binary_to_term(frame),
+         {:hello, 5, _name, versions, _nonce} = :erlang.binary_to_term(frame),
          welcome =
-           {:welcome, print, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil},
+           {:welcome, versions |> Wire.unpack() |> List.last(), versions,
+            :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil},
          :ok <- :ssl.send(s, :erlang.term_to_binary(welcome)),
          {:ok, _proof} <- :ssl.recv(s, 0, 2_000),
          :ok <- :ssl.send(s, :erlang.term_to_binary(Wire.ready())) do
@@ -186,7 +187,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           port: port,
@@ -240,7 +241,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           port: port,
@@ -269,7 +270,7 @@ defmodule Hermetic.AuditTest do
     # the id had come back and gone again a moment before.
     test "for the whole grace after it last went, not after it first went" do
       {:ok, listener} =
-        Hermetic.listen(contract: V1, transport: :tcp, anyone: true, port: 0)
+        Hermetic.listen(protocol: "demo", transport: :tcp, anyone: true, port: 0)
 
       # The listener's registrar takes peers' registrations.
       registrar = Hermetic.Test.Listening.registrar(listener)
@@ -316,10 +317,10 @@ defmodule Hermetic.AuditTest do
     test "peers too busy to take it hold up no one else" do
       {:ok, listener} =
         Hermetic.listen(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
-          router: Hermetic.Test.ServerRouter,
+          handler: Hermetic.Test.ServerHandler,
           port: 0,
           authenticate: fn hello -> {:ok, hello.id} end
         )
@@ -330,10 +331,10 @@ defmodule Hermetic.AuditTest do
         for id <- ~w(a b c d) do
           {:ok, peer} =
             Hermetic.connect(
-              contract: V1,
+              protocol: "demo",
               transport: :tcp,
               anyone: true,
-              router: Hermetic.Test.ClientRouter,
+              handler: Hermetic.Test.ClientHandler,
               host: "127.0.0.1",
               port: port,
               hello: %{id: id},
@@ -368,7 +369,10 @@ defmodule Hermetic.AuditTest do
     # proof, and the client took it as final: down for good.
     test "a refusal as replaced, passed off after the real welcome, is not believed" do
       secret = :crypto.strong_rand_bytes(32)
-      {:ok, listener} = Hermetic.listen(contract: V1, transport: :tcp, port: 0, secret: secret)
+
+      {:ok, listener} =
+        Hermetic.listen(protocol: "demo", transport: :tcp, port: 0, secret: secret)
+
       real = Hermetic.address(listener)
 
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
@@ -379,7 +383,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
@@ -407,7 +411,10 @@ defmodule Hermetic.AuditTest do
     # frame on a live connection carried no proof either.
     test "a bare :replaced written to a live connection ends it, and the client dials again" do
       secret = :crypto.strong_rand_bytes(32)
-      {:ok, listener} = Hermetic.listen(contract: V1, transport: :tcp, port: 0, secret: secret)
+
+      {:ok, listener} =
+        Hermetic.listen(protocol: "demo", transport: :tcp, port: 0, secret: secret)
+
       real = Hermetic.address(listener)
 
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
@@ -417,7 +424,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
@@ -442,7 +449,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, listener} =
         Hermetic.listen(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           port: 0,
@@ -453,7 +460,7 @@ defmodule Hermetic.AuditTest do
       dial = fn ->
         {:ok, peer} =
           Hermetic.connect(
-            contract: V1,
+            protocol: "demo",
             transport: :tcp,
             anyone: true,
             host: "127.0.0.1",
@@ -479,35 +486,6 @@ defmodule Hermetic.AuditTest do
     end
   end
 
-  describe "found by Lean (laws/)" do
-    defp compile(body) do
-      Code.compile_string("""
-      defmodule Hermetic.AuditTest.C#{System.unique_integer([:positive])} do
-        use Hermetic.Contract
-        #{body}
-      end
-      """)
-    end
-
-    # `{:list, :integer, max: -1}` compiled, and the seal then let `[]`
-    # through a bound of minus one.
-    test "a size below zero, or a range that holds nothing, doesn't compile" do
-      for body <- [
-            "cast :a, [l: {:list, :integer, max: -1}], from: :client",
-            "cast :a, [s: {:string, max: -1}], from: :client",
-            "cast :a, [b: {:binary, max: -5}], from: :client",
-            "cast :a, [m: {:map_of, :string, :integer, max: -1}], from: :client",
-            "cast :a, [p: {:plain, max: -1}], from: :client",
-            "cast :a, [n: {:integer, min: 5, max: 4}], from: :client"
-          ] do
-        assert_raise CompileError, ~r/is not an option/, fn -> compile(body) end
-      end
-
-      assert [_ | _] = compile("cast :a, [n: {:integer, min: -5, max: -1}], from: :client")
-      assert [_ | _] = compile("cast :a, [l: {:list, :integer, max: 0}], from: :client")
-    end
-  end
-
   describe "a slow authenticate holds no slot forever" do
     # authenticate: ran with no time limit, in the peer itself: one that
     # never answered held its connection, and one of max_peers, forever.
@@ -516,7 +494,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, listener} =
         Hermetic.listen(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           port: 0,
@@ -530,7 +508,7 @@ defmodule Hermetic.AuditTest do
       log =
         capture_log(fn ->
           assert {s, {:refused, :not_allowed}} =
-                   Wire.handshake(Hermetic.address(listener), contract: V1)
+                   Wire.handshake(Hermetic.address(listener), protocol: "demo")
 
           :gen_tcp.close(s)
         end)
@@ -548,7 +526,7 @@ defmodule Hermetic.AuditTest do
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
                  Hermetic.listen(
-                   contract: V1,
+                   protocol: "demo",
                    transport: :tcp,
                    anyone: true,
                    port: 0,
@@ -572,7 +550,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, listener} =
         Hermetic.listen(
-          contract: Greeting,
+          protocol: "greeting",
           transport: :tcp,
           anyone: true,
           port: 0,
@@ -592,7 +570,7 @@ defmodule Hermetic.AuditTest do
 
       Keyword.merge(
         [
-          contract: Greeting,
+          protocol: "greeting",
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
@@ -640,7 +618,7 @@ defmodule Hermetic.AuditTest do
 
       dial = fn opts ->
         {:ok, t} = Hermetic.Transport.connect(:tcp, "127.0.0.1", opts[:port], opts, 1_000)
-        Hermetic.Handshake.client(t, opts, Greeting, %{id: "c"}, instance)
+        Hermetic.Handshake.client(t, opts, %{id: "c"}, instance)
       end
 
       assert {:error, {:server_refused, :wrong_site}} = dial.(opts)
@@ -684,7 +662,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, listener} =
         Hermetic.listen(
-          contract: V1,
+          protocol: "demo",
           port: 0,
           transport: :tls,
           socket: [
@@ -702,7 +680,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: V1,
+          protocol: "demo",
           host: "localhost",
           port: Hermetic.address(listener),
           transport: :tls,
@@ -735,7 +713,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, listener} =
         Hermetic.listen(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           port: 0,
@@ -747,7 +725,7 @@ defmodule Hermetic.AuditTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
@@ -768,7 +746,7 @@ defmodule Hermetic.AuditTest do
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
                  Hermetic.Peer.start_link(
-                   contract: V1,
+                   protocol: "demo",
                    transport: :tcp,
                    anyone: true,
                    role: :both,
@@ -782,7 +760,7 @@ defmodule Hermetic.AuditTest do
 
     test "a listener says where it listens until it stops, even once its socket has gone" do
       Process.flag(:trap_exit, true)
-      {:ok, listener} = Hermetic.listen(contract: V1, transport: :tcp, anyone: true, port: 0)
+      {:ok, listener} = Hermetic.listen(protocol: "demo", transport: :tcp, anyone: true, port: 0)
       port = Hermetic.address(listener)
       assert is_integer(port)
 

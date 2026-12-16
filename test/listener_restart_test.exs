@@ -6,8 +6,6 @@ defmodule Hermetic.ListenerRestartTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Test.Whole.Contract
-
   @tag timeout: 120_000
   test "killed or stopped and started again at once, a thousand times over" do
     Process.flag(:trap_exit, true)
@@ -18,7 +16,7 @@ defmodule Hermetic.ListenerRestartTest do
         transport: :memory,
         address: at,
         anyone: true,
-        contract: Contract,
+        protocol: "whole",
         authenticate: fn hello -> {:ok, hello.id, %{}} end
       )
     end
@@ -31,7 +29,7 @@ defmodule Hermetic.ListenerRestartTest do
         transport: :memory,
         address: at,
         anyone: true,
-        contract: Contract,
+        protocol: "whole",
         hello: %{id: "a"},
         backoff_ms: {5, 20}
       )
@@ -57,7 +55,7 @@ defmodule Hermetic.ListenerRestartTest do
   test "an address a live listener holds is still refused at once" do
     Process.flag(:trap_exit, true)
     at = {:listener_restart, make_ref()}
-    opts = [transport: :memory, address: at, anyone: true, contract: Contract]
+    opts = [transport: :memory, address: at, anyone: true, protocol: "whole"]
     {:ok, listener} = Hermetic.listen(opts)
 
     {took, result} = :timer.tc(fn -> Hermetic.listen(opts) end)

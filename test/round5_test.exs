@@ -1,26 +1,18 @@
-defmodule Hermetic.Round5.Contract do
-  use Hermetic.Contract, name: :round5
-
-  hello([id: {:string, max: 32}], from: :client)
-
-  call(:quick, [], from: :client, reply: [done: []])
-  cast(:note, [], from: :server)
-end
-
-defmodule Hermetic.Round5.Handlers do
+defmodule Hermetic.Round5.ServerHandler do
   @moduledoc false
-  def quick, do: :done
-  def note, do: :ok
+  # The listener's side of the protocol "round5".
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call(:quick, _peer), do: :done
 end
 
-defmodule Hermetic.Round5.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Round5.Contract, role: :server
-  call(:quick, Hermetic.Round5.Handlers, :quick)
-end
+defmodule Hermetic.Round5.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.Round5.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Round5.Contract, role: :client
-  cast(:note, Hermetic.Round5.Handlers, :note)
+  @impl true
+  def handle_cast(:note, _peer), do: :ok
 end
 
 defmodule Hermetic.Round5Test do
@@ -40,7 +32,7 @@ defmodule Hermetic.Round5Test do
   import ExUnit.CaptureLog
 
   alias Hermetic.Transport
-  alias Hermetic.Round5.{Contract, ClientRouter}
+  alias Hermetic.Round5.{ServerHandler, ClientHandler}
 
   @secret "round5-secret-0123456789-abcdefghijklmnop"
   @fast [heartbeat_ms: 100, dead_after_ms: 1_000, backoff_ms: {10, 50}]
@@ -51,8 +43,8 @@ defmodule Hermetic.Round5Test do
   defp server(extra) do
     extra ++
       [
-        contract: Contract,
-        router: Hermetic.Round5.ServerRouter,
+        protocol: "round5",
+        handler: ServerHandler,
         secret: @secret,
         authenticate: fn hello -> {:ok, hello.id, %{}} end
       ] ++ @fast_listener
@@ -61,7 +53,7 @@ defmodule Hermetic.Round5Test do
   defp client(extra),
     do:
       extra ++
-        [contract: Contract, router: ClientRouter, hello: %{id: "c"}, secret: @secret] ++ @fast
+        [protocol: "round5", handler: ClientHandler, hello: %{id: "c"}, secret: @secret] ++ @fast
 
   defp eventually(fun, tries \\ 150) do
     cond do

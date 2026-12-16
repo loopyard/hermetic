@@ -7,8 +7,9 @@ defmodule Hermetic.Listener do
       children = [
         {Hermetic.Listener,
          name: Coffee.Shops,
-         contract: Coffee.Protocol,
-         router: Coffee.Headquarters,
+         protocol: "coffee",
+         versions: [1, 2],
+         handler: Coffee.Headquarters,
          port: 4100,
          secret: {System, :fetch_env!, ["HQ_SECRET"]},
          authenticate: fn hello -> {:ok, hello.shop} end}
@@ -58,13 +59,14 @@ defmodule Hermetic.Listener do
   ## Who may connect
 
   `authenticate:` is `fn hello -> {:ok, id} | {:ok, id, assigns} |
-  {:error, reason} end`, called once the hello passed the contract and
-  the client proved the secret. It runs in a process of its own: if it
+  {:error, reason} end`, called once the client proved the secret. The hello is a map of plain
+  data and no more than that: `authenticate:` checks what it reads from
+  it. It runs in a process of its own: if it
   raises, or takes longer than `authenticate_timeout:`, the client is
   refused `:not_allowed`, and one that is too slow is killed and logged.
   The id names the peer, and a newer connection under the same id
-  replaces the older. The assigns are given to handlers routed with
-  `peer: true`.
+  replaces the older. The assigns are given to the handler, as
+  `peer.assigns`.
 
   An `authenticate:` that takes two, here or on a client, is also given
   who the link says the other end is: `fn hello, identity`, with

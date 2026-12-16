@@ -4,8 +4,9 @@ defmodule Hermetic.Telemetry do
 
     * `[:hermetic, :connection, :up | :down | :replaced]`: a peer
       connected or disconnected. Measurements: `%{}`. Metadata: `:name`
-      (the contract's), `:role`, `:id`, `:shared` (`:all`, or the names of the
-      messages both sides share), `:reason` (for down).
+      (the protocol's), `:role`, `:id`, `:version` (the version of the
+      protocol the two sides speak; nil when there is no connection),
+      `:reason` (for down).
     * `[:hermetic, :call, :start | :stop]`: a call this side made was
       sent, and then answered, failed, timed out, was cut off, or its
       caller went away. The pair is the one `:telemetry.span/3` gives,
@@ -14,17 +15,20 @@ defmodule Hermetic.Telemetry do
       `:telemetry_span_context`. Start measurements: `:monotonic_time`,
       `:system_time`. Stop measurements: `:monotonic_time`, `:duration`
       (both native time units). Metadata: `:name`, `:role`, `:id`,
-      `:shared`, `:message`, `:telemetry_span_context`, and on stop
+      `:version`, `:message` (its name: the atom it is, or the atom its
+      tuple starts with, or nil), `:telemetry_span_context`, and on stop
       `:result` (`:ok`, or the error the caller was given; `:caller_gone`
       when the caller went before it). A call refused before it is sent
-      (`:not_shared`, `:busy`, `:disconnected`, invalid) has no events.
+      (`:busy`, `:disconnected`, invalid) has no events.
       There is no `:exception`: a call does not raise.
     * `[:hermetic, :cast, :unacknowledged]`: a connection ended with casts
       sent on it and not acknowledged. Measurements: `%{count: n}`.
       Metadata: `:name`, `:role`, `:id`.
     * `[:hermetic, :refused]`: something the other side sent was refused.
       Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:what`
-      (`:hello`, `:call` or `:cast`), `:reason`.
+      (`:hello`, `:call` or `:cast`), `:reason`: `:not_plain` for a
+      message that is not plain data, `:not_understood` for one no clause
+      of this side's handler matched, `:no_handler` on a side with none.
     * `[:hermetic, :handler, :start | :stop | :exception]`: a handler of
       this side's ran, in the process it runs in, through
       `:telemetry.span/3`. Metadata: `:name`, `:role`, `:id`, `:what`
@@ -33,7 +37,7 @@ defmodule Hermetic.Telemetry do
       `:telemetry.span/3`'s. A handler stopped at its time has neither
       `:stop` nor `:exception`; it has `[:hermetic, :handler, :timeout]`.
     * `[:hermetic, :handler, :failed]`: a handler of this side's raised,
-      or a call's gave a reply the contract does not allow. Only the
+      or a call's gave a reply that is not plain data. Only the
       first on a connection is logged; every one is an event.
       Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:id`,
       `:what` (`:call` or `:cast`), `:message`, `:reason` (`:raised` or
@@ -147,11 +151,7 @@ defmodule Hermetic.Telemetry do
         name: state.name,
         role: state.role,
         id: state.id,
-        shared:
-          case state.shared do
-            %MapSet{} = shared -> shared |> MapSet.to_list() |> Enum.sort()
-            other -> other
-          end
+        version: state.version
       },
       extra
     )

@@ -2,13 +2,13 @@ defmodule Hermetic.MemoryTest do
   @moduledoc """
   Two peers in one BEAM, over a socket made of processes. Nothing keeps
   them apart but trust in the BEAM they share; everything above the
-  socket (handshake, codec, contract, router) runs as it would on a
+  socket (handshake, codec, handler) runs as it would on a
   network, so this is also how the layers above are tested without one.
   """
   use ExUnit.Case, async: true
 
   alias Hermetic.Transport
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -19,8 +19,8 @@ defmodule Hermetic.MemoryTest do
   defp listen(opts) do
     defaults = [
       transport: :memory,
-      contract: Greeting,
-      router: GreetingRouter,
+      protocol: "greeting",
+      handler: Greeter,
       hello: %{site: "here"},
       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
     ]
@@ -31,7 +31,7 @@ defmodule Hermetic.MemoryTest do
   end
 
   defp dial(opts) do
-    defaults = [transport: :memory, contract: Greeting, hello: %{id: "runner"}]
+    defaults = [transport: :memory, protocol: "greeting", hello: %{id: "runner"}]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 

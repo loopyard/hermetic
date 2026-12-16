@@ -12,28 +12,17 @@ defmodule Hermetic.HandbackTest do
   """
   use ExUnit.Case, async: false
 
-  defmodule Contract do
+  defmodule Handler do
     @moduledoc false
-    use Hermetic.Contract, name: :handback
+    @behaviour Hermetic.Handler
 
-    hello([id: {:string, max: 16}], from: :client)
-    cast(:big, [items: {:list, :integer, max: 2_000_000}], from: :client)
-  end
-
-  defmodule Handlers do
-    @moduledoc false
     # Never returns, so the cast is never acknowledged: whatever was taken
     # is handed back when the connection ends.
-    def big(_items, peer) do
+    @impl true
+    def handle_cast({:big, items}, peer) when is_list(items) do
       send(peer.assigns.test, :handling)
       Process.sleep(:infinity)
     end
-  end
-
-  defmodule Router do
-    @moduledoc false
-    use Hermetic.Router, contract: Hermetic.HandbackTest.Contract, role: :server
-    cast(:big, Hermetic.HandbackTest.Handlers, :big, peer: true)
   end
 
   # Room for one big frame, and no heartbeat to arrive while the client
@@ -63,8 +52,8 @@ defmodule Hermetic.HandbackTest do
     {:ok, listener} =
       Hermetic.listen(
         [
-          contract: Contract,
-          router: Router,
+          protocol: "handback",
+          handler: Handler,
           transport: :tcp,
           anyone: true,
           port: 0,
@@ -75,7 +64,7 @@ defmodule Hermetic.HandbackTest do
     {:ok, client} =
       Hermetic.connect(
         [
-          contract: Contract,
+          protocol: "handback",
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",

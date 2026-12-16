@@ -97,7 +97,7 @@ defmodule Hermetic.IdentityTest do
   use ExUnit.Case, async: true
 
   alias Hermetic.Authority
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   setup do
     authority = Authority.new("coffee")
@@ -113,8 +113,8 @@ defmodule Hermetic.IdentityTest do
     Hermetic.listen(
       opts ++
         [
-          contract: Greeting,
-          router: GreetingRouter,
+          protocol: "greeting",
+          handler: Greeter,
           transport: :tls,
           ip: "127.0.0.1",
           port: 0,
@@ -129,7 +129,7 @@ defmodule Hermetic.IdentityTest do
       Hermetic.connect(
         opts ++
           [
-            contract: Greeting,
+            protocol: "greeting",
             transport: :tls,
             host: "127.0.0.1",
             port: Hermetic.address(listener),

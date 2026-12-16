@@ -90,7 +90,7 @@ defmodule Hermetic.Transport.Options do
   binds is said with `ip:`, which the plaintext rule checks, never in
   `socket:`, which it doesn't (and which the socket would take over `ip:`).
   """
-  @spec bind_with_ip!(keyword(), Hermetic.Contract.role()) :: :ok
+  @spec bind_with_ip!(keyword(), Hermetic.Transport.role()) :: :ok
   def bind_with_ip!(opts, role) do
     socket = socket(opts)
 
