@@ -126,12 +126,12 @@ defmodule Hermetic.Handshake do
   #
   # **refused** is bare, and taken as no more than a failed dial, except for
   # `{:refused, :replaced, proof}` (label `refused`, over T and
-  # `"replaced"`): it stops a client for good, so it is believed only under
+  # `"replaced"`): it tells a client it was replaced, so it is believed only under
   # the server's proof, and only after the client's proof. One said bare,
   # or before the welcome, is `{:refused_before_proof, :replaced}`.
   #
   # **replaced** on a live connection (label `replaced`, over T and `""`)
-  # stops a client for good too, so it is believed only under the server's
+  # says so too, so it is believed only under the server's
   # proof over that connection's handshake; see `replaced_frame/2` and
   # `replaced?/3`.
   #
@@ -251,9 +251,10 @@ defmodule Hermetic.Handshake do
   `:timeout` past `authenticate_timeout:`), and nothing more is sent.
 
   `{:error, {:refused, :replaced}}` is a refusal under the server's proof,
-  and stops a client for good; `{:error, {:refused_before_proof,
-  :replaced}}` is one that proved nothing, and is a failed dial like any
-  other.
+  and the client's watchers are told `:replaced`; `{:error,
+  {:refused_before_proof, :replaced}}` is one that proved nothing, and is
+  a failed dial like any other. Either way the client waits and dials
+  again.
   """
   @spec client(Transport.t(), keyword() | struct(), map(), binary()) ::
           {:ok,
@@ -328,7 +329,7 @@ defmodule Hermetic.Handshake do
             {:error, reason} -> refuse(t, reason)
           end
 
-        # Being told it was replaced stops a client for good, so it is
+        # Being told it was replaced is what its watchers hear, so it is
         # believed only under the server's proof, made over this
         # handshake. Bare, anyone on the path could have said it (having
         # passed the real welcome along), and the client dials again.
@@ -683,7 +684,7 @@ defmodule Hermetic.Handshake do
   defp or_else(:error, reason), do: {:error, reason}
 
   # A run turned away as replaced is told so under a proof over this
-  # handshake: it will stop for good, and must know who said so.
+  # handshake: it tells its watchers so, and must know who said so.
   defp replaced_with_proof({:error, :replaced}, secret, transcript),
     do: {:error, {:replaced_with_proof, mac(secret, :refused, transcript, "replaced")}}
 

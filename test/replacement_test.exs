@@ -36,8 +36,9 @@ end
 defmodule Hermetic.ReplacementTest do
   @moduledoc """
   The newest connection under an id wins. The one it replaces is told
-  `:replaced`, stops for good, and its handlers and queued casts stop with
-  it. The listener remembers the runs it replaced, so a client that was
+  `:replaced`, its handlers and queued casts stop with it, and it stands
+  by: it dials again as the same run, turned away while the id is held.
+  The listener remembers the runs it replaced, so a client that was
   frozen through its replacement can't come back and evict the newer one;
   a client that only reconnected over its own stale connection, or was
   restarted as a new run, still gets back in. Only the real server, under
@@ -289,34 +290,52 @@ defmodule Hermetic.ReplacementTest do
     test "a replaced server peer goes down as :replaced, never as its reaped inbox" do
       at = address()
       protocol = unique_protocol()
-      forward([:hermetic, :connection, :down], protocol, fn _ -> true end)
+      forward([:hermetic, :connection, :down], protocol, &(&1.role == :server))
+
+      # Heartbeats that a loaded machine can't miss: a client that thought
+      # its server dead would dial again, and its own new connection would
+      # replace one more server peer than the 39 counted here (#80).
+      slow = [dead_after_ms: 60_000]
 
       {:ok, listener} =
         Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, protocol: protocol, dead_after_ms: 1_000)
+          server([transport: :memory, address: at, protocol: protocol] ++ slow)
         )
 
+      # One client at a time, each once the one before it holds the id: a
+      # server peer that registered late would otherwise replace a newer
+      # one, and the last client would not be the one up.
       peers =
-        for _ <- 1..40 do
+        for n <- 1..40 do
+          # A client replaced waits before it dials again (only to be
+          # turned away while the newest holds the id): long enough here
+          # that none does during the test.
           {:ok, c} =
             Hermetic.Peer.start_link(
-              client(transport: :memory, address: at, protocol: protocol, dead_after_ms: 1_000)
+              client(
+                [
+                  transport: :memory,
+                  address: at,
+                  protocol: protocol,
+                  backoff_ms: {60_000, 60_000}
+                ] ++ slow
+              )
             )
 
           assert eventually(fn -> up?(c) end)
+
+          if n == 1 do
+            assert Listening.whereis(listener, "c")
+          else
+            # Its server peer took the id: the one before it went down.
+            assert_receive %{reason: reason}, 5_000
+            assert reason == :replaced, "down reason: #{inspect(reason)}"
+          end
+
           c
         end
 
-      reasons =
-        for _ <- 1..39 do
-          assert_receive %{reason: reason}, 1_000
-          reason
-        end
-
       refute_receive %{reason: _}, 100
-
-      assert Enum.all?(reasons, &(&1 == :replaced)),
-             "down reasons: #{inspect(Enum.uniq(reasons))}"
 
       assert [{"c", _}] = Listening.peers(listener)
       assert up?(List.last(peers))
@@ -832,7 +851,7 @@ defmodule Hermetic.ReplacementTest do
 
       assert_receive {:hermetic, ^c_ref, :replaced},
                      500,
-                     "the client stopped for good (status :replaced) and its watcher heard nothing"
+                     "the client was turned away as replaced and its watcher heard nothing"
     end
 
     test "watchers hear :replaced once, telemetry fires once, info says :replaced" do
@@ -877,7 +896,7 @@ defmodule Hermetic.ReplacementTest do
       assert {:error, :disconnected} = Hermetic.call(c, :quick)
     end
 
-    test "a client told :replaced while it dials stops dialing: its connector goes, and it never comes up" do
+    test "a client told :replaced while it dials gives that dial up, and later dials again" do
       # A server that takes the connection and says nothing.
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listen)
@@ -903,10 +922,9 @@ defmodule Hermetic.ReplacementTest do
       assert_receive {:DOWN, ^ref, :process, ^connector, _}, 2_000
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
       assert {:ok, %{status: :replaced}} = Hermetic.info(c)
-      # And the client holds no connector (see above).
-      assert :sys.get_state(c).connector == nil
-      # Nothing dials again.
-      assert {:error, :timeout} = :gen_tcp.accept(listen, 300)
+      # It waits, and dials again: a new connection, not the old one.
+      assert {:ok, s2} = :gen_tcp.accept(listen, 5_000)
+      assert {:ok, {:hello, _, _, _, _, _}} = Wire.recv_term(s2, 2_000)
     end
   end
 

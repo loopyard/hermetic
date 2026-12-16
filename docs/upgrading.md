@@ -38,6 +38,22 @@ This holds over TCP, TLS and `:local`. Once the handshake is done each of them i
 
 A transport of your own (`transport: SomeModule`) can do the same by implementing the new optional callback `Hermetic.Transport.stream/1`: from then on `send/2` writes what it is given and a message delivered by `next/1` holds whatever bytes came. One without it carries whole frames, as before, and does not get the two changes above.
 
+### A replaced client stands by instead of stopping
+
+A client told `:replaced` used to stop dialing and stay alive, down, until something restarted it ([#44](https://github.com/loopyard/hermetic/issues/44)). Now it waits, as after any drop, and dials again as the same run. The listener turns it away while the newer connection holds the id (and for `dead_after_ms` plus `heartbeat_ms` after that one goes), so it never takes the id back; once the id is free, it comes up by itself.
+
+| Case | Before | Now |
+|---|---|---|
+| Two machines started with one id | the first stays down for good | one is up, the other waits, and takes over if the first goes |
+| A rolling deploy (new release up before the old is stopped) | the old release stays down until stopped | the same, but it is still dialing now and then, and is turned away each time |
+| Someone with the secret claims a client's id | the client stays down until restarted | the client comes back once they leave |
+
+`Hermetic.watch/1` still says `:replaced` when it happens, and `:up` if it comes back. `Hermetic.info/1` says `phase: :replaced` while it waits. If your application restarted a client when it heard `:replaced`, stop: a restarted client is a new run the listener doesn't know, and it takes the id back from the one that replaced it. A `[:hermetic, :refused]` event with `[:hello, :replaced]` on the listener, each time a stale client is turned away, is expected.
+
+### `max_calls` is per connection
+
+`max_calls:` bounds the handlers of one connection ([#66](https://github.com/loopyard/hermetic/issues/66)). When a connection of an id ends and the next comes up, the old one's handlers are stopped, but a server peer killed outright has them killed just after it, by its own supervisor, so for that moment both connections' handlers can run. Nothing to change; don't read `max_calls` as a bound per client across reconnects.
+
 ### A peer's processes are a supervision tree
 
 A peer used to spawn its helpers by hand and keep them in check with a "reaper" process of its own ([#35](https://github.com/loopyard/hermetic/issues/35)). Now:
@@ -286,7 +302,7 @@ A cast handler that does slow work in place (a long write, a call to something t
 
 A second connection under the same id still replaces the first. It now does so only once its client has finished the handshake and said so, so a connection attempt the client gave up on can no longer push out the one that works. Nothing to change in the application. Between a client's `:up` and the listener showing it in `peers/1` there is now one more frame's wait.
 
-`{:hermetic, ref, :replaced}` still means this client has been told to stop for good, and it will not dial again.
+`{:hermetic, ref, :replaced}` means a newer connection took this client's id. Since the change below, the client then stands by rather than stopping.
 
 ## What a call can answer
 
@@ -312,7 +328,7 @@ A listener killed outright and restarted by its supervisor waits up to two secon
 1. Both ends start. A refused option names itself in the error.
 2. A client connects, and the listener shows it in `peers/1`.
 3. Cut the link (stop the server, or the network): the client's watch says `:down`, then `:up` by itself, and the application's own resend, if it has one, runs.
-4. Start a second client under the same id: the first is told `:replaced` and stays down.
+4. Start a second client under the same id: the first is told `:replaced`, stays down while the second is up, and comes back up once the second is stopped.
 5. An old client against the new server is refused, and says so in its log.
 6. Attach to telemetry if it matters: `[:hermetic, :connection, :up | :down | :replaced]`, `[:hermetic, :refused]`, `[:hermetic, :cast, :unacknowledged]`, `[:hermetic, :handler, :failed | :timeout]`.
 

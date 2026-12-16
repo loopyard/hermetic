@@ -4,6 +4,13 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
+### A replaced client stands by; `max_calls` is per connection (no wire change)
+
+The bytes on the wire are unchanged, and so is the revision.
+
+- A client told `:replaced` no longer stops dialing for good (#44). It waits, as after any drop, and dials again as the same run; the listener turns it away while the newer connection holds its id, and it comes up by itself once the id is free. Two machines with one id settle as one up and one waiting, and a rolling deploy's old release no longer needs a restart to recover if the new one goes. Why this and not an exit or first-wins: `docs/spec.md` F6.
+- `max_calls:` is documented as a bound per connection (#66): a server peer killed outright has its handlers killed just after it, so a reconnect of the same id can briefly run its own beside them. The stress test now counts handlers per connection.
+
 ### Identity: a client names its server, and a server's certificate lasts 30 days (no wire change)
 
 The frames, the handshake and its transcript are unchanged, and so is the revision (#50). A client with these changes reaches a listener without them, and the other way round, as long as the client names the server its certificate was issued to.

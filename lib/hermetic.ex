@@ -403,8 +403,9 @@ defmodule Hermetic do
 
   The first message comes at once, with how it is now, so there is one
   place to handle it. After that a message comes only when it changes:
-  `:down` never twice in a row. `:replaced` means another connection took
-  its identity; it then stops reconnecting.
+  `:down` never twice in a row. `:replaced` means a newer connection took
+  its identity: it is down, and dials again only to be turned away while
+  that one holds it (`Hermetic.Client`).
 
   A peer that is killed outright is heard as `:down`. A watch by name
   outlives the process it watches: a peer started again under that name

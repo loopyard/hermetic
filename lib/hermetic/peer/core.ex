@@ -91,7 +91,8 @@ defmodule Hermetic.Peer.Core do
   # `:arriving` (a server whose handshake is done, until its client says
   # `:here`: not registered, not up, and nothing of the client's run),
   # `:up`, `:lingering` (a server replaced, until its client has read so),
-  # `:replaced` (a client told so: it dials no more), `:stopping`,
+  # `:replaced` (a client told so: it waits, then dials again as the same
+  # run, which the listener turns away while its id is held), `:stopping`,
   # `:draining` (stopping in order, its handlers given their grace), and
   # `:stopped`. `status` is what watchers and `info` are told of that:
   # `:up`, `:down` or `:replaced`.
@@ -351,21 +352,26 @@ defmodule Hermetic.Peer.Core do
     end
   end
 
-  defp on(:connect, %{status: :down, role: :client, dialing: false} = core), do: dial(core)
+  defp on(:connect, %{status: status, role: :client, dialing: false} = core)
+       when status in [:down, :replaced],
+       do: dial(core)
+
   defp on(:connect, core), do: core
 
-  defp on({:connected, done}, %{dialing: true, status: :down} = core),
-    do: linked(%{core | dialing: false}, done)
+  defp on({:connected, done}, %{dialing: true, status: status} = core)
+       when status in [:down, :replaced],
+       do: linked(%{core | dialing: false}, done)
 
   # A dial this client no longer waits for (it was told :replaced while
   # it dialed): its link is closed.
   defp on({:connected, _done}, core), do: emit(core, :close)
 
-  # Turned away as a connection already replaced: stop, as if told so.
   defp on({:not_connected, _reason}, %{dialing: false} = core), do: core
 
+  # Turned away as a run already replaced: as if told so, it waits and
+  # dials again.
   defp on({:not_connected, {:refused, :replaced}}, core) do
-    replaced(%{core | dialing: false})
+    %{core | dialing: false} |> retry() |> replaced()
   end
 
   # A dial that failed is dialed again, after the backoff. One refused
@@ -439,8 +445,9 @@ defmodule Hermetic.Peer.Core do
 
   # A client is up, and says it is there before anything else: nothing
   # is handed to the writer before this.
-  defp on({:armed, now}, %{role: :client, link: true, status: :down} = core),
-    do: went_up(core, now)
+  defp on({:armed, now}, %{role: :client, link: true, status: status} = core)
+       when status in [:down, :replaced],
+       do: went_up(core, now)
 
   # The listener has this connection under its id (and whoever held it
   # is replaced): it is up.
@@ -539,9 +546,9 @@ defmodule Hermetic.Peer.Core do
   defp on({:replaced_proof, _frame}, core), do: core
 
   # Believed only under the server's proof over this connection's
-  # handshake: it stops this client for good. Said bare, by whoever can
-  # write to a plain TCP connection, it ends the connection and no more,
-  # and the client dials again.
+  # handshake: this client is :replaced, and stands by (replaced/1).
+  # Said bare, by whoever can write to a plain TCP connection, it ends
+  # the connection and no more, and the client dials again.
   defp on({:replaced_verified, true}, %{awaiting: :verify} = core),
     do: down(%{core | awaiting: nil}, :replaced)
 
@@ -1241,12 +1248,12 @@ defmodule Hermetic.Peer.Core do
     core = stop_handlers(core)
     core = interrupt(core)
 
-    # A client told it was replaced stops: another process holds its
+    # A client told it was replaced backs off: another run holds its
     # identity now, and fighting it back would only swap them forever.
     status = if core.role == :client and reason == :replaced, do: :replaced, else: :down
 
-    # For good, wherever it was: a dial under way is stopped, or it
-    # would come up after all.
+    # Wherever it was: a dial under way is stopped, or it would come up
+    # at once.
     core =
       if status == :replaced and core.dialing,
         do: emit(%{core | dialing: false}, :kill_connector),
@@ -1294,8 +1301,7 @@ defmodule Hermetic.Peer.Core do
     }
 
     case {core.role, status} do
-      {:client, :replaced} -> core
-      {:client, :down} -> retry(core)
+      {:client, _} -> retry(core)
       {:server, _} when linger? -> core
       {:server, _} -> emit(core, :stop_soon)
     end
@@ -1303,6 +1309,16 @@ defmodule Hermetic.Peer.Core do
 
   # This peer was replaced by a newer connection under its id: the client
   # is told so, under proof, and the connection ends.
+  #
+  # The client neither stops nor fights back. It waits, as after any
+  # drop (each wait longer, up to backoff's max), and dials again as the
+  # same run. While the id is held, and for the grace after it goes, the
+  # listener turns that run away (`Hermetic.Listener.Registry`), and it
+  # waits again: so a stale duplicate of a machine stands by instead of
+  # evicting the live one, and takes over once the live one has gone; the
+  # old release in a rolling deploy waits quietly until it is stopped; and
+  # a client whose id was claimed by someone else gets it back when they
+  # leave, without a restart.
   defp replaced(%{status: :up, role: :server} = core) do
     core
     |> log(
@@ -1316,9 +1332,20 @@ defmodule Hermetic.Peer.Core do
   # Told again while it lingers: it is already saying so.
   defp replaced(%{lingering: true} = core), do: core
 
-  # A client that is not up (dialing, or waiting to): down/2 tells only
-  # of a connection that was up, but the client stops for good, and its
-  # watchers must hear it.
+  # A client waiting to dial again keeps the wait it has; its watchers
+  # hear it was replaced, once.
+  defp replaced(%{role: :client, status: :replaced, dialing: false, link: false} = core),
+    do: core
+
+  defp replaced(%{role: :client, status: :down, dialing: false, link: false} = core) do
+    %{core | status: :replaced}
+    |> tell(:replaced)
+    |> telemetry(:connection, [:replaced, :replaced])
+  end
+
+  # A client that is not up (dialing, or its link coming up): down/2
+  # tells only of a connection that was up, but its watchers must hear
+  # it.
   defp replaced(%{role: :client, status: :down} = core) do
     core
     |> down(:replaced)

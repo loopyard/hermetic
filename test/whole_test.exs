@@ -532,11 +532,13 @@ defmodule Hermetic.WholeTest do
   end
 
   defp command(:restart_listener, state) do
+    send(self(), {:whole_listener_restarted})
     :ok = Hermetic.stop(state.listener)
     listen(state)
   end
 
   defp command(:kill_listener, state) do
+    send(self(), {:whole_listener_restarted})
     ref = Process.monitor(state.listener)
     Process.exit(state.listener, :kill)
 
