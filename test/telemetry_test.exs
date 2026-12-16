@@ -89,7 +89,7 @@ defmodule Hermetic.TelemetryTest do
   end
 
   # A client of `name`, dialed and not waited for.
-  defp dial(listener, name, opts \\ []) do
+  defp dial(listener, name, opts) do
     {:ok, client} =
       Hermetic.connect(
         opts ++
