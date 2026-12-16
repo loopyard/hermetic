@@ -1,6 +1,6 @@
 # Running it
 
-Things you meet after the first deploy: changing certificates and secrets, taking a machine's access away, and what gets logged.
+Things you meet after the first deploy: changing certificates and secrets, taking a machine's access away, seeing every connection, what gets logged, and how much memory each connection can hold.
 
 ## Give each machine a certificate
 
@@ -104,6 +104,49 @@ Give it as `{module, function, arguments}`, or a function of no arguments, that 
 
 A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a passphrase. Anyone who can reach the port is shown a proof they can test guesses against, so a guessable secret can be guessed. A list with an empty entry, as from an environment variable that isn't set, is refused at start.
 
+## See every connection, and what it holds
+
+`Hermetic.connections/2` asks every peer of a listener at once and gives what each says of itself. `Hermetic.listener_info/1` says what the listener holds. Both read what the processes keep already, so a page can poll them every second or two:
+
+```elixir
+{:ok, listener} = Hermetic.listener_info(Coffee.Shops)
+# %{address: 4100, link: :tls, protocol: "coffee", peers: 212, handshakes: 3,
+#   max_peers: 1_000, max_handshakes: 100, max_peers_per_address: 1_000,
+#   accepted: 1_845, turned_away: 0}
+
+for {pid, {:ok, c}} <- Hermetic.connections(Coffee.Shops) do
+  [c.id, c.phase, c.version, c.pending, c.running, c.unacknowledged,
+   c.send_queue, c.quiet_ms, c.rtt_ms, c.up_ms, c.last_down]
+end
+```
+
+A peer too busy to answer within the timeout (a second) is `{pid, {:error, :timeout}}` instead, and is the one to look at. A client is the same `Hermetic.info/1` on its own side. Every field is described under `t:Hermetic.info/0`; each heartbeat of each connection also sends the numbers among them as a `[:hermetic, :connection, :stats]` event, for charts.
+
+## Close one connection
+
+`Hermetic.kick/1` closes a connection as if the network had dropped it. A listener's peer is named by its id:
+
+```elixir
+Hermetic.kick({:via, Hermetic.Listener, {Coffee.Shops, "main-street"}})
+```
+
+Its client dials again after its backoff, so this is for a connection that is stuck or holding something it should not, not for keeping a machine out. To keep it out, refuse it in `authenticate:` first (above), then kick it. `Hermetic.stop/1` on a client stops it for good.
+
+## When something is wrong, where to look
+
+| What you see | Look at |
+|---|---|
+| `cast/3` returns `:busy` | `[:hermetic, :busy]` says which limit. At `:cast_window`, this side's `unacknowledged` is at `cast_window`, and the other side's `unhandled` says its cast handler is behind. At `:max_send_queue_bytes`, see `send_queue` below |
+| `call/3` returns `{:remote, :busy}` | The other side's `running` and `running_bytes`, against its `max_calls` and `max_call_bytes`: its handlers are slow, or the calls are big |
+| `call/3` returns `:busy` | `pending` against `max_waiting` (answers are slow to come), or `send_queue` |
+| `send_queue` stays up | The other side reads slowly, or the link is slow: `rtt_ms` and `quiet_ms`. Past twice `max_send_queue_bytes` the connection is closed as `:overloaded` |
+| Calls time out | `rtt_ms` (it counts the time queued behind other frames), the other side's `running`, and `[:hermetic, :handler, :stop]` durations there |
+| Connections end as `:silent` | `quiet_ms` was past `dead_after_ms`: the other side, or the path to it, stopped. `rtt_ms` before it says whether it was slowing down |
+| Connections end as `:stuck` | A cast handler ran past `cast_handler_timeout`: `[:hermetic, :handler, :timeout]` with `what: :cast` names the message |
+| A client does not connect | Its `dial_error` and `failed_dials`. On the listener, `turned_away` rising, and `handshakes` near `max_handshakes` |
+| A client keeps reconnecting | Its `connections` and `last_down`, and `[:hermetic, :connection, :down]` with its `:duration` |
+| Memory grows | `peers` on the listener, and across `connections/2` the sum of `running_bytes`, `unacknowledged_bytes` and `send_queue`. The next section says how far each can go |
+
 ## What gets logged
 
 Hermetic logs through Elixir's `Logger`, which writes to the console unless your application sends it elsewhere. It never opens a file of its own.
@@ -117,9 +160,11 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | Option | Default | Past it |
 |---|---|---|
 | `max_peers` | 1,000 | A new connection is turned away |
+| `max_peers_per_address` | `max_peers` | A new connection from an address that has this many already is turned away (TCP and TLS; clients behind one NAT share an address) |
 | `max_handshakes` | 100 | A connection that hasn't proven itself yet, or whose client has not yet said `:here`, is turned away |
 | `handshake_timeout` | 10 s | A connection still not proven, or proven and with no `:here` from its client, is closed |
 | `max_calls` | 100 | A call from the other side is answered `:busy`; its caller is given `{:remote, :busy}` |
+| `max_call_bytes` | 16 MB, or `max_frame_bytes` if that is more | A call from the other side is answered `:busy` while the calls running hold this many bytes (as they came on the wire); its caller is given `{:remote, :busy}`. At least `max_frame_bytes` |
 | `max_casts` | 1,000 | Your `cast/3` returns `:busy`; a peer that ignores it is closed |
 | `max_cast_bytes` | 16 MB, or `max_frame_bytes` if that is more | Your `cast/3` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
 | `max_waiting` | 10,000 | Your `call/3` (or `sync/2`) returns `:busy` |
@@ -135,3 +180,23 @@ Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its
 A big frame on a slow link is not a dead connection. Over TCP, TLS and `:local` the writer writes a frame 64 KB at a time, so `send_timeout` is spent on each 64 KB: no write, the frame's own or a heartbeat's after it, waits on more than one slice to drain. The reader counts bytes of a frame still on its way as heard, so `dead_after_ms` is how long nothing at all arrives, not how long a frame takes. A 96 MB frame on a 1 Mbit/s uplink takes over twelve minutes and stays up; a reader that stops reading is still cut off within `send_timeout`, and a link that goes silent within `dead_after_ms`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
 
 When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.
+
+## How much memory a connection can hold
+
+Each limit above bounds one thing a connection holds. Added up, with the defaults and 1 MB frames:
+
+| What | Up to |
+|---|---|
+| The other side's casts not yet handled, as they came (`max_cast_bytes`) | 16 MB |
+| The other side's calls being handled, as they came (`max_call_bytes`) | 16 MB |
+| This side's casts not yet acknowledged, kept as the frames they went as (`max_cast_bytes`) | 16 MB |
+| Frames waiting to be written: replies and acknowledgements go past `max_send_queue_bytes` up to twice it | 16 MB |
+| The frame being read, and the socket's buffer | 2 MB |
+| In all | about 66 MB |
+
+That counts frames as they are on the wire. A message decoded is usually about as big, often smaller (a big binary is shared, not copied), but a frame built to expand can decode to about 16 times its size (a list of empty lists), and that is the size it has in the process that handles it. So a peer that means harm can make each frame it is allowed to have waiting cost up to 16 times its bytes.
+
+With `max_frame_bytes: 96 MB`, as Loopyard's server has, the byte limits default to one frame each, so the same table is about 670 MB a connection before any expansion. Multiply by `max_peers` (1,000) for the most a listener could be made to hold, and set `max_peers`, `max_call_bytes` and `max_cast_bytes` so that product fits the machine. `max_peers_per_address` keeps one address from taking them all.
+
+Nothing bounds the whole listener yet, across its connections; see issue #48.
+

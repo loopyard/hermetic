@@ -8,7 +8,8 @@ defmodule Hermetic.Backoff do
   # that doubles with each failed dial (`min`, `2 * min`, `4 * min`, ...)
   # until it reaches `max`. So clients that lost the same server at the
   # same moment spread out across the whole wait, instead of coming back
-  # together at its midpoint.
+  # together at its midpoint. The core counts dials from 1, so even the
+  # first wait after a drop is spread, from `min` to twice it.
 
   @doc """
   The wait before dial number `attempt` (0 for the first after a drop),

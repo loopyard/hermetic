@@ -19,6 +19,29 @@ defmodule Hermetic.SoakTest do
 
   What every worker and the driver saw is checked at the end against the
   same rules as test/whole_test.exs (Hermetic.Test.Whole.Ledger).
+
+  ## Memory: a plateau, held to one
+
+  `:erlang.memory(:total)` rises through a run: by about 15 MB in the
+  default 20 seconds, by 55 MB in 90. That was measured by kind
+  (processes, binaries, ETS, atoms, code) and by process, and none of it
+  is held by the library:
+
+    * Most is the test's own: every worker and the driver keep a ledger
+      of every call and cast, and the `:soak` table a row for every
+      handler that ran.
+    * The rest is the peers' heaps, sized for the work they were doing:
+      about 120 KB each mid-run against 5 KB of state. They are garbage,
+      not yet collected (a busy peer does not hibernate), and collected
+      they are 14 KB each again.
+    * Atoms and code grow a little, once, as the run first loads a module
+      (an `Inspect` protocol, `:calendar` for a log line); never with
+      what peers send.
+
+  So the check is on what is held once collected: every process but the
+  test's, every ETS table but the test's, and binaries, after the chaos
+  and before it, within `@plateau`. Over 20 and 90 seconds the two came
+  out within a few hundred kilobytes, either way.
   """
   use ExUnit.Case, async: false
 
@@ -30,6 +53,9 @@ defmodule Hermetic.SoakTest do
   @seconds String.to_integer(System.get_env("SOAK_SECONDS", "20"))
   @clients String.to_integer(System.get_env("SOAK_CLIENTS", "20"))
   @proxies 4
+  # How much more the library may hold, collected, after the chaos than
+  # before it.
+  @plateau 4 * 1_048_576
 
   @timing [
     heartbeat_ms: 50,
@@ -69,6 +95,7 @@ defmodule Hermetic.SoakTest do
       casts: #{inspect(report.casts)}
       memory (bytes, total less the test's own): first third median #{report.memory.first}, last third median #{report.memory.last}, max #{report.memory.max}
       memory (bytes, :erlang.memory(:total)): first #{report.memory.raw_first}, last #{report.memory.raw_last}
+      held by the library once collected (bytes): before chaos #{inspect(report.held.before)}, after settling #{inspect(report.held.after)}
       processes: before chaos #{report.steady.procs}, after settling #{report.settled.procs}; max during #{report.max.procs}
       ports: before chaos #{report.steady.ports}, after settling #{report.settled.ports}; max during #{report.max.ports}
       ETS tables: before chaos #{report.steady.ets}, after settling #{report.settled.ets}; max during #{report.max.ets}
@@ -133,6 +160,7 @@ defmodule Hermetic.SoakTest do
     assert steady, "the clients never all came up before the chaos"
 
     infra = [me, driver | workers]
+    held_before = held(infra, [tab, shared])
     sampler = spawn_link(fn -> sampler([me | infra], [tab, shared], []) end)
 
     chaos =
@@ -176,6 +204,17 @@ defmodule Hermetic.SoakTest do
         if counts == steady, do: counts
       end) || counts(driver)
 
+    held_after = held(infra, [tab, shared])
+
+    memory_problems =
+      if held_after.library > held_before.library + @plateau,
+        do: [
+          "after the chaos and settling, and a garbage collection, the library holds " <>
+            "#{held_after.library} bytes, #{held_before.library} before the chaos: " <>
+            "more than #{@plateau} more"
+        ],
+        else: []
+
     count_problems =
       for key <- [:procs, :ports, :ets], settled[key] != steady[key] do
         "after the chaos and settling, #{key} is #{settled[key]}, #{steady[key]} before it"
@@ -218,12 +257,14 @@ defmodule Hermetic.SoakTest do
     :ets.delete(shared)
 
     %{
-      problems: settle_problems ++ count_problems ++ worker_problems ++ violations,
+      problems:
+        settle_problems ++ count_problems ++ memory_problems ++ worker_problems ++ violations,
       leaks: leaks,
       chaos: chaos_counts,
       calls: ledger.calls |> Map.values() |> Enum.frequencies_by(&outcome(&1.result)),
       casts: Enum.frequencies_by(ledger.casts, &outcome(&1.result)),
       memory: memory(samples),
+      held: %{before: held_before, after: held_after},
       steady: steady,
       settled: settled,
       max: maxes(samples),
@@ -279,9 +320,10 @@ defmodule Hermetic.SoakTest do
   end
 
   # Processes, ports and ETS tables now, once nothing is in flight. The
-  # driver's watches are left out: it watches server peers as it picks
-  # them, so after the chaos it holds one for each live peer it called,
-  # and before it, none. Those are its, not Hermetic's leaving.
+  # driver watches whichever server peers it happened to call, so the
+  # watches it holds are its own bookkeeping, not the library's: they are
+  # left out, or the count after the chaos depends on which peers it
+  # picked.
   defp counts(driver),
     do: %{
       procs: length(Process.list()) - length(watches_of(driver)),
@@ -289,19 +331,55 @@ defmodule Hermetic.SoakTest do
       ets: length(:ets.all())
     }
 
-  defp watches_of(driver) do
-    for pid <- Process.list(),
-        {:dictionary, d} <- [Process.info(pid, :dictionary)],
-        d[:"$initial_call"] == {Hermetic.Watch, :init, 1},
-        match?(%{watcher: ^driver}, safe_state(pid)),
-        do: pid
+  defp watches_of(watcher),
+    do:
+      Registry.select(Hermetic.Watchers, [{{:_, :"$1", :"$2"}, [{:==, :"$2", watcher}], [:"$1"]}])
+
+  # What the library holds, once every process has collected its garbage:
+  # the memory of every process but the test's own, of every ETS table
+  # but the test's own, and of binaries off the heaps. Not
+  # :erlang.memory(:total) less the test's own: the test's ledger grows by
+  # tens of megabytes in a long run, and what the allocators keep of
+  # freed memory moves by megabytes either way, which drowns what is
+  # being measured. Atoms are counted for the report: nothing from a
+  # peer may become one.
+  defp held(infra, tables) do
+    for pid <- Process.list(), do: :erlang.garbage_collect(pid)
+    words = :erlang.system_info(:wordsize)
+
+    processes =
+      Enum.sum(
+        for pid <- Process.list(),
+            pid not in infra,
+            {:memory, m} <- [Process.info(pid, :memory)],
+            do: m
+      )
+
+    ets =
+      Enum.sum(
+        for t <- :ets.all(),
+            t not in tables,
+            w = :ets.info(t, :memory),
+            is_integer(w),
+            do: w * words
+      )
+
+    binary = :erlang.memory(:binary)
+
+    %{
+      library: processes + ets + binary,
+      processes: processes,
+      ets: ets,
+      binary: binary,
+      atoms: :erlang.system_info(:atom_count)
+    }
   end
 
-  defp safe_state(pid) do
-    :sys.get_state(pid, 1_000)
-  catch
-    :exit, _ -> nil
-  end
+  defp own(infra, tables),
+    do:
+      Enum.sum(for pid <- infra, {:memory, m} <- [Process.info(pid, :memory)], do: m) +
+        Enum.sum(for t <- tables, w = :ets.info(t, :memory), is_integer(w), do: w) *
+          :erlang.system_info(:wordsize)
 
   # Every worker's client up and the driver idle: the counts then.
   defp settled_counts(workers, driver) do
@@ -338,11 +416,7 @@ defmodule Hermetic.SoakTest do
   # is left is the library's (and the BEAM's).
   defp sample(infra, tables) do
     total = :erlang.memory(:total)
-
-    own =
-      Enum.sum(for pid <- infra, {:memory, m} <- [Process.info(pid, :memory)], do: m) +
-        Enum.sum(for t <- tables, w = :ets.info(t, :memory), is_integer(w), do: w) *
-          :erlang.system_info(:wordsize)
+    own = own(infra, tables)
 
     queue =
       Process.list()

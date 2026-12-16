@@ -81,6 +81,7 @@ defmodule Hermetic.Conformance.Core do
       rand: :rand.seed_s(:exsss, {1, 2, 3}),
       max_waiting: constants["MaxWaiting"],
       max_calls: constants["MaxCalls"],
+      max_call_bytes: 1_000_000,
       max_casts: 1_000,
       max_cast_bytes: 1_000_000,
       max_send_queue: 1_000_000,

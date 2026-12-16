@@ -61,6 +61,7 @@ defmodule Hermetic.PeerCorePropertyTest do
       rand: :rand.seed_s(:exsss, {a, 2, 3}),
       max_waiting: 3,
       max_calls: 2,
+      max_call_bytes: 1_000_000,
       max_casts: 3,
       max_cast_bytes: 200,
       max_send_queue: 30,

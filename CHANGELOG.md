@@ -13,6 +13,19 @@ The bytes on the wire are unchanged, and so is the revision.
 - A peer's helpers are a supervision tree (#35): a supervisor of the peer's own, linked to it, holding a `Task.Supervisor` (call handlers, the dial, the handshake) and, while a connection is up, a writer and an inbox that are GenServers. The reaper, the go messages before each helper ran, and the read of the inbox's process dictionary are gone. A crash in one of them is reported; a peer killed outright logs its supervisor's exit. A peer whose supervisor goes stops as `{:supervisor_down, reason}` (it was `{:reaper_down, reason}`).
 - The inbox and the writer hibernate after `hibernate_after:` rather than whenever they run out of work, and collect at once after a big frame.
 - Tests: a slow link (`Hermetic.Test.SlowLink`) that a 3 MB frame takes six seconds to cross with `dead_after_ms: 2_000`, and a slow reader that an 8 MB frame takes six seconds to reach with `send_timeout: 3_000`; each fails without its half of the change.
+### Seeing connections, and bounds on memory
+
+The wire did not change (#48, #49).
+
+- `Hermetic.connections/2` gives every peer of a listener and what it holds, asking them all at once; `Hermetic.listener_info/1` what the listener holds; `Hermetic.info/1` says much more: phase, calls and casts held and their bytes, the cast window, bytes in and out, time up, round trip, connections had, why the last ended and why the last dial failed.
+- `Hermetic.kick/1` closes one connection, which then comes back.
+- Events: `[:hermetic, :connection, :stats]` each heartbeat, `[:hermetic, :busy]` at each limit, and a `:duration` on a connection that ended.
+- `max_call_bytes:` bounds the bytes of the other side's calls being handled; `max_peers_per_address:` the peers one address may hold on a listener.
+- A client's first wait before dialing again is spread, from the floor of `backoff_ms:` to twice it.
+- TCP and TLS sockets are `nodelay: true`.
+- A cast not yet acknowledged is kept as its frame only.
+- The soak test's rise in memory was the test's own ledger and the peers' uncollected heaps; it now checks what the library holds once collected, before and after the chaos.
+- Not done, as each needs the wire to change: a ping that echoes a time (the round trip here is measured from this side's ping to its pong), a trace id in the envelope, and a `going_away` frame for deploys. Not done yet without it: a byte budget across a listener, and decoding in a process with a heap limit.
 
 ### Handlers and versions: revision 5
 

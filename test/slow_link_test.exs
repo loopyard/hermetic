@@ -84,7 +84,7 @@ defmodule Hermetic.SlowLinkTest do
     reader =
       spawn_link(fn ->
         {:ok, s} = :gen_tcp.accept(listen)
-        :ok = Wire.welcome(s)
+        :ok = Wire.welcome(s, %{}, Wire.max_frame(10_000_000))
         :ok = Wire.send_term(s, Wire.ready())
         :ok = :inet.setopts(s, packet: :raw, buffer: 65_536)
         send(test, :handshaken)

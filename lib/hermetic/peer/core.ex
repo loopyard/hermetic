@@ -113,6 +113,7 @@ defmodule Hermetic.Peer.Core do
           rand: :rand.state(),
           max_waiting: pos_integer(),
           max_calls: pos_integer(),
+          max_call_bytes: pos_integer(),
           max_casts: pos_integer(),
           max_cast_bytes: pos_integer(),
           max_send_queue: pos_integer(),
@@ -140,6 +141,7 @@ defmodule Hermetic.Peer.Core do
       limits:
         Map.take(config, [
           :max_waiting,
+          :max_call_bytes,
           :max_casts,
           :max_cast_bytes,
           :max_send_queue,
@@ -199,6 +201,8 @@ defmodule Hermetic.Peer.Core do
       # what is kept is {message name, whether its caller is told when the
       # deadline passes}.
       running: Running.new(config.max_calls),
+      # The bytes, as their frames came, of the calls in `running`.
+      running_bytes: 0,
       next_handler: 0,
       # The cast being handled, while one is: {seq, clock}, the clock
       # being the number its time limit runs under.
@@ -214,6 +218,16 @@ defmodule Hermetic.Peer.Core do
       last_heard: config.now,
       up_at: nil,
       attempt: 0,
+      # What `info/2` says of the life of this peer: why its last
+      # connection ended and its last dial failed, the bytes of frames
+      # read and handed to the writer on this connection, and when the
+      # last ping went (until its pong) and how long the last one took.
+      last_down: nil,
+      dial_error: nil,
+      bytes_in: 0,
+      bytes_out: 0,
+      pinged_at: nil,
+      rtt: nil,
       rand: config.rand,
       out: []
     }
@@ -251,24 +265,47 @@ defmodule Hermetic.Peer.Core do
     end
   end
 
-  @doc "What `Hermetic.info/1` says, but for the kind of link."
+  @doc """
+  What `Hermetic.info/1` says, but for the kind of link: plain data,
+  made from what the connection holds already, so it costs no more than
+  the map it is.
+  """
   @spec info(t(), integer()) :: map()
   def info(core, now) do
+    sending = core.sending
+    receiving = core.receiving
+
     %{
       status: core.status,
+      phase: phase(core),
       role: core.role,
       id: core.id,
       protocol: core.name,
       version: core.version,
       hello: core.their_hello,
+      # Calls this side waits on, and the other side's it runs.
       pending: Calls.size(core.calls),
       running: Running.size(core.running),
+      running_bytes: core.running_bytes,
+      syncs: map_size(core.syncs),
       # Casts sent on this connection that the other side has not yet
-      # said it handled.
-      unacknowledged: if(core.sending, do: core.sending.next - core.sending.acked, else: 0),
+      # said it handled, and the window they are held to.
+      unacknowledged: if(sending, do: sending.next - sending.acked, else: 0),
+      unacknowledged_bytes: if(sending, do: sending.used, else: 0),
+      cast_window: if(sending, do: %{casts: sending.window, bytes: sending.bytes}),
+      # Casts from the other side not yet handled here.
+      unhandled: if(receiving, do: receiving.received - receiving.handled, else: 0),
       # Bytes handed to the writer and not yet written.
       send_queue: if(core.outbox, do: Outbox.pending(core.outbox), else: 0),
-      quiet_ms: now - core.last_heard
+      bytes_in: core.bytes_in,
+      bytes_out: core.bytes_out,
+      quiet_ms: now - core.last_heard,
+      up_ms: if(core.up_at, do: now - core.up_at),
+      rtt_ms: core.rtt,
+      connections: core.conn,
+      failed_dials: core.attempt,
+      last_down: core.last_down,
+      dial_error: core.dial_error
     }
   end
 
@@ -335,7 +372,7 @@ defmodule Hermetic.Peer.Core do
   end
 
   defp on({:not_connected, reason}, core) do
-    %{core | dialing: false}
+    %{core | dialing: false, dial_error: reason}
     |> log(:debug, "hermetic: #{core.name}: could not connect: #{inspect(reason)}")
     |> retry()
   end
@@ -535,6 +572,11 @@ defmodule Hermetic.Peer.Core do
   defp on({:request, from, _request, _now}, %{status: status} = core) when status != :up,
     do: reply(core, from, {:error, :disconnected})
 
+  # Hermetic.kick/1: this connection ends, as one the network dropped
+  # does. A client dials again; a server peer stops, and its client is
+  # free to come back.
+  defp on({:request, from, :kick, _now}, core), do: core |> reply(from, :ok) |> down(:kicked)
+
   # `by` is when the caller stops waiting. A request that waited in the
   # peer's mailbox past it (behind a write to a peer that had stopped
   # reading) is not sent: its caller has been told :timeout and gone, and
@@ -575,7 +617,8 @@ defmodule Hermetic.Peer.Core do
           {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
           # `max_waiting:` calls wait for answers already, or the writer
           # holds `max_send_queue:` bytes not yet written: not sent.
-          _busy -> reply(core, from, {:error, :busy})
+          {:error, :busy} -> busy(core, from, :call, :max_waiting)
+          false -> busy(core, from, :call, :max_send_queue_bytes)
         end
 
       {:error, reason} ->
@@ -598,7 +641,7 @@ defmodule Hermetic.Peer.Core do
         reply(core, from, {:error, :timeout})
 
       map_size(core.syncs) >= core.limits.max_waiting ->
-        reply(core, from, {:error, :busy})
+        busy(core, from, :sync, :max_waiting)
 
       true ->
         id = core.next_sync
@@ -628,17 +671,20 @@ defmodule Hermetic.Peer.Core do
         frame = Codec.encode(envelope)
         size = byte_size(frame)
 
+        # What is kept until it is acknowledged is its frame, not the
+        # message: one copy, shared with the writer while it is queued,
+        # and as small as the message gets. A hand-back reads it again.
         with :ok <- fits(core, size),
              {:ok, seq} <- Casts.next(core.sending, size),
              true <- Outbox.room?(core.outbox, size) do
           core = push(core, envelope, frame)
-          reply(%{core | sending: Casts.sent(core.sending, seq, message, size)}, from, :ok)
+          reply(%{core | sending: Casts.sent(core.sending, seq, frame, size)}, from, :ok)
         else
           # A whole window sent and not yet handled, in casts or in bytes,
           # or the writer holds `max_send_queue:` bytes not yet written:
           # nothing more is sent until the other side catches up.
-          {:error, :busy} -> reply(core, from, {:error, :busy})
-          false -> reply(core, from, {:error, :busy})
+          {:error, :busy} -> busy(core, from, :cast, :cast_window)
+          false -> busy(core, from, :cast, :max_send_queue_bytes)
           # Bigger than the whole byte window, or than any frame the
           # other side reads: it could never be sent.
           {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
@@ -678,7 +724,7 @@ defmodule Hermetic.Peer.Core do
         down(core, :silent)
 
       true ->
-        core = beat(core, :ping)
+        core = %{beat(core, :ping) | pinged_at: now} |> stats(now)
         # Up for a whole heartbeat: the backoff starts again from the
         # bottom (Hermetic.Backoff.reset?/3). Counted from when it came
         # up, not from this timer, which runs from when the peer started.
@@ -708,9 +754,10 @@ defmodule Hermetic.Peer.Core do
       {nil, _} ->
         core
 
-      {{ref, {name, tell?}}, running} ->
+      {{ref, {name, tell?, _size} = kept}, running} ->
         core =
           %{core | running: running}
+          |> ran(kept)
           |> emit({:kill_handler, handler})
           |> telemetry(:timeout, [:call, name])
           |> log(
@@ -768,8 +815,8 @@ defmodule Hermetic.Peer.Core do
       {nil, _} ->
         core
 
-      {{_ref, _kept}, running} ->
-        core = stop_deadline(%{core | running: running}, handler)
+      {{_ref, kept}, running} ->
+        core = stop_deadline(ran(%{core | running: running}, kept), handler)
         core = if core.status == :up, do: answer(core, frame), else: core
         complain(core, complaint)
     end
@@ -783,11 +830,11 @@ defmodule Hermetic.Peer.Core do
       {nil, _} ->
         core
 
-      {{ref, _kept}, running} ->
+      {{ref, kept}, running} ->
         # Its answer, if it gave one, came before this, and took it out
         # of running; so it gave none, however it ended. (One stopped for
         # its deadline, or cancelled, was taken out then.)
-        core = stop_deadline(%{core | running: running}, handler)
+        core = stop_deadline(ran(%{core | running: running}, kept), handler)
         if core.status == :up, do: send_frame(core, {:fail, ref, :raised}), else: core
     end
   end
@@ -848,7 +895,7 @@ defmodule Hermetic.Peer.Core do
 
   defp on({:data, data, now}, %{link: true, status: :up} = core) do
     size = byte_size(data)
-    core = %{core | last_heard: now}
+    core = %{core | last_heard: now, bytes_in: core.bytes_in + size}
 
     case Codec.decode(data) do
       {:ok, envelope} ->
@@ -877,7 +924,7 @@ defmodule Hermetic.Peer.Core do
   defp arrived({beat, sent, handled}, core, _size) when beat in [:ping, :pong] do
     with :ok <- Casts.check(core.receiving, sent),
          {:ok, core} <- acknowledged(core, handled) do
-      {:ok, if(beat == :ping, do: beat(core, :pong), else: core)}
+      {:ok, if(beat == :ping, do: beat(core, :pong), else: ponged(core))}
     else
       {:error, reason} -> {:close, reason, core}
     end
@@ -899,7 +946,7 @@ defmodule Hermetic.Peer.Core do
   # caller waits forever); its handler runs no longer than that, nor than
   # `call_timeout:`. A number said before is never run again
   # (Hermetic.Running): a real peer's only grow.
-  defp arrived({:call, ref, message, left}, core, _size)
+  defp arrived({:call, ref, message, left}, core, size)
        when is_integer(ref) and (left == nil or (is_integer(left) and left >= 0)) do
     case Running.seen(core.running, ref) do
       # Nothing left of its caller's time: its number is taken, and it
@@ -912,9 +959,18 @@ defmodule Hermetic.Peer.Core do
 
         case Codec.message(message) do
           {:ok, name} when core.handler != nil ->
-            if Running.full?(core.running),
-              do: {:ok, send_frame(core, {:fail, ref, :busy})},
-              else: {:ok, run(core, ref, name, message, left)}
+            cond do
+              Running.full?(core.running) ->
+                {:ok, turned_away_busy(core, ref, :max_calls)}
+
+              # The calls running hold their messages: what they came as
+              # is held to `max_call_bytes:`, as casts are to theirs.
+              core.running_bytes + size > core.limits.max_call_bytes ->
+                {:ok, turned_away_busy(core, ref, :max_call_bytes)}
+
+              true ->
+                {:ok, run(core, ref, name, message, left, size)}
+            end
 
           # No handler on this side: nothing here understands a call.
           {:ok, _name} ->
@@ -937,9 +993,12 @@ defmodule Hermetic.Peer.Core do
       {nil, _} ->
         {:ok, core}
 
-      {{handler, _kept}, running} ->
+      {{handler, kept}, running} ->
         {:ok,
-         %{core | running: running} |> stop_deadline(handler) |> emit({:kill_handler, handler})}
+         %{core | running: running}
+         |> ran(kept)
+         |> stop_deadline(handler)
+         |> emit({:kill_handler, handler})}
     end
   end
 
@@ -1044,6 +1103,7 @@ defmodule Hermetic.Peer.Core do
         core
         | link: true,
           conn: core.conn + 1,
+          dial_error: nil,
           version: done.version,
           their_hello: done.their_hello,
           their_frame: done.max_frame_bytes,
@@ -1066,7 +1126,11 @@ defmodule Hermetic.Peer.Core do
         receiving: Casts.receiver(core.limits.max_casts, core.limits.max_cast_bytes),
         refusals: 0,
         failures: 0,
-        no_revision: false
+        no_revision: false,
+        bytes_in: 0,
+        bytes_out: 0,
+        pinged_at: nil,
+        rtt: nil
     }
     |> here()
     |> tell(:up)
@@ -1087,7 +1151,10 @@ defmodule Hermetic.Peer.Core do
   defp retry(core) do
     {min, max} = core.limits.backoff
     {rand, seed} = :rand.uniform_s(core.rand)
-    wait = Backoff.wait(core.attempt, min, max, rand)
+    # Counted from 1, so the first wait after a drop is already spread
+    # from `min` to twice it: clients that lost the same server at once
+    # do not all come back after exactly `min`.
+    wait = Backoff.wait(core.attempt + 1, min, max, rand)
     emit(%{core | attempt: core.attempt + 1, rand: seed}, {:start_timer, :connect, wait})
   end
 
@@ -1116,7 +1183,7 @@ defmodule Hermetic.Peer.Core do
 
     core =
       if core.status == :up do
-        core
+        %{core | last_down: reason}
         |> log(:debug, "hermetic: #{core.name}: connection ended: #{inspect(reason)}")
         |> hand_back()
         |> tell(status)
@@ -1143,6 +1210,8 @@ defmodule Hermetic.Peer.Core do
         deadline: core.deadline and not core.arriving,
         awaiting: nil,
         running: Running.new(core.running.limit),
+        running_bytes: 0,
+        pinged_at: nil,
         cast_clock: nil,
         writer: writer,
         outbox: if(writer, do: core.outbox),
@@ -1205,7 +1274,7 @@ defmodule Hermetic.Peer.Core do
 
     core =
       if core.status == :up do
-        core
+        %{core | last_down: reason}
         |> hand_back()
         |> tell(:down)
         |> telemetry(:connection, [:down, reason])
@@ -1232,6 +1301,7 @@ defmodule Hermetic.Peer.Core do
         receiving: nil,
         cast_clock: nil,
         running: Running.new(core.running.limit),
+        running_bytes: 0,
         syncs: %{}
     }
   end
@@ -1266,7 +1336,7 @@ defmodule Hermetic.Peer.Core do
   end
 
   # A handler of the other side's call, started with its deadline.
-  defp run(core, ref, name, message, left) do
+  defp run(core, ref, name, message, left, size) do
     handler = core.next_handler
     core = emit(core, {:start_handler, handler, ref, name, message})
     limit = core.limits.call_timeout
@@ -1279,9 +1349,23 @@ defmodule Hermetic.Peer.Core do
     %{
       core
       | next_handler: handler + 1,
-        running: Running.start(core.running, ref, handler, {name, tell?})
+        running_bytes: core.running_bytes + size,
+        running: Running.start(core.running, ref, handler, {name, tell?, size})
     }
   end
+
+  # A call this side ran, or stopped, is out of `running`: its bytes too.
+  defp ran(core, {_name, _tell?, size}), do: %{core | running_bytes: core.running_bytes - size}
+
+  # The other side's call is turned away at `limit`: its caller is told
+  # `{:remote, :busy}`.
+  defp turned_away_busy(core, ref, limit) do
+    core |> send_frame({:fail, ref, :busy}) |> telemetry(:busy, [:call_in, limit])
+  end
+
+  # This side's call, cast or sync was not sent, at `limit`.
+  defp busy(core, from, what, limit),
+    do: core |> reply(from, {:error, :busy}) |> telemetry(:busy, [what, limit])
 
   defp stop_deadline(core, handler), do: emit(core, {:cancel_timer, {:handler_timeout, handler}})
 
@@ -1386,6 +1470,22 @@ defmodule Hermetic.Peer.Core do
     )
   end
 
+  # A cast this side sent, from the frame it went as.
+  defp read_back(frame) do
+    {:ok, {:cast, _seq, message}} = Codec.decode(frame)
+    message
+  end
+
+  # A pong: the other side has answered the last ping. Pongs answer pings
+  # one for one, and a ping goes only every heartbeat, so this one is the
+  # answer to it; how long it took is the round trip, the time queued
+  # behind other frames, each way, included.
+  defp ponged(%{pinged_at: nil} = core), do: core
+  defp ponged(core), do: %{core | rtt: core.last_heard - core.pinged_at, pinged_at: nil}
+
+  # On each heartbeat of a connection that is up: what it holds now.
+  defp stats(core, now), do: telemetry(core, :stats, [info(core, now)])
+
   defp beat(core, kind) do
     {handled, receiving} = Casts.heartbeat(core.receiving)
     send_frame(%{core | receiving: receiving}, {kind, core.sending.next, handled})
@@ -1400,11 +1500,15 @@ defmodule Hermetic.Peer.Core do
   defp hand_back(core) do
     core = answer_syncs(core, core.syncs, {:error, :interrupted})
 
+    # Kept as the frames they went as (on({:request, _, {:cast, ...}})):
+    # each is read back, as this side wrote it.
     case Casts.unacknowledged(core.sending) do
       [] ->
         core
 
-      casts ->
+      frames ->
+        casts = :lists.map(&read_back/1, frames)
+
         core |> tell({:unacknowledged, casts}) |> telemetry(:unacknowledged, [length(casts)])
     end
   end
@@ -1464,8 +1568,12 @@ defmodule Hermetic.Peer.Core do
   # them). Queued whatever the limit: a call or cast asks room?/2 first;
   # what must go anyway, past twice the limit, ends the connection.
   defp push(%{writer: true, outbox: outbox} = core, envelope, bytes) do
-    outbox = Outbox.queued(outbox, byte_size(bytes))
-    core = emit(%{core | outbox: outbox}, {:send, envelope, bytes})
+    size = byte_size(bytes)
+    outbox = Outbox.queued(outbox, size)
+
+    core =
+      emit(%{core | outbox: outbox, bytes_out: core.bytes_out + size}, {:send, envelope, bytes})
+
     if Outbox.over?(outbox), do: emit(core, :outbox_over), else: core
   end
 
@@ -1479,8 +1587,16 @@ defmodule Hermetic.Peer.Core do
 
   # What an event says of the connection it is about, as it was when the
   # event happened: a connection that has ended has let go of its `version`.
+  # `up_at` too, for how long a connection that ended was up.
   defp telemetry(core, event, args) do
-    meta = %{name: core.name, role: core.role, id: core.id, version: core.version}
+    meta = %{
+      name: core.name,
+      role: core.role,
+      id: core.id,
+      version: core.version,
+      up_at: core.up_at
+    }
+
     emit(core, {:telemetry, event, meta, args})
   end
 

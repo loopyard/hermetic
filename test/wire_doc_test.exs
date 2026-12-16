@@ -594,6 +594,7 @@ defmodule Hermetic.WireDocTest do
         rand: :rand.seed_s(:exsss, {1, 2, 3}),
         max_waiting: 10,
         max_calls: 2,
+        max_call_bytes: 1_000_000,
         max_casts: 1_000,
         max_cast_bytes: 16_777_216,
         max_send_queue: 1_000_000,

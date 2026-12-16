@@ -133,9 +133,42 @@ defmodule Hermetic do
           | :failed
           | :not_understood
           | {:invalid, term()}
-  @typedoc "What `info/1` gives of a running peer."
+  @typedoc """
+  What `info/1` gives of a running peer. Counts and bytes are of the
+  connection it has now (0, or nil, when it has none) unless said.
+
+    * `status`: what `watch/1` says. `phase`: where it is in more detail:
+      `:connecting`, `:backing_off` (a client waiting to dial again),
+      `:waiting` and `:handshaking` (a server before its handshake is
+      done), `:arriving` (a server whose client has not yet said it is
+      there), `:up`, `:lingering` (a server replaced, until its client
+      has read so), `:replaced`, `:stopping`, `:draining`, `:stopped`.
+    * `role`, `link`, `id`, `protocol`, `version`, `hello`: who and what.
+    * `pending`: calls this side waits on answers for. `running`: the
+      other side's calls this side's handler runs, and `running_bytes`
+      their bytes as they came (held to `max_calls:` and
+      `max_call_bytes:`). `syncs`: callers waiting in `sync/2`.
+    * `unacknowledged` and `unacknowledged_bytes`: casts sent and not yet
+      said handled by the other side, held to `cast_window` (`%{casts:,
+      bytes:}`, the smaller of the two sides' `max_casts:` and
+      `max_cast_bytes:`). `unhandled`: the other side's casts not yet
+      handled here.
+    * `send_queue`: bytes handed to the writer and not yet written (held
+      to `max_send_queue_bytes:`).
+    * `bytes_in` and `bytes_out`: frames read and written.
+    * `quiet_ms`: since the other side was last heard. `up_ms`: since the
+      connection came up. `rtt_ms`: how long the last ping took to be
+      answered, the time queued behind other frames each way included;
+      nil until one has.
+    * Over the life of the peer: `connections`, how many it has had (a
+      client's reconnects are one less); `failed_dials`, a client's dials
+      that failed since it was last up; `last_down`, why the last
+      connection ended; `dial_error`, why the last dial failed, until one
+      succeeds.
+  """
   @type info :: %{
           status: :up | :down | :replaced,
+          phase: atom(),
           role: :client | :server,
           link: Hermetic.Transport.kind(),
           id: term(),
@@ -144,9 +177,35 @@ defmodule Hermetic do
           hello: map() | nil,
           pending: non_neg_integer(),
           running: non_neg_integer(),
+          running_bytes: non_neg_integer(),
+          syncs: non_neg_integer(),
           unacknowledged: non_neg_integer(),
+          unacknowledged_bytes: non_neg_integer(),
+          cast_window: %{casts: pos_integer(), bytes: pos_integer()} | nil,
+          unhandled: non_neg_integer(),
           send_queue: non_neg_integer(),
-          quiet_ms: integer()
+          bytes_in: non_neg_integer(),
+          bytes_out: non_neg_integer(),
+          quiet_ms: integer(),
+          up_ms: non_neg_integer() | nil,
+          rtt_ms: non_neg_integer() | nil,
+          connections: non_neg_integer(),
+          failed_dials: non_neg_integer(),
+          last_down: term(),
+          dial_error: term()
+        }
+  @typedoc "What `listener_info/1` gives of a running listener."
+  @type listener_info :: %{
+          address: Hermetic.Transport.where(),
+          link: Hermetic.Transport.kind(),
+          protocol: String.t(),
+          peers: non_neg_integer(),
+          handshakes: non_neg_integer(),
+          max_peers: pos_integer(),
+          max_handshakes: pos_integer(),
+          max_peers_per_address: pos_integer(),
+          accepted: non_neg_integer(),
+          turned_away: non_neg_integer()
         }
   @typedoc "What `watch/1` sends, after the reference it gave."
   @type event :: :up | :down | :replaced | {:unacknowledged, [message()]}
@@ -356,11 +415,15 @@ defmodule Hermetic do
   @doc """
   What a running peer knows of itself: `{:ok, info}`, with its status,
   id, its `protocol:` and the `version:` of it the two sides speak (the
-  highest both listed; nil while not connected), their hello, calls
-  waiting, and
-  `link:`, what carries it (`:memory`, `:local`, `:tcp`, `:tls`), so an
-  application can show which peers share its BEAM, its machine, or
-  neither.
+  highest both listed; nil while not connected), their hello, `link:`,
+  what carries it (`:memory`, `:local`, `:tcp`, `:tls`), and what the
+  connection holds: calls waiting and running, casts not acknowledged
+  and their window, the send queue, bytes in and out, when the other
+  side was last heard, the last round trip, and how many times it has
+  connected and why it last went down. See `t:info/0` for each.
+
+  It is read from what the peer holds already, so it is cheap enough to
+  poll; `connections/2` asks every peer of a listener at once.
 
   A peer that is not running is `{:error, :disconnected}`; one too busy
   to answer within 5 seconds is `{:error, :timeout}`.
@@ -374,6 +437,85 @@ defmodule Hermetic do
       {:error, :interrupted} -> {:error, :disconnected}
       {:error, reason} -> {:error, reason}
       info -> {:ok, info}
+    end
+  end
+
+  @doc """
+  Every connection a listener has, and what each knows of itself:
+  `[{pid, {:ok, info}}]`, one for each of its peers, whatever it is
+  doing (in its handshake, up, or lingering after it was replaced). For
+  a page that shows a server's connections, polled:
+
+      for {pid, {:ok, info}} <- Hermetic.connections(Coffee.Shops) do
+        {info.id, info.phase, info.pending, info.send_queue, info.quiet_ms}
+      end
+
+  Each peer is asked at once, and none waits on another: the whole takes
+  no longer than `timeout` (1 second), however many there are. A peer
+  too busy to answer in that time is `{pid, {:error, :timeout}}`, which
+  is worth showing: it is the one stuck. One that ended meanwhile is
+  left out. None for a listener that is not running; never exits.
+  """
+  @spec connections(listener(), timeout()) :: [{pid(), {:ok, info()} | {:error, :timeout}}]
+  def connections(listener, timeout \\ 1_000) do
+    {_by, wait} = deadline(timeout)
+    until = if wait == :infinity, do: :infinity, else: {:abs, now() + timeout}
+
+    listener
+    |> Listener.all_peers()
+    |> Enum.map(&{&1, :gen_server.send_request(&1, :info)})
+    |> Enum.flat_map(fn {pid, request} ->
+      case :gen_server.receive_response(request, until) do
+        {:reply, info} -> [{pid, {:ok, info}}]
+        :timeout -> [{pid, {:error, :timeout}}]
+        {:error, _gone} -> []
+      end
+    end)
+  end
+
+  @doc """
+  What a listener knows of itself: `{:ok, info}`, with where it listens
+  (`address:`, as `address/1` gives it) and over what (`link:`), its
+  `protocol:`, how many `peers:` it runs now and how many of them are
+  in their `handshakes:`, its limits (`max_peers:`, `max_handshakes:`,
+  `max_peers_per_address:`), and how many connections it has `accepted:`
+  and `turned_away:` (at a limit) since it started.
+
+  `{:error, :disconnected}` for a listener that is not running, or too
+  busy to answer within 5 seconds.
+
+      iex> Hermetic.listener_info(:no_listener)
+      {:error, :disconnected}
+  """
+  @spec listener_info(listener()) :: {:ok, listener_info()} | {:error, :disconnected}
+  def listener_info(listener) do
+    case Listener.info(listener, 5_000) do
+      nil -> {:error, :disconnected}
+      info -> {:ok, info}
+    end
+  end
+
+  @doc """
+  Close `peer`'s connection, as if the network had dropped it, and leave
+  it free to come back: a client dials again after its backoff, and a
+  listener's peer stops, so its client dials again. What a dropped
+  connection does happens: calls waiting are `:interrupted`, casts not
+  acknowledged are handed back, watchers hear `:down`, and the
+  connection's `:reason` is `:kicked`. To keep it from coming back,
+  refuse it in `authenticate:` first (see docs/operations.md).
+
+  `:ok`; `{:error, :disconnected}` for a peer that is not connected, or
+  not running. A listener's peer is named by its id as
+  `{:via, Hermetic.Listener, {listener, id}}`:
+
+      iex> Hermetic.kick({:via, Hermetic.Listener, {:no_listener, "main-street"}})
+      {:error, :disconnected}
+  """
+  @spec kick(peer()) :: :ok | {:error, :disconnected}
+  def kick(peer) do
+    case safely(fn -> GenServer.call(peer, :kick) end) do
+      :ok -> :ok
+      {:error, _} -> {:error, :disconnected}
     end
   end
 
