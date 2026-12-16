@@ -2,6 +2,20 @@
 
 For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first parts are what changed since revision 5 without changing the wire; then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
 
+## A listener's budget (no wire change)
+
+The wire is unchanged: upgrade either end first ([#48](https://github.com/loopyard/hermetic/issues/48)). Nothing to change in your code unless your listener holds more than a gigabyte of its clients' calls and casts at once.
+
+| Before | Now |
+|---|---|
+| Each connection held to its own `max_call_bytes` and `max_cast_bytes`, and nothing across them | All of a listener's connections held together to `max_listener_bytes:` (1 GB, or `max_call_bytes` + `max_cast_bytes` if that is more). Refused at start if smaller than `max_frame_bytes` |
+| A call past `max_call_bytes` was `{:remote, :busy}` | So is one past `max_listener_bytes`, on whichever connection it comes |
+| A cast within its window was always taken | One that would take the listener past `max_listener_bytes` closes its connection (`:overloaded` on the server; the client sees the link close), and its client is given its unacknowledged casts back, as at any drop |
+| `Hermetic.listener_info/1` | also `held_bytes:` and `max_listener_bytes:` |
+| A frame of any shape up to `max_frame_bytes` was decoded by the connection's process | One over 64 KB that is not a tuple of atoms, integers and binaries closes the connection as `:not_an_envelope`, undecoded. A peer running Hermetic never sends one |
+
+Loopyard's server, with 96 MB frames and 1,000 peers, gets 1 GB: ten 96 MB calls or casts in flight across all its runners at once. If it needs more, set `max_listener_bytes:` to what the machine can hold, with docs/operations.md's arithmetic (decoded, a message can be up to 16 times its bytes).
+
 ## Big messages cost their own process (no wire change)
 
 The wire is unchanged: upgrade either end first ([#68](https://github.com/loopyard/hermetic/issues/68), [#69](https://github.com/loopyard/hermetic/issues/69), [#74](https://github.com/loopyard/hermetic/issues/74)). Nothing to change in your code. What moved: a message is checked and encoded in the process that calls `Hermetic.call/3` or `cast/3`, a call's message is decoded in its handler's process and its reply encoded there, a cast is decoded in the inbox, and a reply in its caller. The connection's process only frames bytes and keeps its limits, so one big message no longer holds up every other call on the connection, nor its heartbeats.

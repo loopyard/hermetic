@@ -68,6 +68,7 @@ defmodule Hermetic.LayersTest do
     Hermetic.Handshake,
     Hermetic.Listener,
     Hermetic.Listener.Acceptor,
+    Hermetic.Listener.Budget,
     Hermetic.Listener.Registrar,
     Hermetic.Client,
     Hermetic.Options,
