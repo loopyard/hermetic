@@ -82,7 +82,8 @@ defmodule Hermetic.Handler do
 
   @doc """
   Answers a call. What it returns is the caller's `{:ok, reply}`, and has
-  to be plain data, or the caller gets `{:error, :bad_reply}`.
+  to be plain data and fit in a frame the caller reads (its
+  `max_frame_bytes:`), or the caller gets `{:error, :bad_reply}`.
   """
   @callback handle_call(message :: term(), peer()) :: term()
 

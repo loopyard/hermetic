@@ -171,11 +171,11 @@ defmodule Hermetic.Round2ProtocolTest do
       _client = dial(port, secret: @secret)
 
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
-      {:ok, {:hello, 5, _name, versions, _nonce}} = Wire.recv_term(s)
+      {:ok, {:hello, <<5::32>>, _name, versions, <<1_048_576::32>>, _nonce}} = Wire.recv_term(s)
 
       welcome =
-        {:welcome, 1, versions, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32),
-         junk(65_000)}
+        {:welcome, 5, <<5::32>>, 1, versions, <<1_048_576::32>>, :erlang.term_to_binary(%{}),
+         :crypto.strong_rand_bytes(32), junk(65_000)}
 
       frame = :erlang.term_to_binary(welcome)
       assert byte_size(frame) <= 65_536
@@ -183,7 +183,9 @@ defmodule Hermetic.Round2ProtocolTest do
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
 
       blown_up =
-        for {:welcome, _, _, _, _, mac} <- decoded(), is_list(mac), do: bytes_in_memory(mac)
+        for {:welcome, 5, <<5::32>>, _, _, <<1_048_576::32>>, _, _, mac} <- decoded(),
+            is_list(mac),
+            do: bytes_in_memory(mac)
 
       assert blown_up == [],
              "the client decoded an unproven server's #{byte_size(frame)}-byte welcome, " <>
@@ -211,7 +213,10 @@ defmodule Hermetic.Round2ProtocolTest do
 
       s = Wire.open(port)
       :ok = Wire.send_term(s, Wire.hello("greeting"))
-      {:ok, {:welcome, 1, _versions, server_hello, _nonce, server_mac}} = Wire.recv_term(s)
+
+      {:ok,
+       {:welcome, 5, <<5::32>>, 1, _versions, <<1_048_576::32>>, server_hello, _nonce, server_mac}} =
+        Wire.recv_term(s)
 
       # The server's proof over its own hello, as is; and over the bytes a
       # client would send, which it never made a proof of.
@@ -242,7 +247,10 @@ defmodule Hermetic.Round2ProtocolTest do
 
       s = Wire.open(port)
       :ok = Wire.send_term(s, Wire.hello("greeting"))
-      assert {:ok, {:welcome, 1, versions, hello, _nonce, _mac}} = Wire.recv_term(s)
+
+      assert {:ok, {:welcome, 5, <<5::32>>, 1, versions, <<1_048_576::32>>, hello, _nonce, _mac}} =
+               Wire.recv_term(s)
+
       assert Wire.unpack(versions) == [1, 3]
       assert :erlang.binary_to_term(hello) == %{site: "secret-site"}
     end

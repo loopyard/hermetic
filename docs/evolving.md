@@ -21,7 +21,7 @@ gives it as `:version`. With no `versions:` a side speaks `[1]`.
 | list a version in common | they connect, at the highest one in common |
 | list none in common | the listener refuses the client: `:no_common_version` |
 | give different names | the listener refuses the client: `:wrong_protocol` |
-| are on different handshake revisions of Hermetic itself | refused: `:handshake` |
+| speak no handshake revision of Hermetic itself in common | refused: `:handshake`, and the client's log says, once and as a warning, which end is the older and has to be upgraded. Each side says the revisions it speaks and the two use the highest in common, so this happens only between builds too far apart to share one |
 
 A refused client's watch stays `:down` and it keeps dialing at its
 backoff. The reason is in the listener's `[:hermetic, :refused]`

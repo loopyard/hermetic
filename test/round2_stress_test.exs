@@ -344,7 +344,8 @@ defmodule Hermetic.Round2StressTest do
           {:ok, t} = Transport.connect(:memory, nil, nil, [address: at], 1_000)
 
           big =
-            {:hello, 5, "round2", :binary.copy("x", 200_000), :crypto.strong_rand_bytes(32)}
+            {:hello, <<5::32>>, "round2", :binary.copy("x", 200_000), <<1_048_576::32>>,
+             :crypto.strong_rand_bytes(32)}
 
           :ok = Transport.send(t, :erlang.term_to_binary(big))
 

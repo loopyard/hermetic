@@ -40,7 +40,15 @@ defmodule Hermetic.PeerCorePropertyTest do
 
   alias Hermetic.{Calls, Codec, Outbox, Running}
   alias Hermetic.Peer.Core
-  @done %{version: 1, their_hello: %{}, window: {4, 400}, id: :shop, assigns: %{}}
+
+  @done %{
+    version: 1,
+    their_hello: %{},
+    window: {4, 400},
+    max_frame_bytes: 1_048_576,
+    id: :shop,
+    assigns: %{}
+  }
   @some %{@done | version: 2}
 
   defp config(role, a) do

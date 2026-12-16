@@ -127,7 +127,7 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `send_timeout` | `dead_after_ms` (45 s) | A write the other side doesn't take is given up, and the connection ends |
 | `call_handler_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
 | `cast_handler_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
-| `max_frame_bytes` | 1 MB | The connection is closed |
+| `max_frame_bytes` | 1 MB | The connection is closed. Each side tells the other its limit in the handshake, so a peer running Hermetic doesn't get there: its `call/3` or `cast/3` of more than this side reads returns `{:invalid, :too_big}`, and its reply of more is `:bad_reply` to the caller here |
 | `shutdown_grace_ms` | 5 s | Handlers still running at a stop are killed |
 
 Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.

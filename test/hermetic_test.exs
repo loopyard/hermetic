@@ -285,16 +285,24 @@ defmodule HermeticTest do
     test "a hello that isn't one is refused" do
       {_, port, _} = listen()
       nonce = <<0::256>>
-      assert {_, {:refused, :not_a_hello}} = raw(port, first: {:hello, 5, "demo", 123, nonce})
+
+      assert {_, {:refused, :not_a_hello}} =
+               raw(port, first: {:hello, <<5::32>>, "demo", 123, <<1_048_576::32>>, nonce})
+
       # Versions out of order, none, or more than 32 of them.
       assert {_, {:refused, :not_a_hello}} =
-               raw(port, first: {:hello, 5, "demo", <<2::32, 1::32>>, nonce})
+               raw(port,
+                 first: {:hello, <<5::32>>, "demo", <<2::32, 1::32>>, <<1_048_576::32>>, nonce}
+               )
 
-      assert {_, {:refused, :not_a_hello}} = raw(port, first: {:hello, 5, "demo", <<>>, nonce})
+      assert {_, {:refused, :not_a_hello}} =
+               raw(port, first: {:hello, <<5::32>>, "demo", <<>>, <<1_048_576::32>>, nonce})
 
       assert {_, {:refused, :not_a_hello}} =
                raw(port,
-                 first: {:hello, 5, "demo", Hermetic.Test.Wire.pack(Enum.to_list(1..33)), nonce}
+                 first:
+                   {:hello, <<5::32>>, "demo", Hermetic.Test.Wire.pack(Enum.to_list(1..33)),
+                    <<1_048_576::32>>, nonce}
                )
 
       assert {_, {:refused, :handshake}} = raw(port, first: {:hello, 1, "demo", [], nonce})

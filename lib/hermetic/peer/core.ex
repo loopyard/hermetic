@@ -177,6 +177,12 @@ defmodule Hermetic.Peer.Core do
       # as the handshake chose it; nil while there is none.
       version: nil,
       their_hello: nil,
+      # The largest frame the other side said it reads (`max_frame_bytes:`
+      # there), in the handshake: nothing bigger is sent.
+      their_frame: nil,
+      # Told once, while it stays so, that the server speaks no revision
+      # of the handshake this side does.
+      no_revision: false,
       id: nil,
       assigns: config.assigns,
       # Messages refused on this connection, and handlers of this side's
@@ -314,6 +320,16 @@ defmodule Hermetic.Peer.Core do
 
   defp on({:not_connected, {:refused, :replaced}}, core) do
     replaced(%{core | dialing: false})
+  end
+
+  # The server speaks none of this side's handshake revisions: one end
+  # has to be upgraded, and no redial will change that. Said once, where
+  # whoever runs this side reads it, and then dialed again like any other
+  # failure, for when the other end is the one that moves.
+  defp on({:not_connected, {:no_common_revision, _theirs, hint}}, %{no_revision: false} = core) do
+    %{core | dialing: false, no_revision: true}
+    |> log(:warning, "hermetic: #{core.name}: could not connect: #{hint}")
+    |> retry()
   end
 
   defp on({:not_connected, reason}, core) do
@@ -541,6 +557,7 @@ defmodule Hermetic.Peer.Core do
         with {:ok, ref} <- Calls.next(core.calls),
              envelope = {:call, ref, message, if(left != :infinity, do: left)},
              frame = Codec.encode(envelope),
+             :ok <- fits(core, byte_size(frame)),
              true <- Outbox.room?(core.outbox, byte_size(frame)) do
           core = push(core, envelope, frame)
           timed? = left != :infinity
@@ -556,6 +573,9 @@ defmodule Hermetic.Peer.Core do
           core = %{core | calls: Calls.asked(core.calls, ref, who, kept)}
           telemetry(core, :call_start, [name, ref, now])
         else
+          # Bigger than any frame the other side reads: it could never
+          # be sent.
+          {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
           # `max_waiting:` calls wait for answers already, or the writer
           # holds `max_send_queue:` bytes not yet written: not sent.
           _busy -> reply(core, from, {:error, :busy})
@@ -611,7 +631,8 @@ defmodule Hermetic.Peer.Core do
         frame = Codec.encode(envelope)
         size = byte_size(frame)
 
-        with {:ok, seq} <- Casts.next(core.sending, size),
+        with :ok <- fits(core, size),
+             {:ok, seq} <- Casts.next(core.sending, size),
              true <- Outbox.room?(core.outbox, size) do
           core = push(core, envelope, frame)
           reply(%{core | sending: Casts.sent(core.sending, seq, message, size)}, from, :ok)
@@ -621,7 +642,8 @@ defmodule Hermetic.Peer.Core do
           # nothing more is sent until the other side catches up.
           {:error, :busy} -> reply(core, from, {:error, :busy})
           false -> reply(core, from, {:error, :busy})
-          # Bigger than the whole byte window: it could never be sent.
+          # Bigger than the whole byte window, or than any frame the
+          # other side reads: it could never be sent.
           {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
         end
 
@@ -751,7 +773,7 @@ defmodule Hermetic.Peer.Core do
 
       {{_ref, _kept}, running} ->
         core = stop_deadline(%{core | running: running}, handler)
-        core = if core.status == :up, do: send_frame(core, frame), else: core
+        core = if core.status == :up, do: answer(core, frame), else: core
         complain(core, complaint)
     end
   end
@@ -1022,6 +1044,7 @@ defmodule Hermetic.Peer.Core do
           conn: core.conn + 1,
           version: done.version,
           their_hello: done.their_hello,
+          their_frame: done.max_frame_bytes,
           sending: sender(core, done.window)
       },
       :arm
@@ -1040,7 +1063,8 @@ defmodule Hermetic.Peer.Core do
         outbox: Outbox.new(core.limits.max_send_queue),
         receiving: Casts.receiver(core.limits.max_casts, core.limits.max_cast_bytes),
         refusals: 0,
-        failures: 0
+        failures: 0,
+        no_revision: false
     }
     |> here()
     |> tell(:up)
@@ -1392,6 +1416,47 @@ defmodule Hermetic.Peer.Core do
     do: Casts.sender(min(count, core.limits.max_casts), min(bytes, core.limits.max_cast_bytes))
 
   defp send_frame(core, envelope), do: push(core, envelope, Codec.encode(envelope))
+
+  # Whether a frame of `size` bytes is one the other side reads: it said
+  # its largest in the handshake.
+  defp fits(%{their_frame: most}, size) when is_integer(most) and size > most,
+    do: {:error, :too_big}
+
+  defp fits(_core, _size), do: :ok
+
+  # A handler's answer to a call. A reply bigger than any frame its
+  # caller reads would close the connection there: the caller is told the
+  # reply was a bad one instead, and this side's log says why, once a
+  # connection.
+  defp answer(core, {:reply, ref, _reply} = envelope) do
+    frame = Codec.encode(envelope)
+
+    case fits(core, byte_size(frame)) do
+      :ok ->
+        push(core, envelope, frame)
+
+      {:error, :too_big} ->
+        core = send_frame(core, {:fail, ref, :bad_reply})
+
+        core =
+          if core.failures == 0 do
+            log(
+              core,
+              :error,
+              "hermetic: #{inspect(core.handler)}: a reply of #{byte_size(frame)} bytes is more " <>
+                "than the other side reads in a frame (its max_frame_bytes: " <>
+                "#{core.their_frame}); its caller is told :bad_reply" <>
+                "\n(any more failures on this connection are not logged)"
+            )
+          else
+            core
+          end
+
+        %{core | failures: core.failures + 1}
+    end
+  end
+
+  defp answer(core, envelope), do: send_frame(core, envelope)
 
   # Handed to the writer, in the order made: what is on the wire is in the
   # order the peer made it (casts are numbered, and a heartbeat counts

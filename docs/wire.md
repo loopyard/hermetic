@@ -2,7 +2,8 @@
 
 This page is for someone writing a second Hermetic peer, in Elixir or
 in another language, without reading Hermetic's code. It describes
-handshake revision 5. Every byte string
+handshake revision 5, the first whose peers say which revisions they
+speak, so that a later one can be deployed one end at a time. Every byte string
 and every frame shape on it is checked against the code by
 `test/wire_doc_test.exs`, so if the wire changes and this page doesn't,
 CI fails.
@@ -23,9 +24,12 @@ Two things to know first:
 ```text
 client                                              server
   |  TLS 1.3 handshake (transport :ssl)               |
-  |-- {:hello, 5, protocol, versions, nonce} -------->|  read as bytes; picks a version
-  |<- {:welcome, version, versions, hello, nonce, proof}  or {:refused, reason}
-  |   check proof and the pick; only then decode the server's hello
+  |-- {:hello, revisions, protocol, versions, max_frame, nonce} ->|
+  |                                                   |  read as bytes; picks a revision and a version
+  |<- {:welcome, revision, revisions, version, versions, max_frame, hello, nonce, proof}
+  |                                                   |  or {:refused, reason}
+  |                                                   |  or {:refused, :handshake, revisions}
+  |   check proof and both picks; only then decode the server's hello
   |-- {:proof, proof, payload} ---------------------->|  check proof; then decode
   |<- {:ready, payload, proof} -----------------------|  or {:refused, reason}
   |                                                   |  or {:refused, :replaced, proof}
@@ -55,10 +59,13 @@ read: the receiver closes the connection without sending anything.
 | From connecting until the handshake is done | `max_hello_bytes`, 65,536 bytes | each side, for what it reads |
 | From `:ready` on (the server: from sending it, the client: from reading it) | `max_frame_bytes`, 1,048,576 bytes | each side, for what it reads |
 
-Neither cap is sent to the other side. The two sides must be configured
-alike: a frame within the sender's `max_frame_bytes` and over the receiver's
-closes the connection. During the handshake the only things of any
-size are the two hellos, so each must fit under `max_hello_bytes`.
+Each side says its `max_frame_bytes` in the handshake, the client in
+`hello` and the server in `welcome`, and a sender holds itself to what
+the other side said: it never sends a frame the receiver would close the
+connection on (see "A sender keeps within the other side's frame"). The
+two need not be configured alike. `max_hello_bytes` is not sent: during
+the handshake the only things of any size are the two hellos, so each
+must fit under 65,536 bytes unless both ends are known to take more.
 
 What else closes a connection: there is no goodbye frame. A peer just
 closes the socket. It does so on a frame it refuses (see "What a
@@ -172,6 +179,64 @@ A worked example, `{:ok, -1, "hi", [1.5], %{"b" => true, "a" => nil}}`:
 62610000000474727565
 ```
 
+## Each side says the revisions of the wire it speaks
+
+A **revision** is a number for this page: the handshake's frames and
+what is said after it. This page is revision 5. A change that an older
+peer could misread gets the next number, and a build may speak more than
+one. On the wire a list of revisions is one binary: each revision as 4
+bytes, big-endian, unsigned, the smallest first, each bigger than the
+one before, 1 to 8 of them, each from 1 to 2,147,483,647. What a build
+of today says:
+
+```vector revisions.example
+00000005
+```
+
+The client says its revisions in `hello`. The server picks the highest
+one in both lists and says it, with its own list, in `welcome`. The
+client works the pick out again from the two lists and refuses a welcome
+that says anything else (`:wrong_revision`). Both lists and the pick are
+in the transcript T, so under a secret no one between the two can take
+the newest revision out of a list to make them speak an older one.
+
+Two things hold in every revision, so that two builds with no revision
+in common can still tell each other so:
+
+| Always | What it is |
+|---|---|
+| A hello starts `{:hello, revisions, ...` | a tuple of 2 to 16 elements: the atom `hello`, then the list of revisions as above |
+| `{:refused, :handshake, revisions}` | what a server with none of the client's revisions answers: its own list |
+
+```vector frame.refused.handshake
+836803770772656675736564770968616e647368616b656d0000000400000005
+```
+
+Everything else on this page belongs to revision 5. No proof covers that
+refusal: with no revision in common there is no transcript to prove it
+over. So a client takes it as a failed dial, like any other, and dials
+again at its backoff. What it is for is whoever runs the client: Hermetic
+logs once, as a warning, which revisions each end speaks and which end
+is the older and has to be upgraded. That sentence is made on the client
+from the numbers; nothing the other end wrote is shown as text.
+
+A client writes its hello before it knows which revision will be picked.
+So a later revision may add fields to a hello only at its end, and a
+server reads the fields of the revision it picks and leaves the rest
+unread. A revision 5 server takes this hello, from a client that speaks
+5 and 6 and whose revision 6 added a seventh field:
+
+```vector frame.hello.later
+836807770568656c6c6f6d0000000800000005000000066d0000000474696e79
+6d0000000800000001000000026d00000004001000006d000000201111111111
+1111111111111111111111111111111111111111111111111111116d00000004
+6d6f7265
+```
+
+A hello of revision 4 or before said one revision, as an integer where
+the list is now. A server answers it `{:refused, :handshake}`, bare,
+which is what those revisions know.
+
 ## A protocol is a name and the versions each side speaks
 
 Two applications agree on what they say to each other outside Hermetic:
@@ -228,11 +293,12 @@ A receiver that has no clause for a message it was sent says so: see
 <!-- frames: handshake -->
 | Frame | From | Fields |
 |---|---|---|
-| `{:hello, revision, protocol, versions, nonce}` | client | `revision` is `5`; `protocol` the protocol's name, 1 to 255 bytes; `versions` the client's versions, 4 to 128 bytes; `nonce` 32 random bytes |
-| `{:welcome, version, versions, hello, nonce, proof}` | server | `version` the one picked, an integer; `versions` the server's versions, 4 to 128 bytes; `hello` the ETF bytes of the server's hello; `nonce` 32 random bytes; `proof` label `server` |
+| `{:hello, revisions, protocol, versions, max_frame, nonce}` | client | `revisions` the client's revisions, 4 to 32 bytes; `protocol` the protocol's name, 1 to 255 bytes; `versions` the client's versions, 4 to 128 bytes; `max_frame` the largest frame the client reads after the handshake, 4 bytes, big-endian, unsigned, never 0; `nonce` 32 random bytes |
+| `{:welcome, revision, revisions, version, versions, max_frame, hello, nonce, proof}` | server | `revision` the one picked, an integer; `revisions` the server's revisions, 4 to 32 bytes; `version` the one picked, an integer; `versions` the server's versions, 4 to 128 bytes; `max_frame` the largest frame the server reads, as in `hello`; `hello` the ETF bytes of the server's hello; `nonce` 32 random bytes; `proof` label `server` |
 | `{:proof, proof, payload}` | client | `proof` label `client`; `payload` the ETF bytes of the client's payload below |
 | `{:ready, payload, proof}` | server | `payload` the ETF bytes of the server's payload below; `proof` label `ready` |
 | `{:refused, reason}` | server | `reason` an atom (see "Reasons on the wire") |
+| `{:refused, :handshake, revisions}` | server | `revisions` the server's revisions, 4 to 32 bytes: it speaks none of the client's |
 | `{:refused, :replaced, proof}` | server | `proof` label `refused`: this run of the client was replaced |
 
 Every `proof` is a 32-byte binary, or the atom `nil` when the side has
@@ -267,49 +333,58 @@ nothing after the last field
 ```
 
 So a binary must be `6d`, never a bit string or a list, and a tuple must
-be `68`. The hello of a client that speaks versions 1 and 2 of `"tiny"`,
-with a nonce of 32 bytes of `0x11`:
+be `68`. The hello of a client that speaks revision 5, and versions 1
+and 2 of `"tiny"`, and reads frames of up to 1,048,576 bytes, with a
+nonce of 32 bytes of `0x11`:
 
 ```text
-83 68 05
+83 68 06
   77 05 68656c6c6f                         hello
-  61 05                                    5
+  6d 00000004 00000005                     revision 5
   6d 00000004 74696e79                     "tiny"
   6d 00000008 00000001 00000002            versions 1 and 2
+  6d 00000004 00100000                     max_frame, 1,048,576
   6d 00000020 1111...11                    nonce, 32 bytes
 ```
 
 ```vector frame.hello
-836805770568656c6c6f61056d0000000474696e796d00000008000000010000
-00026d0000002011111111111111111111111111111111111111111111111111
-11111111111111
+836806770568656c6c6f6d00000004000000056d0000000474696e796d000000
+0800000001000000026d00000004001000006d00000020111111111111111111
+1111111111111111111111111111111111111111111111
 ```
 
-The welcome's `version` is read as an `int` of that layout, which is
-why a version is at most 2,147,483,647.
+The welcome's `revision` and `version` are each read as an `int` of
+that layout, which is why neither is more than 2,147,483,647. A hello of
+exactly six elements has nothing after its last field; one of 7 to 16
+is read as far as its sixth (see "Each side says the revisions of the
+wire it speaks").
 
 ### The transcript T
 
-Every proof covers the same transcript, the canonical bytes of an
-8-tuple:
+Every proof covers the same transcript, the canonical bytes of a
+12-tuple:
 
 ```text
-T = canonical({5, protocol, client_versions, server_versions, version,
+T = canonical({revision, client_revisions, server_revisions,
+               protocol, client_versions, server_versions, version,
+               client_max_frame, server_max_frame,
                client_nonce, server_nonce, binding})
 ```
 
-`5` and `version` are integers. The two lists of versions are lists of
-integers, as each side said them (not the packed bytes). The rest are
-binaries. `binding` is the TLS exporter, or empty over TCP. The client's
-versions and nonce come before the server's, whichever side computes
+`revision` and `version` are the picks, integers. The lists of revisions
+and of versions are lists of integers, as each side said them (not the
+packed bytes), and each `max_frame` is an integer too. The rest are
+binaries. `binding` is the TLS exporter, or empty over TCP. What the
+client said comes before what the server said, whichever side computes
 it.
 
-Because the lists and the pick are in T, a proof made over one choice
-of versions holds for no other: someone in the middle who takes the
-newest version out of the client's hello, or rewrites the server's
+Because the lists and the picks are in T, a proof made over one choice
+of revision and version holds for no other: someone in the middle who
+takes the newest out of the client's hello, or rewrites the server's
 pick, makes the two sides compute different transcripts, and the next
-proof fails. Without a secret there are no proofs, and only the link
-(TLS) keeps the versions as they were sent.
+proof fails. The same goes for a `max_frame` changed on the way. Without
+a secret there are no proofs, and only the link (TLS) keeps all of these
+as they were sent.
 
 ### Each proof is an HMAC with a label
 
@@ -340,35 +415,47 @@ equal to the one it computes.
 
 The server:
 
-1. Reads the hello as bytes. Compressed: `:compressed`. A tuple of 2
-   to 8 elements starting `:hello` and a revision other than 5, whatever
-   follows: `:handshake`. Any other layout, or versions that are not a list of
-   versions: `:not_a_hello`. A name not its own: `:wrong_protocol`.
-2. Picks the highest version in both lists. None:
+1. Reads the start of the hello as bytes. Compressed: `:compressed`.
+   A tuple of 2 to 8 elements starting `:hello` and then an integer,
+   whatever follows (revision 4 and before): `:handshake`. Anything
+   else that does not start `{:hello, revisions`, or revisions that are
+   not a list of revisions: `:not_a_hello`.
+2. Picks the highest revision in both lists. None:
+   `{:refused, :handshake, revisions}`, with its own.
+3. Reads the rest of the hello as the revision picked lays it out. Any
+   other layout, versions that are not a list of versions, or a
+   `max_frame` of 0: `:not_a_hello`. A name not its own:
+   `:wrong_protocol`.
+4. Picks the highest version in both lists. None:
    `:no_common_version`.
-3. Computes T, sends `welcome`.
-4. Reads `proof` as bytes. A wrong layout or a proof that doesn't hold:
+5. Computes T, sends `welcome`.
+6. Reads `proof` as bytes. A wrong layout or a proof that doesn't hold:
    `:not_allowed`.
-5. Decodes the payload. Compressed: `:compressed`. Not a term: `:not_a_term`. Not a 3-tuple with
+7. Decodes the payload. Compressed: `:compressed`. Not a term: `:not_a_term`. Not a 3-tuple with
    an `instance` of at most 32 bytes and a valid `window`: `:bad_hello`.
-6. Checks the client's hello is a map of plain data: `:bad_hello`.
-7. Runs its `authenticate:`. Refused, raised or too slow:
+8. Checks the client's hello is a map of plain data: `:bad_hello`.
+9. Runs its `authenticate:`. Refused, raised or too slow:
    `:not_allowed`.
-8. Asks its listener whether this `instance` was already replaced under
-   the id `authenticate:` gave: `{:refused, :replaced, proof}`. A
-   listener that is stopping: `:closing`.
-9. Sends `ready`, with its own window.
+10. Asks its listener whether this `instance` was already replaced under
+    the id `authenticate:` gave: `{:refused, :replaced, proof}`. A
+    listener that is stopping: `:closing`.
+11. Sends `ready`, with its own window.
 
 The client:
 
 1. Sends `hello`.
-2. Reads the answer as bytes: a `welcome`, or `{:refused, atom}`
+2. Reads the answer as bytes: a `welcome`, `{:refused, :handshake,
+   revisions}` (no revision in common: a failed dial, and a warning in
+   the log that says which end to upgrade), or `{:refused, atom}`
    (taken as a failed dial; dial again later). Anything else, or
-   versions that are not a list of versions, is `:not_a_welcome`.
+   revisions or versions that are not a list of them, a `max_frame`
+   of 0, or a refusal whose list has one of the client's own revisions
+   in it, is `:not_a_welcome`.
 3. Computes T and checks the welcome's proof with each of its secrets.
    None holds: `:server_not_proven`.
-4. Checks `version` is the highest version in its own list and the
-   server's: `:wrong_version`.
+4. Checks `revision` is the highest revision in its own list and the
+   server's: `:wrong_revision`. Then the same of `version`:
+   `:wrong_version`.
 5. Decodes the server's hello and checks it is a map of plain data.
 6. Runs its own `authenticate:` on the server's hello, if it has one.
 7. Sends `proof`.
@@ -385,7 +472,7 @@ to reading `:here`.
 
 | Frame | Who reads it | Decoded |
 |---|---|---|
-| `hello` | server | never; its fields are used as bytes |
+| `hello` | server | never; its fields are used as bytes, and those after the sixth not at all |
 | `welcome` | client | the frame never; the server's hello once the welcome's proof holds |
 | `proof` | server | the frame never; the payload once the proof holds |
 | `ready`, `refused` | client | the frame at once, the server having proven itself; the `ready` payload once its proof holds |
@@ -447,7 +534,7 @@ ignored.
 | The receiver of a call | Answers |
 |---|---|
 | Runs it, and the handler returns plain data | `{:reply, ref, reply}` |
-| The handler returns something that is not plain data | `{:fail, ref, :bad_reply}` |
+| The handler returns something that is not plain data, or a reply whose frame is more than the caller's `max_frame` | `{:fail, ref, :bad_reply}` |
 | The handler raises, or dies | `{:fail, ref, :raised}` |
 | `max_calls` (100) handlers already running | `{:fail, ref, :busy}` |
 | No clause of its handler matches the message, or it has no handler | `{:fail, ref, :not_understood}` |
@@ -461,6 +548,21 @@ connection stays up, and the caller is told `{:error, :not_understood}`.
 The caller takes a `reply` that is not plain data as
 `{:error, :bad_reply}`, and a `fail` with a reason not in "Reasons on
 the wire" as `{:error, :failed}`.
+
+### A sender keeps within the other side's frame
+
+Each side said in the handshake the largest frame it reads, and a frame
+over it would close the connection. So the sender checks the length of
+each frame it is about to send, the ETF bytes without the 4-byte prefix,
+against what the other side said:
+
+| A frame over the other side's `max_frame` | The sender |
+|---|---|
+| a call | doesn't send it: `{:error, {:invalid, :too_big}}` |
+| a cast | doesn't send it: `{:error, {:invalid, :too_big}}` |
+| a reply | sends `{:fail, ref, :bad_reply}` in its place |
+
+Every other frame is a few integers and atoms.
 
 ### Casts are numbered, windowed and acknowledged
 
@@ -476,7 +578,7 @@ and its own limits:
 
 | Sender, before a cast of `size` bytes | Then |
 |---|---|
-| `size` is more than the byte window | never sendable: `{:error, {:invalid, :too_big}}` |
+| `size` is more than the byte window, or than the other side's `max_frame` | never sendable: `{:error, {:invalid, :too_big}}` |
 | `sent - acked >= count window`, or `unacked bytes + size > byte window` | not sent: `{:error, :busy}` |
 | otherwise | sent as `seq = sent + 1`; its bytes count until acknowledged |
 
@@ -527,7 +629,7 @@ closes the connection as `:not_an_envelope`.
 
 | What arrives | What the receiver does |
 |---|---|
-| A frame over `max_frame_bytes` | closes |
+| A frame over its `max_frame_bytes`, which a sender that keeps to this page never sends | closes |
 | Bytes that are not one ETF term, a compressed term, or an atom it doesn't know | closes (`:not_a_term`, `:compressed`) |
 | Any term not in the table above, a field of the wrong kind (a `ref` that is not an integer, a `left` that is negative or not an integer or `nil`), `:here` again, `{:replaced, _}` sent to a server | closes (`:not_an_envelope`) |
 | A cast out of order, a heartbeat whose `sent` is wrong | closes (`:gap`) |
@@ -547,8 +649,8 @@ Closing sends nothing.
 | Reason | Why |
 |---|---|
 | `:compressed` | the hello, or the proof's payload, was a compressed term |
-| `:handshake` | the hello's revision is not 5 |
-| `:not_a_hello` | the first frame is not a hello of the layout above, or its versions are not a list of versions |
+| `:handshake` | sent as `{:refused, :handshake, revisions}`: no revision is in both the client's list and the server's. Bare, to a hello of revision 4 or before |
+| `:not_a_hello` | the first frame is not a hello of the layout above, or its revisions or versions are not a list of them, or its `max_frame` is 0 |
 | `:wrong_protocol` | the hello names another protocol |
 | `:no_common_version` | no version is in both the client's list and the server's |
 | `:not_allowed` | no proof frame, a proof that doesn't hold, or `authenticate:` refused |
@@ -570,7 +672,7 @@ client takes any atom it doesn't know as a failed dial.
 | `:busy` | `max_calls` handlers are running (the caller is given `{:error, {:remote, :busy}}`) |
 | `:not_understood` | no clause of the receiver's handler matches the message, or it has no handler |
 | `:raised` | the handler raised or died |
-| `:bad_reply` | the handler's reply is not plain data |
+| `:bad_reply` | the handler's reply is not plain data, or its frame is more than the caller's `max_frame` |
 | `:timeout` | the receiver's `call_timeout` passed before the caller's deadline |
 
 ## Test vectors
@@ -581,7 +683,8 @@ All byte strings are hex. Each is checked by `test/wire_doc_test.exs`.
 |---|---|
 | `canonical.example` | `Hermetic.Canonical.encode/1` of the worked example |
 | `versions.example` | what the real client sends for `versions: [1, 2]` |
-| `frame.hello`, `frame.call`, `frame.cast` | `:erlang.term_to_binary/1`, and the same bytes made and taken by the real handshake and `Hermetic.Peer.Core` |
+| `revisions.example` | what this build says it speaks |
+| `frame.hello`, `frame.hello.later`, `frame.refused.handshake`, `frame.call`, `frame.cast` | `:erlang.term_to_binary/1`, and the same bytes made and taken by the real handshake and `Hermetic.Peer.Core` |
 | `hs.*` | case "tcp, one version" of `formal/handshake/vectors.json`, recomputed from the formulas above |
 | `tls.exporter.*` | a real TLS 1.3 connection through `Hermetic.Transport.TLS` |
 
@@ -621,64 +724,78 @@ On the wire it is preceded by its length, `0000001f`. The first cast,
 This cast counts 21 bytes against the byte window.
 
 The handshake, from `formal/handshake/vectors.json`, case "tcp, one
-version": protocol `demo`, both sides speaking version `1` alone, so
-the pick is `1`; client nonce 32 bytes of `0x11`, server nonce 32 bytes
-of `0x22`, an empty binding, and the secret 32 bytes of `k` (`0x6b`).
-The bytes each proof covers are given in the file; the transcript:
+version": both sides speaking revision `5` alone, protocol `demo`, both
+speaking version `1` alone, so the picks are `5` and `1`; each reading
+frames of up to 1,048,576 bytes; client nonce 32 bytes of `0x11`, server
+nonce 32 bytes of `0x22`, an empty binding, and the secret 32 bytes of
+`k` (`0x6b`). The bytes each proof covers are given in the file; the
+transcript:
 
 ```vector hs.transcript
-7400000008690000000135620000000464656d6f6c000000016900000001316c
-0000000169000000013169000000013162000000201111111111111111111111
-1111111111111111111111111111111111111111116200000020222222222222
-22222222222222222222222222222222222222222222222222226200000000
+740000000c6900000001356c000000016900000001356c000000016900000001
+35620000000464656d6f6c000000016900000001316c00000001690000000131
+6900000001316900000007313034383537366900000007313034383537366200
+0000201111111111111111111111111111111111111111111111111111111111
+1111116200000020222222222222222222222222222222222222222222222222
+22222222222222226200000000
 ```
 
 ```vector hs.mac.welcome
-90ae33416df39e76c7a193e89c96ea3a0140be8b92c28b781b31ca1a64c49eae
+64cfc898d888adc0543a1f3a40225e9a16b14cfedd73baa6145afed77d52ceb7
 ```
 
 ```vector hs.mac.proof
-b61937f0ef5d8bac3037e05c0c91ccc20e7e3ccda995cb6efb60ec608bb9d853
+a79ea6f724a5afe912c7c70c2d057c1015c82c24a2c9b02b62ac4a9f4107d776
 ```
 
 ```vector hs.mac.ready
-82738bfedb791f6265d2afdcbcddda149eef7da2703a8f7c5056b61658f08ab3
+db37a04f13c330c4402573c733db875dec4466ed959c3dc58f6061a65800a17a
 ```
 
 ```vector hs.mac.refused
-385cd1fccc2a486edea01e3d5a3d35cd149988f8e0919462ce18e2ad83201b9f
+7c2616b75343cbe3f1e7f65b51b16af2d58f4e62bca08d7db548e8579f99a407
 ```
 
 ```vector hs.mac.replaced
-60395dc18448380d03c02d973576caacd49693e3b4cfd36e734b2157b4c6f7ed
+324f4930ef65240dcb10668e2bb6c5812589b62500aa7fec621d4f24fe03f44b
 ```
 
 The file's second case is the same over TLS, with a binding, a client
-that speaks versions 1, 2 and 3 and a server that speaks 2, 3 and 4:
-the pick is 3.
+that says revisions 5 and 6 to a server that says 5, so the pick is 5; a
+client that speaks versions 1, 2 and 3 and a server that speaks 2, 3 and
+4, so the pick is 3; and a server that reads frames of up to 100,663,296
+bytes.
 
 ## What a second implementation must get right
 
 1. **The canonical encoding.** Integers are decimal text, not binary,
-   and a list of versions is a canonical list of integers, not the
-   packed bytes that travel. Get this wrong and every proof differs.
-2. **The transcript's order and the MAC's framing.** Revision, name,
-   client versions, server versions, the pick, client nonce, server
-   nonce, binding last, on both sides. Then `"hermetic "`, the label,
-   one zero byte, T's length as 4 bytes, T, and the bytes exactly as
-   they were sent.
+   and a list of revisions or versions is a canonical list of integers,
+   not the packed bytes that travel; a `max_frame` is an integer too.
+   Get this wrong and every proof differs.
+2. **The transcript's order and the MAC's framing.** The revision
+   picked, client revisions, server revisions, name, client versions,
+   server versions, the version picked, client `max_frame`, server
+   `max_frame`, client nonce, server nonce, binding last, on both sides.
+   Then `"hermetic "`, the label, one zero byte, T's length as 4 bytes,
+   T, and the bytes exactly as they were sent.
 3. **The first three frames as exact bytes.** Binaries as `6d`, tuples
    as `68`, integers as `61` or `62`, nothing trailing, a 32-byte nonce,
-   versions packed 4 bytes each and ascending, and no atom the other
-   side doesn't know.
-4. **The pick, checked on both sides.** The server picks the highest
-   version in both lists; the client works it out again and refuses any
-   other.
-5. **The cast window in frame bytes.** A cast's size is its ETF length
+   revisions and versions packed 4 bytes each and ascending, and no atom
+   the other side doesn't know.
+4. **Both picks, checked on both sides.** The server picks the highest
+   revision and the highest version in both lists; the client works
+   each out again and refuses any other.
+5. **What never changes.** A hello starts `{:hello, revisions`, whatever
+   revision wrote it, and a server with none of them answers
+   `{:refused, :handshake, revisions}`. Read a longer hello as far as
+   your own revision's fields.
+6. **The other side's `max_frame`.** Never send a frame longer than the
+   other side said it reads.
+7. **The cast window in frame bytes.** A cast's size is its ETF length
    without the 4-byte prefix; numbers start at 1 on every connection;
    acknowledge only what was handled; a ping's `sent` comes after the
    casts it counts.
-6. **`:here`, then numbered calls with a deadline.** `:here` first and
+8. **`:here`, then numbered calls with a deadline.** `:here` first and
    once; call numbers that only grow; `left` in milliseconds or `nil`,
    never negative; answer every ping.
 

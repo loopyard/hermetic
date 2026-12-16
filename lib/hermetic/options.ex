@@ -281,7 +281,10 @@ defmodule Hermetic.Options do
       default: Transport.Options.default(:max_frame_bytes),
       limit: true,
       group: "Limits",
-      doc: "the largest frame once the handshake is done; a bigger one closes the connection"
+      doc:
+        "the largest frame this side reads once the handshake is done; a bigger one closes " <>
+          "the connection. The other side is told it in the handshake and sends nothing bigger: " <>
+          "its call or cast is `{:error, {:invalid, :too_big}}` there, and its reply `:bad_reply` here"
     },
     max_hello_bytes: %{
       side: :both,

@@ -3,7 +3,7 @@ begin
 
 /*
   Symbolic (Dolev-Yao) model of the Hermetic handshake, revision 5
-  (lib/hermetic/handshake.ex: client/4, server/4, transcript/7, mac/4,
+  (lib/hermetic/handshake.ex: client/4, server/4, transcript/2, mac/4,
   held/4, secrets/1, replaced_frame/2, replaced?/3). References below are
   to function names in that module unless another file is named.
 
@@ -25,8 +25,22 @@ begin
     is unambiguous (labels hold no 0 byte, T is length-prefixed), so
     tupling is faithful.
   - Hermetic.Canonical.encode of the transcript is tupling; T is
-    {5, name, client versions, server versions, version, cnonce, snonce,
-    binding}.
+    {revision, client revisions, server revisions, name, client versions,
+    server versions, version, client max frame, server max frame, cnonce,
+    snonce, binding}.
+  - The revisions of the handshake a side speaks are a pair <r5?, r6?> of
+    public names, 'y' where it speaks that one. Every side speaks '5'.
+    Without -D=REVS no side speaks another, as no build does today: the
+    pair is <'y', 'n'> and the pick is '5'. -D=REVS adds a second
+    revision, '6', that a side may speak or not, with the same frames as
+    '5' (the code has one such for its tests, Handshake.client/5 and
+    server/5): the server picks '6' when both pairs say 'y' for it, else
+    '5' (highest/2), and the client takes the pick only if it is what the
+    two pairs give (picked/4). Two sides with no revision in common have
+    no rule: the server refuses ({:refused, :handshake, revisions}),
+    which proves nothing, stops no one and is no event here.
+  - The largest frame each side reads (max_frame_bytes:) is a public name,
+    each side's its own, said in the hello and in the welcome.
   - There are two versions of a protocol, 'v1' and the newer 'v2'. The
     versions a side speaks are a pair <v1?, v2?> of public names, 'y'
     where it speaks that one: <'y', 'y'> is versions: [1, 2]. (The code
@@ -57,7 +71,7 @@ begin
 
 functions: hmac/2
 
-// What transcript/6 puts in T for the connection: Transport.binding/1.
+// What transcript/2 puts in T for the connection: Transport.binding/1.
 // -D=NOBIND is a control only: T without the binding, to show that the
 // TLS relay lemmas fail without it (the model is not vacuous).
 #ifdef NOBIND
@@ -66,23 +80,44 @@ macros: tb(b) = 'nobind'
 macros: tb(b) = b
 #endif
 
-// T, transcript/7: {@revision, name, the client's versions, the server's
-// versions, the version picked, client nonce, server nonce, binding}.
+// T, transcript/2: {the revision picked, the client's revisions, the
+// server's revisions, name, the client's versions, the server's versions,
+// the version picked, the client's largest frame, the server's, client
+// nonce, server nonce, binding}.
 // tro is the T of a server on another revision, '4' (OLDPEER below).
-// -D=REVOUT is a control only: both without the revision, as revision 2
-// had it, to show revision_agreement fails. -D=VERSOUT is a control only:
-// T without the versions and the pick, to show the no_downgrade lemmas
-// fail. Tamarin does not nest #ifdef, so each case says all its flags.
+// -D=REVOUT is a control only: both without the revision and the lists
+// of them, as revision 2 had it, to show revision_agreement fails.
+// -D=REVLISTOUT is a control only: T with the revision picked and
+// without the two lists it was picked from, to show the
+// no_revision_downgrade lemmas fail. -D=VERSOUT is a control only: T
+// without the versions and the pick, to show the no_downgrade lemmas
+// fail. -D=FRAMEOUT is a control only: T without the largest frames, to
+// show the frame lemmas fail. Tamarin does not nest #ifdef, so each case
+// says all its flags.
 #ifdef REVOUT
-macros: tr(name, vc, vs, v, nc, ns, b) = <name, vc, vs, v, nc, ns, tb(b)>,
-        tro(name, vc, vs, v, nc, ns, b) = <name, vc, vs, v, nc, ns, tb(b)>
+macros: tr(r, rc, rs, name, vc, vs, v, fc, fs, nc, ns, b) = <name, vc, vs, v, fc, fs, nc, ns, tb(b)>,
+        tro(rc, rs, name, vc, vs, v, fc, fs, nc, ns, b) = <name, vc, vs, v, fc, fs, nc, ns, tb(b)>
+#endif
+#ifdef REVLISTOUT
+macros: tr(r, rc, rs, name, vc, vs, v, fc, fs, nc, ns, b) = <r, name, vc, vs, v, fc, fs, nc, ns, tb(b)>
 #endif
 #ifdef VERSOUT
-macros: tr(name, vc, vs, v, nc, ns, b) = <'5', name, nc, ns, tb(b)>
+macros: tr(r, rc, rs, name, vc, vs, v, fc, fs, nc, ns, b) = <r, rc, rs, name, fc, fs, nc, ns, tb(b)>
 #endif
-#ifdef not REVOUT & not VERSOUT
-macros: tr(name, vc, vs, v, nc, ns, b) = <'5', name, vc, vs, v, nc, ns, tb(b)>,
-        tro(name, vc, vs, v, nc, ns, b) = <'4', name, vc, vs, v, nc, ns, tb(b)>
+#ifdef FRAMEOUT
+macros: tr(r, rc, rs, name, vc, vs, v, fc, fs, nc, ns, b) = <r, rc, rs, name, vc, vs, v, nc, ns, tb(b)>
+#endif
+#ifdef not REVOUT & not REVLISTOUT & not VERSOUT & not FRAMEOUT
+macros: tr(r, rc, rs, name, vc, vs, v, fc, fs, nc, ns, b) = <r, rc, rs, name, vc, vs, v, fc, fs, nc, ns, tb(b)>,
+        tro(rc, rs, name, vc, vs, v, fc, fs, nc, ns, b) = <'4', rc, rs, name, vc, vs, v, fc, fs, nc, ns, tb(b)>
+#endif
+
+// Whether a side speaks the second revision, '6': as it likes with
+// -D=REVS, and never without it (no build speaks one today).
+#ifdef REVS
+macros: r6(x) = x
+#else
+macros: r6(x) = 'n'
 #endif
 
 // The label in each MAC: "hermetic " <> side <> 0 (mac/4), with
@@ -119,7 +154,8 @@ macros: sh(S, hs) = S
 macros: sh(S, hs) = hs
 #endif
 
-// 'v1' is picked only when 'v2' is not spoken by both (highest/2).
+// 'v1' is picked only when 'v2' is not spoken by both (highest/2), and
+// revision '5' only when '6' is not.
 restriction NotBoth: "All x y #i. NotBoth(x, y) @i ==> not (x = 'y' & y = 'y')"
 
 restriction Equality:   "All x y #i. Eq(x, y) @i ==> x = y"
@@ -243,8 +279,9 @@ rule Adv_read_s2c: [ !Adv(b), S2C(b, m) ] --> [ Out(m) ]
 
 // ---------------------------------------------------------------- client
 // client/4. S is the server the client meant to dial (with IDENTITY, the
-// name in the server's certificate); <$c1, $c2> the versions it speaks;
-// <$wn, $wb> its window.
+// name in the server's certificate); <'y', r6($c6)> the revisions it
+// speaks; <$c1, $c2> the versions it speaks; $fc the largest frame it
+// reads; <$wn, $wb> its window.
 
 #ifdef ROTATE
 // secret: [k, ko] in either order. held/4 takes the first in the list the
@@ -253,29 +290,36 @@ rule Adv_read_s2c: [ !Adv(b), S2C(b, m) ] --> [ Out(m) ]
 rule C_hello:
   [ CEnd(b, C, S), !Secret(k), !Secret(ko), Fr(~nc), Fr(~hc), Fr(~inst) ]
 --[ ClientStart(C, ~nc), ClientList(C, ~nc, k, ko) ]->
-  [ C2S(b, <'hello', '5', $name, <$c1, $c2>, ~nc>),
-    CHello(b, C, S, k, $name, <$c1, $c2>, ~nc, ~hc, ~inst, <$wn, $wb>) ]
+  [ C2S(b, <'hello', <'y', r6($c6)>, $name, <$c1, $c2>, $fc, ~nc>),
+    CHello(b, C, S, k, <'y', r6($c6)>, $name, <$c1, $c2>, $fc, ~nc, ~hc, ~inst, <$wn, $wb>) ]
 #else
 rule C_hello:
   [ CEnd(b, C, S), !Secret(k), Fr(~nc), Fr(~hc), Fr(~inst) ]
 --[ ClientStart(C, ~nc) ]->
-  [ C2S(b, <'hello', '5', $name, <$c1, $c2>, ~nc>),
-    CHello(b, C, S, k, $name, <$c1, $c2>, ~nc, ~hc, ~inst, <$wn, $wb>) ]
+  [ C2S(b, <'hello', <'y', r6($c6)>, $name, <$c1, $c2>, $fc, ~nc>),
+    CHello(b, C, S, k, <'y', r6($c6)>, $name, <$c1, $c2>, $fc, ~nc, ~hc, ~inst, <$wn, $wb>) ]
 #endif
 
-// welcomed/2, held/4 (proven(:server)), picked/3, intended/3. The pick
+// welcomed/3, held/4 (proven(:server)), picked/4 for the revision and for
+// the version, intended/3. The revision is '5', which both speak, and
+// '6' is not spoken by both (without -D=REVS, by neither). The version
 // is 'v2' and both speak it:
 rule C_welcome_newest:
-  let vc = <c1, 'y'>
+  let rc = <'y', c6>
+      rs = <'y', s6>
+      vc = <c1, 'y'>
       vs = <s1, 'y'>
-      T  = tr(name, vc, vs, 'v2', nc, ns, b)
+      T  = tr('5', rc, rs, name, vc, vs, 'v2', fc, fs, nc, ns, b)
       mc = <hc, inst, wc>
   in
-  [ CHello(b, C, S, k, name, vc, nc, hc, inst, wc),
-    S2C(b, <'welcome', 'v2', vs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
---[ Intended(S, hs),
+  [ CHello(b, C, S, k, rc, name, vc, fc, nc, hc, inst, wc),
+    S2C(b, <'welcome', '5', rs, 'v2', vs, fs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
+--[
+    NotBoth(c6, s6),
+    Intended(S, hs),
     ClientAcceptWelcome(C, S, b, T, hs), ClientUsesKey(C, T, k),
-    ClientVersion(C, T, vc, vs, 'v2'),
+    ClientRevision(C, T, rc, rs, '5'),
+    ClientVersion(C, T, vc, vs, 'v2'), ClientFrames(C, T, fc, fs),
     ClientSentProof(C, T, mc), ClientSentWindow(C, T, wc),
     SecretHello(S, hc), SecretInstance(inst) ]->
   [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, inst, wc)>), mc>),
@@ -283,21 +327,69 @@ rule C_welcome_newest:
 
 // or it is 'v1', both speak it, and 'v2' is not spoken by both:
 rule C_welcome_older:
-  let vc = <'y', c2>
+  let rc = <'y', c6>
+      rs = <'y', s6>
+      vc = <'y', c2>
       vs = <'y', s2>
-      T  = tr(name, vc, vs, 'v1', nc, ns, b)
+      T  = tr('5', rc, rs, name, vc, vs, 'v1', fc, fs, nc, ns, b)
       mc = <hc, inst, wc>
   in
-  [ CHello(b, C, S, k, name, vc, nc, hc, inst, wc),
-    S2C(b, <'welcome', 'v1', vs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
---[ NotBoth(c2, s2),
+  [ CHello(b, C, S, k, rc, name, vc, fc, nc, hc, inst, wc),
+    S2C(b, <'welcome', '5', rs, 'v1', vs, fs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
+--[
+    NotBoth(c6, s6), NotBoth(c2, s2),
     Intended(S, hs),
     ClientAcceptWelcome(C, S, b, T, hs), ClientUsesKey(C, T, k),
-    ClientVersion(C, T, vc, vs, 'v1'),
+    ClientRevision(C, T, rc, rs, '5'),
+    ClientVersion(C, T, vc, vs, 'v1'), ClientFrames(C, T, fc, fs),
     ClientSentProof(C, T, mc), ClientSentWindow(C, T, wc),
     SecretHello(S, hc), SecretInstance(inst) ]->
   [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, inst, wc)>), mc>),
     CProof(b, C, S, k, T, wc) ]
+
+#ifdef REVS
+// The same two, on revision '6', which both speak.
+rule C_welcome_newest_r6:
+  let rc = <'y', 'y'>
+      rs = <'y', 'y'>
+      vc = <c1, 'y'>
+      vs = <s1, 'y'>
+      T  = tr('6', rc, rs, name, vc, vs, 'v2', fc, fs, nc, ns, b)
+      mc = <hc, inst, wc>
+  in
+  [ CHello(b, C, S, k, rc, name, vc, fc, nc, hc, inst, wc),
+    S2C(b, <'welcome', '6', rs, 'v2', vs, fs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
+--[
+    Intended(S, hs),
+    ClientAcceptWelcome(C, S, b, T, hs), ClientUsesKey(C, T, k),
+    ClientRevision(C, T, rc, rs, '6'),
+    ClientVersion(C, T, vc, vs, 'v2'), ClientFrames(C, T, fc, fs),
+    ClientSentProof(C, T, mc), ClientSentWindow(C, T, wc),
+    SecretHello(S, hc), SecretInstance(inst) ]->
+  [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, inst, wc)>), mc>),
+    CProof(b, C, S, k, T, wc) ]
+
+rule C_welcome_older_r6:
+  let rc = <'y', 'y'>
+      rs = <'y', 'y'>
+      vc = <'y', c2>
+      vs = <'y', s2>
+      T  = tr('6', rc, rs, name, vc, vs, 'v1', fc, fs, nc, ns, b)
+      mc = <hc, inst, wc>
+  in
+  [ CHello(b, C, S, k, rc, name, vc, fc, nc, hc, inst, wc),
+    S2C(b, <'welcome', '6', rs, 'v1', vs, fs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
+--[
+    NotBoth(c2, s2),
+    Intended(S, hs),
+    ClientAcceptWelcome(C, S, b, T, hs), ClientUsesKey(C, T, k),
+    ClientRevision(C, T, rc, rs, '6'),
+    ClientVersion(C, T, vc, vs, 'v1'), ClientFrames(C, T, fc, fs),
+    ClientSentProof(C, T, mc), ClientSentWindow(C, T, wc),
+    SecretHello(S, hc), SecretInstance(inst) ]->
+  [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, inst, wc)>), mc>),
+    CProof(b, C, S, k, T, wc) ]
+#endif
 
 // {:ready, bytes, mac} with proven(:ready) and windowed/1. Up at once,
 // and :here is the first frame the client sends (Hermetic.Peer.Core's
@@ -334,53 +426,101 @@ rule C_app:
   [ C2S(b, <'call', ~m>) ]
 
 // ---------------------------------------------------------------- server
-// server/4. S is this server instance's identity; <$s1, $s2> the versions
-// it speaks; <$wsn, $wsb> its window. It proves, and checks the client's
+// server/4. S is this server instance's identity; <'y', r6($s6)> the
+// revisions it speaks; <$s1, $s2> the versions it speaks; $fs the
+// largest frame it reads; <$wsn, $wsb> its window. It proves, and checks the client's
 // proof, with hd(secrets(opts)) only: the rest of a server's list is
 // never used (server/4, and Peer's secret/1 with place 0). So a server is
 // modelled with one key, any of the secrets there are.
 
-// first/2 and highest/2: both speak 'v2', and it is picked:
+// greeted/1, first/3 and highest/2. Revision '5', which both speak, '6'
+// not spoken by both. Both speak 'v2', and it is picked:
 rule S_welcome_newest:
-  let vc = <c1, 'y'>
+  let rc = <'y', c6>
+      rs = <'y', r6($s6)>
+      vc = <c1, 'y'>
       vs = <$s1, 'y'>
-      T  = tr(name, vc, vs, 'v2', nc, ~ns, b)
+      T  = tr('5', rc, rs, name, vc, vs, 'v2', fc, $fs, nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '5', name, vc, nc>) ]
---[ ServerSentWelcome(S, T, sh(S, $hs)), ServerUsesKey(S, T, k),
-    ServerVersion(S, T, vc, vs, 'v2') ]->
-  [ S2C(b, <'welcome', 'v2', vs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
+    C2S(b, <'hello', rc, name, vc, fc, nc>) ]
+--[
+    NotBoth(c6, r6($s6)),
+    ServerSentWelcome(S, T, sh(S, $hs)), ServerUsesKey(S, T, k),
+    ServerRevision(S, T, rc, rs, '5'),
+    ServerVersion(S, T, vc, vs, 'v2'), ServerFrames(S, T, fc, $fs) ]->
+  [ S2C(b, <'welcome', '5', rs, 'v2', vs, $fs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
     SWelcomed(b, S, k, T) ]
 
 // or both speak 'v1', not both 'v2', and 'v1' is picked:
 rule S_welcome_older:
-  let vc = <'y', c2>
+  let rc = <'y', c6>
+      rs = <'y', r6($s6)>
+      vc = <'y', c2>
       vs = <'y', $s2>
-      T  = tr(name, vc, vs, 'v1', nc, ~ns, b)
+      T  = tr('5', rc, rs, name, vc, vs, 'v1', fc, $fs, nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '5', name, vc, nc>) ]
---[ NotBoth(c2, $s2),
+    C2S(b, <'hello', rc, name, vc, fc, nc>) ]
+--[
+    NotBoth(c6, r6($s6)), NotBoth(c2, $s2),
     ServerSentWelcome(S, T, sh(S, $hs)), ServerUsesKey(S, T, k),
-    ServerVersion(S, T, vc, vs, 'v1') ]->
-  [ S2C(b, <'welcome', 'v1', vs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
+    ServerRevision(S, T, rc, rs, '5'),
+    ServerVersion(S, T, vc, vs, 'v1'), ServerFrames(S, T, fc, $fs) ]->
+  [ S2C(b, <'welcome', '5', rs, 'v1', vs, $fs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
     SWelcomed(b, S, k, T) ]
+
+#ifdef REVS
+// The same two, on revision '6', which both speak.
+rule S_welcome_newest_r6:
+  let rc = <'y', 'y'>
+      rs = <'y', 'y'>
+      vc = <c1, 'y'>
+      vs = <$s1, 'y'>
+      T  = tr('6', rc, rs, name, vc, vs, 'v2', fc, $fs, nc, ~ns, b)
+  in
+  [ SEnd(b, S), !Secret(k), Fr(~ns),
+    C2S(b, <'hello', rc, name, vc, fc, nc>) ]
+--[
+    ServerSentWelcome(S, T, sh(S, $hs)), ServerUsesKey(S, T, k),
+    ServerRevision(S, T, rc, rs, '6'),
+    ServerVersion(S, T, vc, vs, 'v2'), ServerFrames(S, T, fc, $fs) ]->
+  [ S2C(b, <'welcome', '6', rs, 'v2', vs, $fs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
+    SWelcomed(b, S, k, T) ]
+
+rule S_welcome_older_r6:
+  let rc = <'y', 'y'>
+      rs = <'y', 'y'>
+      vc = <'y', c2>
+      vs = <'y', $s2>
+      T  = tr('6', rc, rs, name, vc, vs, 'v1', fc, $fs, nc, ~ns, b)
+  in
+  [ SEnd(b, S), !Secret(k), Fr(~ns),
+    C2S(b, <'hello', rc, name, vc, fc, nc>) ]
+--[
+    NotBoth(c2, $s2),
+    ServerSentWelcome(S, T, sh(S, $hs)), ServerUsesKey(S, T, k),
+    ServerRevision(S, T, rc, rs, '6'),
+    ServerVersion(S, T, vc, vs, 'v1'), ServerFrames(S, T, fc, $fs) ]->
+  [ S2C(b, <'welcome', '6', rs, 'v1', vs, $fs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
+    SWelcomed(b, S, k, T) ]
+#endif
 
 #ifdef OLDPEER
 // A server on another revision, here '4', holding the same secret. It is
 // taken to send frames of this revision's form, which is the worst case:
 // revision 4's real frames have another form, and are refused unread.
-// Its T starts with its own revision, and it picks any version it likes.
-// A revision 5 client never says 4, but over TCP the attacker can
-// rewrite the hello.
+// Its T starts with its own revision, and it says any revisions, any
+// pick of them and any version it likes. A revision 5 client never says
+// 4, and a real revision 4 server would not welcome it; over TCP the
+// attacker can rewrite every field of either frame that no proof covers.
 rule S_welcome_other_revision:
-  let To = tro(name, vc, <$s1, $s2>, $v, nc, ~ns, b)
+  let To = tro(rc, $rs, name, vc, <$s1, $s2>, $v, fc, $fs, nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '4', name, vc, nc>) ]
+    C2S(b, <'hello', rc, name, vc, fc, nc>) ]
 --[ ServerSentWelcomeOtherRevision(S, To, $hs) ]->
-  [ S2C(b, <'welcome', $v, <$s1, $s2>, $hs, ~ns, hmac(k, <lab('server'), To, $hs>)>) ]
+  [ S2C(b, <'welcome', $r, $rs, $v, <$s1, $s2>, $fs, $hs, ~ns, hmac(k, <lab('server'), To, $hs>)>) ]
 #endif
 
 // proven(:client), opened/1
@@ -548,6 +688,44 @@ lemma no_downgrade_server:
      (Ex C #j. ClientVersion(C, T, vc, vs, v) @j & #j < #i)
      | (Ex #r. Reveal() @r)"
 
+// No downgrade of the handshake itself. The revision a client ends on
+// was picked by a server holding the secret, from the revisions this
+// client said and the revisions that server speaks: no one between them
+// took a revision out of either list, or changed the pick. With the
+// rules above (a server picks '5' only when '6' is not in both lists),
+// two sides that both speak '6' never end on '5'. -D=REVLISTOUT (T with
+// the pick and without the lists) is the control: it fails.
+lemma no_revision_downgrade:
+  "All C T rc rs r #i. ClientRevision(C, T, rc, rs, r) @i ==>
+     (Ex S #j. ServerRevision(S, T, rc, rs, r) @j & #j < #i)
+     | (Ex #r. Reveal() @r)"
+
+// And the other way: a server that takes a client's proof picked from
+// the revisions that client really said.
+lemma no_revision_downgrade_server:
+  "All S b T mc rc rs r #i #w. ServerAcceptProof(S, b, T, mc) @i
+     & ServerRevision(S, T, rc, rs, r) @w ==>
+     (Ex C #j. ClientRevision(C, T, rc, rs, r) @j & #j < #i)
+     | (Ex #r. Reveal() @r)"
+
+// The largest frame each side reads (max_frame_bytes:): the client ends
+// with the server's and with its own as the server took it, from the
+// server that made this T. Raised on the way, a sender would send a
+// frame the other end closes the connection on; lowered, it would
+// refuse to send one the other end reads. -D=FRAMEOUT (T without them)
+// is the control: it fails.
+lemma frame_agreement_client:
+  "All C T fc fs #i. ClientFrames(C, T, fc, fs) @i ==>
+     (Ex S #j. ServerFrames(S, T, fc, fs) @j & #j < #i)
+     | (Ex #r. Reveal() @r)"
+
+// The server that takes a client's proof took the frame that client said.
+lemma frame_agreement_server:
+  "All S b T mc fc fs #i #w. ServerAcceptProof(S, b, T, mc) @i
+     & ServerFrames(S, T, fc, fs) @w ==>
+     (Ex C #j. ClientFrames(C, T, fc, fs) @j & #j < #i)
+     | (Ex #r. Reveal() @r)"
+
 // Windows {max_casts, max_cast_bytes}: the client ends with the server's
 // window and its own as the server took it, from the server that made
 // this T. Lowered, a sender would stall at :busy; raised, an honest
@@ -655,14 +833,29 @@ lemma relay_then_speak_tcp: exists-trace
 // ---------------------------------------------------------------- revision
 // The revision is in T, so a welcome made by a server on another revision
 // (here 4) is never taken by a revision 5 client, even when its frames
-// have the same form, the attacker rewrites the hello's revision and both
-// hold the secret. -D=REVOUT (T without the revision) is the control: it
-// fails.
+// have the same form, the attacker rewrites the hello's revisions and
+// both hold the secret. -D=REVOUT (T without the revision) is the
+// control: it fails.
 
 #ifdef OLDPEER
 lemma revision_agreement:
   "All C S b T hs #i. ClientAcceptWelcome(C, S, b, T, hs) @i ==>
      (Ex S2 #j. ServerSentWelcome(S2, T, hs) @j) | (Ex #r. Reveal() @r)"
+#endif
+
+// With a second revision (-D=REVS): honest runs end on each.
+#ifdef REVS
+// Both speak '6', and end on it.
+lemma exec_revision_newest: exists-trace
+  "Ex C S b T ws rc rs #i #j #v. ClientReady(C, b, T, ws) @i & ServerReady(S, T, ws) @j
+     & ClientRevision(C, T, rc, rs, '6') @v
+     & not (Ex #r. Reveal() @r)"
+
+// One of them speaks only '5', the other both, and they end on '5'.
+lemma exec_revision_older: exists-trace
+  "Ex C S b T ws c6 s6 #i #j #v. ClientReady(C, b, T, ws) @i & ServerReady(S, T, ws) @j
+     & ClientRevision(C, T, <'y', c6>, <'y', s6>, '5') @v & not (c6 = s6)
+     & not (Ex #r. Reveal() @r)"
 #endif
 
 // ---------------------------------------------------------------- rotation

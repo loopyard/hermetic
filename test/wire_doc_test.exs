@@ -135,7 +135,12 @@ defmodule Hermetic.WireDocTest do
       "canonical.example" =>
         hex(Canonical.encode({:ok, -1, "hi", [1.5], %{"b" => true, "a" => nil}})),
       "versions.example" => hex(pack([1, 2])),
-      "frame.hello" => hex(Codec.encode({:hello, 5, "tiny", pack([1, 2]), nonce(0x11)}))
+      "revisions.example" => hex(pack(Handshake.revisions())),
+      "frame.hello" =>
+        hex(
+          Codec.encode({:hello, pack([5]), "tiny", pack([1, 2]), <<1_048_576::32>>, nonce(0x11)})
+        ),
+      "frame.refused.handshake" => hex(Codec.encode({:refused, :handshake, pack([5])}))
     }
   end
 
@@ -148,7 +153,7 @@ defmodule Hermetic.WireDocTest do
   test "every vector on the page is a vector this test checks" do
     checked =
       Map.keys(computed()) ++
-        ~w(frame.call frame.cast tls.exporter.label tls.exporter.length) ++
+        ~w(frame.call frame.cast tls.exporter.label tls.exporter.length frame.hello.later) ++
         ~w(hs.transcript hs.mac.welcome hs.mac.proof hs.mac.ready hs.mac.refused hs.mac.replaced)
 
     assert Enum.sort(Map.keys(vectors())) == Enum.sort(checked)
@@ -210,8 +215,9 @@ defmodule Hermetic.WireDocTest do
 
     t =
       Canonical.encode(
-        {5, input["name"], input["cversions"], input["sversions"], input["version"],
-         input["cnonce"], input["snonce"], input["binding"]}
+        {input["revision"], input["crevisions"], input["srevisions"], input["name"],
+         input["cversions"], input["sversions"], input["version"], input["cframe"],
+         input["sframe"], input["cnonce"], input["snonce"], input["binding"]}
       )
 
     assert hex(t) == on_page["hs.transcript"]
@@ -328,8 +334,9 @@ defmodule Hermetic.WireDocTest do
   end
 
   defp hello(over \\ []) do
-    {:hello, Keyword.get(over, :revision, 5), Keyword.get(over, :name, "tiny"),
-     Keyword.get(over, :versions, pack([1])), nonce(0x11)}
+    {:hello, Keyword.get(over, :revisions, pack([5])), Keyword.get(over, :name, "tiny"),
+     Keyword.get(over, :versions, pack([1])), Keyword.get(over, :max_frame, <<1_048_576::32>>),
+     nonce(0x11)}
     |> Codec.encode()
   end
 
@@ -357,7 +364,7 @@ defmodule Hermetic.WireDocTest do
         ),
         &Handshake.server(
           &1,
-          [secret: @secret, protocol: "tiny", versions: [2, 3]],
+          [secret: @secret, protocol: "tiny", versions: [2, 3], max_frame_bytes: 2_097_152],
           %{},
           callbacks()
         )
@@ -381,8 +388,17 @@ defmodule Hermetic.WireDocTest do
       assert documented[shape_of(frame)] == from, "#{inspect(shape_of(frame))} from #{from}"
     end
 
-    {:hello, 5, "tiny", cversions, cnonce} = hello
-    {:welcome, version, sversions, server_hello, snonce, welcome_mac} = welcome
+    {:hello, crevisions, "tiny", cversions, <<cframe::32>>, cnonce} = hello
+
+    {:welcome, revision, srevisions, version, sversions, <<sframe::32>>, server_hello, snonce,
+     welcome_mac} = welcome
+
+    # Each side's revisions as the page packs them, and the pick; and
+    # the largest frame each reads, 4 bytes.
+    assert crevisions == pack([5]) and srevisions == pack([5]) and revision == 5
+    assert client.revision == 5 and server.revision == 5
+    assert cframe == 1_048_576 and sframe == 2_097_152
+    assert client.max_frame_bytes == sframe and server.max_frame_bytes == cframe
     {:proof, proof_mac, proof_bytes} = proof
     {:ready, ready_bytes, ready_mac} = ready
     assert byte_size(cnonce) == 32 and byte_size(snonce) == 32
@@ -406,7 +422,8 @@ defmodule Hermetic.WireDocTest do
     # T and every proof, by the page's formula and labels.
     t =
       Canonical.encode(
-        {5, "tiny", unpack(cversions), unpack(sversions), version, cnonce, snonce, binding}
+        {revision, unpack(crevisions), unpack(srevisions), "tiny", unpack(cversions),
+         unpack(sversions), version, cframe, sframe, cnonce, snonce, binding}
       )
 
     assert client.transcript == t and server.transcript == t
@@ -423,8 +440,14 @@ defmodule Hermetic.WireDocTest do
              serve([secret: @secret], callbacks({:error, :replaced}), [
                hello(),
                fn welcome ->
-                 {:welcome, 1, _, _server_hello, snonce, _} = decode!(welcome)
-                 t = Canonical.encode({5, "tiny", [1], [1], 1, nonce(0x11), snonce, ""})
+                 {:welcome, 5, _, 1, _, _, _server_hello, snonce, _} = decode!(welcome)
+
+                 t =
+                   Canonical.encode(
+                     {5, [5], [5], "tiny", [1], [1], 1, 1_048_576, 1_048_576, nonce(0x11), snonce,
+                      ""}
+                   )
+
                  send(self(), {:t, t})
                  bytes = payload()
                  proof(bytes, mac(@secret, labels.proof, t, bytes))
@@ -439,7 +462,19 @@ defmodule Hermetic.WireDocTest do
   test "the server takes the page's hello, byte for byte" do
     bytes = unhex(vectors()["frame.hello"])
 
-    assert {:ok, %{version: 2}} =
+    assert {:ok, %{version: 2, revision: 5, max_frame_bytes: 1_048_576}} =
+             serve([versions: [1, 2, 3]], callbacks(), [
+               bytes,
+               fn _welcome -> proof(payload()) end
+             ])
+  end
+
+  test "the server takes the page's hello of a later revision too, and reads this revision's fields" do
+    bytes = unhex(vectors()["frame.hello.later"])
+
+    assert {:hello, <<5::32, 6::32>>, "tiny", _, _, _, "more"} = decode!(bytes)
+
+    assert {:ok, %{version: 2, revision: 5}} =
              serve([versions: [1, 2, 3]], callbacks(), [
                bytes,
                fn _welcome -> proof(payload()) end
@@ -451,6 +486,7 @@ defmodule Hermetic.WireDocTest do
       case serve(opts, callbacks, frames) do
         {:refuse, {:refused, reason}, reason} -> reason
         {:refuse, {:refused, :replaced, _mac}, :replaced} -> :replaced
+        {:refuse, {:refused, :handshake, _revisions}, :handshake} -> :handshake
       end
     end
 
@@ -460,7 +496,7 @@ defmodule Hermetic.WireDocTest do
       refused.([], callbacks(), [
         :erlang.term_to_binary({:hello, 5, String.duplicate("a", 1_000)}, compressed: 9)
       ]),
-      refused.([], callbacks(), [hello(revision: 4)]),
+      refused.([], callbacks(), [hello(revisions: pack([6]))]),
       refused.([], callbacks(), [Codec.encode({:nope})]),
       refused.([], callbacks(), [hello(name: "other")]),
       refused.([], callbacks(), [hello(versions: pack([2, 3]))]),
@@ -476,12 +512,33 @@ defmodule Hermetic.WireDocTest do
 
     assert Enum.sort(given) == Enum.sort(atoms("refused-reasons"))
 
-    # Revision 4's own hello, of another form, is told :handshake too; and
-    # what the page says is no list of versions is no hello.
-    assert :handshake ==
-             refused.([], callbacks(), [
+    # With no revision in common the server says its own, in the frame
+    # the page gives, byte for byte.
+    assert {:refuse, none, :handshake} = serve([], callbacks(), [hello(revisions: pack([6, 7]))])
+    assert hex(Codec.encode(none)) == vectors()["frame.refused.handshake"]
+
+    assert "server" ==
+             Map.new(table("frames: handshake"), fn [f, from | _] -> {code(f), from} end)[
+               "{:refused, :handshake, revisions}"
+             ]
+
+    # Revision 4's own hello, of another form, is told :handshake bare;
+    # and what the page says is no list of revisions or of versions, or
+    # no frame size, is no hello.
+    assert {:refuse, {:refused, :handshake}, :handshake} ==
+             serve([], callbacks(), [
                Codec.encode({:hello, 4, "tiny", "C7o9-pyOVlT4w05K", nonce(0x11)})
              ])
+
+    for revisions <- [<<>>, <<5::24>>, pack([0]), pack([6, 5]), pack(Enum.to_list(5..13))] do
+      assert :not_a_hello == refused.([], callbacks(), [hello(revisions: revisions)]),
+             inspect(revisions)
+    end
+
+    for max_frame <- [<<0::32>>, <<1::24>>, <<1::40>>] do
+      assert :not_a_hello == refused.([], callbacks(), [hello(max_frame: max_frame)]),
+             inspect(max_frame)
+    end
 
     for versions <- [
           <<>>,
@@ -517,7 +574,14 @@ defmodule Hermetic.WireDocTest do
 
   # ------------------------------------------------- after the handshake
 
-  @done %{version: 1, their_hello: %{}, window: {1_000, 16_777_216}, id: :shop, assigns: %{}}
+  @done %{
+    version: 1,
+    their_hello: %{},
+    window: {1_000, 16_777_216},
+    max_frame_bytes: 1_048_576,
+    id: :shop,
+    assigns: %{}
+  }
 
   defp new(role, over) do
     Map.merge(
