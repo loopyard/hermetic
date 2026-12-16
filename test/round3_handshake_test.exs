@@ -55,11 +55,21 @@ defmodule Hermetic.Round3HandshakeTest do
   @any 0xFFFFFFFF
 
   # The shapes handshake.ex reads with Frame.
-  @hello [{:atom, :hello}, :int, {:binary, 1, 255}, {:binary, 4, 128}, {:binary, 32, 32}]
+  @hello [
+    {:atom, :hello},
+    {:binary, 4, 32},
+    {:binary, 1, 255},
+    {:binary, 4, 128},
+    {:binary, 4, 4},
+    {:binary, 32, 32}
+  ]
   @welcome [
     {:atom, :welcome},
     :int,
+    {:binary, 4, 32},
+    :int,
     {:binary, 4, 128},
+    {:binary, 4, 4},
     {:binary, 0, @any},
     {:binary, 32, 32},
     {:mac, 64}
@@ -121,21 +131,25 @@ defmodule Hermetic.Round3HandshakeTest do
           name <- binary(min_length: 1, max_length: 40),
           versions <- binary(min_length: 4, max_length: 128),
           nonce <- binary(length: 32),
-          revision <- one_of([constant(2), integer(-2_147_483_648..2_147_483_647)])
+          revisions <- binary(min_length: 4, max_length: 32),
+          frame <- binary(length: 4)
         ) do
-      {:hello, revision, name, versions, nonce}
+      {:hello, revisions, name, versions, frame, nonce}
     end
   end
 
   defp welcome_term do
     gen all(
+          revision <- one_of([constant(5), integer(-2_147_483_648..2_147_483_647)]),
+          revisions <- binary(min_length: 4, max_length: 32),
           version <- integer(-2_147_483_648..2_147_483_647),
           versions <- binary(min_length: 4, max_length: 128),
+          frame <- binary(length: 4),
           hello <- binary(max_length: 200),
           nonce <- binary(length: 32),
           mac <- one_of([constant(nil), binary(max_length: 64)])
         ) do
-      {:welcome, version, versions, hello, nonce, mac}
+      {:welcome, revision, revisions, version, versions, frame, hello, nonce, mac}
     end
   end
 
@@ -243,6 +257,7 @@ defmodule Hermetic.Round3HandshakeTest do
           end
 
         Frame.head(frame, 5, [{:atom, :hello}, :int])
+        for arity <- 2..16, do: Frame.head(frame, arity, [{:atom, :hello}, {:binary, 4, 32}])
 
         case result do
           {:ok, tuple} ->
@@ -269,7 +284,9 @@ defmodule Hermetic.Round3HandshakeTest do
 
     test "trailing bytes, huge lengths, wrong arities and unknown tags are refused, not raised" do
       nonce = :binary.copy(<<7>>, 32)
-      good = :erlang.term_to_binary({:hello, 5, "demo", <<1::32>>, nonce})
+
+      good =
+        :erlang.term_to_binary({:hello, <<5::32>>, "demo", <<1::32>>, <<1_048_576::32>>, nonce})
 
       for frame <- [
             good <> <<0>>,
@@ -288,6 +305,7 @@ defmodule Hermetic.Round3HandshakeTest do
           fields <- [@hello, @welcome, @proof, @refused] do
         assert :error = Frame.read(frame, fields)
         Frame.head(frame, 5, [{:atom, :hello}, :int])
+        for arity <- 2..16, do: Frame.head(frame, arity, [{:atom, :hello}, {:binary, 4, 32}])
       end
     end
 
@@ -342,10 +360,13 @@ defmodule Hermetic.Round3HandshakeTest do
 
     test "a hello in every legitimate encoding is welcomed", %{port: port} do
       nonce = :crypto.strong_rand_bytes(32)
-      hello = {:hello, 5, "demo", <<1::32, 2::32>>, nonce}
+      hello = {:hello, <<5::32>>, "demo", <<1::32, 2::32>>, <<1_048_576::32>>, nonce}
 
       for frame <- encodings(hello) do
-        assert {:ok, {:welcome, 1, <<1::32>>, _, _, mac}} = answer(port, frame), inspect(frame)
+        assert {:ok, {:welcome, 5, <<5::32>>, 1, <<1::32>>, <<1_048_576::32>>, _, _, mac}} =
+                 answer(port, frame),
+               inspect(frame)
+
         assert byte_size(mac) == 32
       end
     end
@@ -354,35 +375,51 @@ defmodule Hermetic.Round3HandshakeTest do
          %{port: port} do
       nonce = :crypto.strong_rand_bytes(32)
       one = <<1::32>>
-      good = :erlang.term_to_binary({:hello, 5, "demo", one, nonce})
+      good = :erlang.term_to_binary({:hello, <<5::32>>, "demo", one, <<1_048_576::32>>, nonce})
 
       frames = [
         good <> <<0>>,
         :erlang.term_to_binary({:hello, -1, "demo", one, nonce}),
         :erlang.term_to_binary({:hello, 2 ** 40, "demo", one, nonce}),
-        :erlang.term_to_binary({:hello, 5, :demo, one, nonce}),
-        :erlang.term_to_binary({:hello, 5, "other", one, nonce}),
-        :erlang.term_to_binary({:hello, 5, "", one, nonce}),
-        :erlang.term_to_binary({:hello, 5, String.duplicate("d", 256), one, nonce}),
-        :erlang.term_to_binary({:hello, 5, "demo", one, "short"}),
+        :erlang.term_to_binary({:hello, <<5::32>>, :demo, one, <<1_048_576::32>>, nonce}),
+        :erlang.term_to_binary({:hello, <<5::32>>, "other", one, <<1_048_576::32>>, nonce}),
+        :erlang.term_to_binary({:hello, <<5::32>>, "", one, <<1_048_576::32>>, nonce}),
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, String.duplicate("d", 256), one, <<1_048_576::32>>, nonce}
+        ),
+        :erlang.term_to_binary({:hello, <<5::32>>, "demo", one, <<1_048_576::32>>, "short"}),
         # Versions that are no list of versions: none, not whole, a zero,
         # not ascending, said twice, too many, and one no integer holds.
-        :erlang.term_to_binary({:hello, 5, "demo", <<>>, nonce}),
-        :erlang.term_to_binary({:hello, 5, "demo", <<1::32, 2>>, nonce}),
-        :erlang.term_to_binary({:hello, 5, "demo", <<0::32>>, nonce}),
-        :erlang.term_to_binary({:hello, 5, "demo", <<2::32, 1::32>>, nonce}),
-        :erlang.term_to_binary({:hello, 5, "demo", <<1::32, 1::32>>, nonce}),
+        :erlang.term_to_binary({:hello, <<5::32>>, "demo", <<>>, <<1_048_576::32>>, nonce}),
         :erlang.term_to_binary(
-          {:hello, 5, "demo", for(v <- 1..33, into: <<>>, do: <<v::32>>), nonce}
+          {:hello, <<5::32>>, "demo", <<1::32, 2>>, <<1_048_576::32>>, nonce}
         ),
-        :erlang.term_to_binary({:hello, 5, "demo", <<0xFFFFFFFF::32>>, nonce}),
-        :erlang.term_to_binary({:hello, 5, "demo", [1], nonce}),
+        :erlang.term_to_binary({:hello, <<5::32>>, "demo", <<0::32>>, <<1_048_576::32>>, nonce}),
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, "demo", <<2::32, 1::32>>, <<1_048_576::32>>, nonce}
+        ),
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, "demo", <<1::32, 1::32>>, <<1_048_576::32>>, nonce}
+        ),
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, "demo", for(v <- 1..33, into: <<>>, do: <<v::32>>),
+           <<1_048_576::32>>, nonce}
+        ),
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, "demo", <<0xFFFFFFFF::32>>, <<1_048_576::32>>, nonce}
+        ),
+        :erlang.term_to_binary({:hello, <<5::32>>, "demo", [1], <<1_048_576::32>>, nonce}),
         # None this server speaks.
-        :erlang.term_to_binary({:hello, 5, "demo", <<7::32, 9::32>>, nonce}),
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, "demo", <<7::32, 9::32>>, <<1_048_576::32>>, nonce}
+        ),
         # Revision 4's hello: a contract's name and fingerprint.
         :erlang.term_to_binary({:hello, 4, "demo", :crypto.strong_rand_bytes(16), nonce}),
-        :erlang.term_to_binary({:hello, 5, [1, 2, 3], self(), make_ref()}),
-        :erlang.term_to_binary({:hello, 5, String.duplicate("demo", 500), one, nonce},
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, [1, 2, 3], self(), <<1_048_576::32>>, make_ref()}
+        ),
+        :erlang.term_to_binary(
+          {:hello, <<5::32>>, String.duplicate("demo", 500), one, <<1_048_576::32>>, nonce},
           compressed: 9
         ),
         <<131, 104, 5, 119, 5, "hello", 97, 2, 109, 0xFFFFFFFF::32>>,
@@ -460,7 +497,10 @@ defmodule Hermetic.Round3HandshakeTest do
 
       try do
         {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-        hello = {:hello, 5, "demo", <<1::32>>, :crypto.strong_rand_bytes(32)}
+
+        hello =
+          {:hello, <<5::32>>, "demo", <<1::32>>, <<1_048_576::32>>, :crypto.strong_rand_bytes(32)}
+
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
         {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary([:proof, "not", "a", "tuple"]))
@@ -503,13 +543,20 @@ defmodule Hermetic.Round3HandshakeTest do
             <<131, 104, 2, 119, 7, "refused", 119, 20, "r3_no_such_atom_abcd">>,
             :erlang.term_to_binary({:refused, :not_allowed}) <> <<0>>,
             :erlang.term_to_binary(
-              {:welcome, 1, <<1::32>>, "h", :binary.copy(<<1>>, 32), nil},
+              {:welcome, 5, <<5::32>>, 1, <<1::32>>, <<1_048_576::32>>, "h",
+               :binary.copy(<<1>>, 32), nil},
               compressed: 9
             ),
             # Revision 4's welcome, and versions that are none.
             :erlang.term_to_binary({:welcome, "p", "h", :binary.copy(<<1>>, 32), nil}),
-            :erlang.term_to_binary({:welcome, 1, <<0::32>>, "h", :binary.copy(<<1>>, 32), nil}),
-            :erlang.term_to_binary({:welcome, 1, <<1, 2, 3>>, "h", :binary.copy(<<1>>, 32), nil}),
+            :erlang.term_to_binary(
+              {:welcome, 5, <<5::32>>, 1, <<0::32>>, <<1_048_576::32>>, "h",
+               :binary.copy(<<1>>, 32), nil}
+            ),
+            :erlang.term_to_binary(
+              {:welcome, 5, <<5::32>>, 1, <<1, 2, 3>>, <<1_048_576::32>>, "h",
+               :binary.copy(<<1>>, 32), nil}
+            ),
             <<131, 104, 6, 119, 7, "welcome", 109, 0xFFFFFFFF::32>>
           ] do
         log = fake_answer(frame)

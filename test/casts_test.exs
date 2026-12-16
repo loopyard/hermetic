@@ -72,7 +72,7 @@ defmodule Hermetic.CastsTest do
       ])
 
     put(s, Wire.hello("greeting"))
-    {:welcome, 1, _, _, _, _} = get(s)
+    {:welcome, 5, <<5::32>>, 1, _, <<1_048_576::32>>, _, _, _} = get(s)
     put(s, {:proof, nil, :erlang.term_to_binary(Wire.said(%{id: "raw"}, "raw-run"))})
 
     {:ready, _, _} = get(s)

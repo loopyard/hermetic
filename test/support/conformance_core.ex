@@ -402,7 +402,14 @@ defmodule Hermetic.Conformance.Core do
   end
 
   defp done,
-    do: %{version: 1, their_hello: %{}, window: {1_000, 1_000_000}, id: :an_id, assigns: %{}}
+    do: %{
+      version: 1,
+      their_hello: %{},
+      window: {1_000, 1_000_000},
+      max_frame_bytes: 1_048_576,
+      id: :an_id,
+      assigns: %{}
+    }
 
   # ---- what a step must have done ----
 

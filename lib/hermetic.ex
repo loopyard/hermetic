@@ -118,7 +118,7 @@ defmodule Hermetic do
   word: `:not_understood` (no clause of its handler matches the message,
   or it has no handler), `:refused` (it was not plain data there),
   `{:remote, :busy}`. It was answered, and may have run part way:
-  `:raised`, `:bad_reply` (the reply was not plain data), `:failed`. It may have happened: `:timeout` (here, or the other side's
+  `:raised`, `:bad_reply` (the reply was not plain data, or was bigger than this side's `max_frame_bytes:`), `:failed`. It may have happened: `:timeout` (here, or the other side's
   `call_handler_timeout:`), `:interrupted`.
   """
   @type reason ::
@@ -221,7 +221,8 @@ defmodule Hermetic do
       bytes wait to be written. It was not sent; try again when it has
       caught up.
     * `{:error, {:invalid, :too_big}}` says it is bigger, on the wire,
-      than the whole byte window: it can never be sent.
+      than the whole byte window, or than the other side's
+      `max_frame_bytes:` (said in the handshake): it can never be sent.
 
   `{:error, :timeout}` says the peer was too busy to take it within
   `timeout`, and it won't be sent later. A cast taken and then not written

@@ -86,10 +86,11 @@ defmodule Hermetic.SecurityTest do
       {fake, port} = fake_server()
       client = dial(port, secret: @secret)
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
-      {:ok, {:hello, 5, _, versions, _}} = Wire.recv_term(s)
+      {:ok, {:hello, <<5::32>>, _, versions, <<1_048_576::32>>, _}} = Wire.recv_term(s)
 
       welcome =
-        {:welcome, 1, versions, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), <<1>>}
+        {:welcome, 5, <<5::32>>, 1, versions, <<1_048_576::32>>, :erlang.term_to_binary(%{}),
+         :crypto.strong_rand_bytes(32), <<1>>}
 
       :ok = Wire.send_term(s, welcome)
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
@@ -135,7 +136,13 @@ defmodule Hermetic.SecurityTest do
       # The server closes as soon as it reads the length, so the write may
       # be cut short, and the close may come as a reset.
       s = Wire.open(port)
-      _ = Wire.send_term(s, {:hello, 5, "demo", their, :crypto.strong_rand_bytes(32)})
+
+      _ =
+        Wire.send_term(
+          s,
+          {:hello, <<5::32>>, "demo", their, <<1_048_576::32>>, :crypto.strong_rand_bytes(32)}
+        )
+
       assert {:error, reason} = :gen_tcp.recv(s, 0, 2_000)
       assert reason in [:closed, :econnreset]
       assert eventually(fn -> server_peers(listener) == [] end)
@@ -156,11 +163,14 @@ defmodule Hermetic.SecurityTest do
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
       {:ok, frame} = :gen_tcp.recv(s, 0, 2_000)
       refute frame =~ "relay-sjc-7"
-      assert {:hello, 5, "greeting", versions, _nonce} = :erlang.binary_to_term(frame)
+
+      assert {:hello, <<5::32>>, "greeting", versions, <<1_048_576::32>>, _nonce} =
+               :erlang.binary_to_term(frame)
 
       welcome =
-        {:welcome, 1, versions, :erlang.term_to_binary(%{site: "x"}),
-         :crypto.strong_rand_bytes(32), :crypto.strong_rand_bytes(32)}
+        {:welcome, 5, <<5::32>>, 1, versions, <<1_048_576::32>>,
+         :erlang.term_to_binary(%{site: "x"}), :crypto.strong_rand_bytes(32),
+         :crypto.strong_rand_bytes(32)}
 
       :ok = Wire.send_term(s, welcome)
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
@@ -175,14 +185,19 @@ defmodule Hermetic.SecurityTest do
 
       {:ok, c} = :gen_tcp.accept(fake, 2_000)
       up = Wire.open(real)
-      {:ok, {:hello, 5, name, versions, nonce}} = Wire.recv_term(c)
+      {:ok, {:hello, <<5::32>>, name, versions, <<1_048_576::32>>, nonce}} = Wire.recv_term(c)
       assert Wire.unpack(versions) == [1, 2]
-      :ok = Wire.send_term(up, {:hello, 5, name, Wire.pack([1]), nonce})
+
+      :ok =
+        Wire.send_term(up, {:hello, <<5::32>>, name, Wire.pack([1]), <<1_048_576::32>>, nonce})
 
       # The real server's welcome, passed on: it picked 1, and its proof
       # covers the list it saw, which isn't the one the client sent.
       {:ok, welcome} = :gen_tcp.recv(up, 0, 2_000)
-      assert {:welcome, 1, _, _, _, _} = :erlang.binary_to_term(welcome)
+
+      assert {:welcome, 5, <<5::32>>, 1, _, <<1_048_576::32>>, _, _, _} =
+               :erlang.binary_to_term(welcome)
+
       :ok = :gen_tcp.send(c, welcome)
       assert {:error, :closed} = :gen_tcp.recv(c, 0, 1_000)
       refute Hermetic.Test.Peers.info(client).status == :up
@@ -200,8 +215,15 @@ defmodule Hermetic.SecurityTest do
 
       # The welcome with the pick and the server's list rewritten to 1,
       # under the real server's proof of 2 and [1, 2].
-      {:ok, {:welcome, 2, _versions, their, server_nonce, mac}} = Wire.recv_term(up)
-      :ok = Wire.send_term(c, {:welcome, 1, Wire.pack([1]), their, server_nonce, mac})
+      {:ok, {:welcome, 5, <<5::32>>, 2, _versions, <<1_048_576::32>>, their, server_nonce, mac}} =
+        Wire.recv_term(up)
+
+      :ok =
+        Wire.send_term(
+          c,
+          {:welcome, 5, <<5::32>>, 1, Wire.pack([1]), <<1_048_576::32>>, their, server_nonce, mac}
+        )
+
       assert {:error, :closed} = :gen_tcp.recv(c, 0, 1_000)
       refute Hermetic.Test.Peers.info(client).status == :up
     end
@@ -212,11 +234,11 @@ defmodule Hermetic.SecurityTest do
 
       for {pick, theirs} <- [{1, [1, 2]}, {3, [1, 2, 3]}, {2, [1]}] do
         {:ok, s} = :gen_tcp.accept(fake, 2_000)
-        {:ok, {:hello, 5, "demo", _, _}} = Wire.recv_term(s)
+        {:ok, {:hello, <<5::32>>, "demo", _, <<1_048_576::32>>, _}} = Wire.recv_term(s)
 
         welcome =
-          {:welcome, pick, Wire.pack(theirs), :erlang.term_to_binary(%{}),
-           :crypto.strong_rand_bytes(32), nil}
+          {:welcome, 5, <<5::32>>, pick, Wire.pack(theirs), <<1_048_576::32>>,
+           :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil}
 
         :ok = Wire.send_term(s, welcome)
         assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
@@ -282,8 +304,8 @@ defmodule Hermetic.SecurityTest do
           hello: %{id: "node-1"}
         )
 
-      assert_receive {:relayed, {:ok, {:hello, 5, _, _, _}}, {:ok, {:welcome, _, _, _, _, _}},
-                      proof},
+      assert_receive {:relayed, {:ok, {:hello, <<5::32>>, _, _, _, _}},
+                      {:ok, {:welcome, _, _, _, _, _, _, _, _}}, proof},
                      3_000
 
       # The client found the server's proof didn't hold for its own TLS

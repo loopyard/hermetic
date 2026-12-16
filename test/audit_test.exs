@@ -160,10 +160,11 @@ defmodule Hermetic.AuditTest do
 
     with {:ok, s} <- :ssl.handshake(s, 2_000),
          {:ok, frame} <- :ssl.recv(s, 0, 2_000),
-         {:hello, 5, _name, versions, _nonce} = :erlang.binary_to_term(frame),
+         {:hello, <<5::32>>, _name, versions, <<1_048_576::32>>, _nonce} =
+           :erlang.binary_to_term(frame),
          welcome =
-           {:welcome, versions |> Wire.unpack() |> List.last(), versions,
-            :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil},
+           {:welcome, 5, <<5::32>>, versions |> Wire.unpack() |> List.last(), versions,
+            <<1_048_576::32>>, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil},
          :ok <- :ssl.send(s, :erlang.term_to_binary(welcome)),
          {:ok, _proof} <- :ssl.recv(s, 0, 2_000),
          :ok <- :ssl.send(s, :erlang.term_to_binary(Wire.ready())) do

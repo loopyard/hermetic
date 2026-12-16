@@ -36,6 +36,19 @@ defmodule Hermetic.WireTest.ServerHandler do
   end
 
   def handle_call(:quick, _peer), do: :done
+
+  def handle_call({:reply_of, bytes}, peer),
+    do: Hermetic.WireTest.BigHandler.handle_call({:reply_of, bytes}, peer)
+end
+
+defmodule Hermetic.WireTest.BigHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
+
+  # A reply of as many bytes as it is asked for.
+  @impl true
+  def handle_call({:reply_of, bytes}, _peer) when bytes in 0..100_000,
+    do: :binary.copy("x", bytes)
 end
 
 defmodule Hermetic.WireTest.ClientHandler do
@@ -236,18 +249,28 @@ defmodule Hermetic.WireTest do
       s = Wire.open(port)
       nonce = :crypto.strong_rand_bytes(32)
       :ok = Wire.send_term(s, Wire.hello("wire", [1], nonce))
-      {:ok, {:welcome, 1, versions, theirs, server_nonce, mac}} = Wire.recv_term(s)
+
+      {:ok, {:welcome, 5, <<5::32>>, 1, versions, <<1_048_576::32>>, theirs, server_nonce, mac}} =
+        Wire.recv_term(s)
+
       assert Wire.unpack(versions) == [1]
 
-      # T, written out from the docs: the revision first.
+      # T, written out from the docs: the revision first, and both
+      # sides' largest frames.
       transcript =
-        Hermetic.Canonical.encode({5, "wire", [1], [1], 1, nonce, server_nonce, <<>>})
+        Hermetic.Canonical.encode(
+          {5, [5], [5], "wire", [1], [1], 1, 1_048_576, 1_048_576, nonce, server_nonce, <<>>}
+        )
 
       framed = [<<byte_size(transcript)::32>>, transcript]
       assert mac == :crypto.mac(:hmac, :sha256, secret, ["hermetic server", 0, framed, theirs])
 
       # Without the revision, the proof is not over the same T.
-      old = Hermetic.Canonical.encode({"wire", [1], [1], 1, nonce, server_nonce, <<>>})
+      old =
+        Hermetic.Canonical.encode(
+          {[5], [5], "wire", [1], [1], 1, 1_048_576, 1_048_576, nonce, server_nonce, <<>>}
+        )
+
       old = [<<byte_size(old)::32>>, old]
       refute mac == :crypto.mac(:hmac, :sha256, secret, ["hermetic server", 0, old, theirs])
 
@@ -270,7 +293,7 @@ defmodule Hermetic.WireTest do
         bytes = :erlang.term_to_binary(Wire.said(%{id: "w"}, "run", window))
         s = Wire.open(port)
         :ok = Wire.send_term(s, Wire.hello("wire"))
-        {:ok, {:welcome, _, _, _, _, _}} = Wire.recv_term(s)
+        {:ok, {:welcome, _, _, _, _, _, _, _, _}} = Wire.recv_term(s)
         :ok = Wire.send_term(s, {:proof, nil, bytes})
         assert {:ok, {:refused, :bad_hello}} = Wire.recv_term(s), inspect(window)
         :gen_tcp.close(s)
@@ -296,7 +319,8 @@ defmodule Hermetic.WireTest do
       spawn_link(fn ->
         {:ok, s} = :gen_tcp.accept(l)
         :ok = :inet.setopts(s, recbuf: 8_192)
-        :ok = Wire.welcome(s)
+        # It says it reads frames as big as any these tests send.
+        :ok = Wire.welcome(s, %{}, Wire.max_frame(64 * 1_048_576))
         :ok = Wire.send_term(s, Wire.ready())
         send(test, {:deaf, s})
 
@@ -324,6 +348,81 @@ defmodule Hermetic.WireTest do
     started = System.monotonic_time(:millisecond)
     result = fun.()
     {System.monotonic_time(:millisecond) - started, result}
+  end
+
+  describe "the largest frame each side reads" do
+    test "is said in the handshake, and a cast or call the other side would close on is never sent" do
+      {l, port} = listen(max_frame_bytes: 4_096)
+      c = connect(port, max_frame_bytes: 65_536)
+
+      # The client reads more than the server: it is the server's limit
+      # that its casts and calls keep to.
+      assert {:error, {:invalid, :too_big}} = Hermetic.cast(c, blob(8_000))
+      assert {:error, {:invalid, :too_big}} = Hermetic.call(c, {:slow, :binary.copy("x", 8_000)})
+
+      # Nothing was sent, so nothing closed: the connection is the one it
+      # was, and what fits goes.
+      assert :ok = Hermetic.cast(c, blob(1_000))
+      send(handling(), :go)
+      assert :ok = Hermetic.sync(c, 2_000)
+      assert {:ok, :done} = Hermetic.call(c, :quick)
+      assert {:ok, %{status: :up}} = Hermetic.info(c)
+
+      # The other way, the server may send what the client reads.
+      [{"c", peer}] = Listening.peers(l)
+      assert :ok = Hermetic.cast(peer, blob(8_000))
+      assert {:error, {:invalid, :too_big}} = Hermetic.cast(peer, blob(70_000))
+    end
+
+    test "a reply bigger than its caller reads is :bad_reply to the caller, and the connection stays up" do
+      {l, port} = listen(max_frame_bytes: 65_536)
+      c = connect(port, max_frame_bytes: 4_096, handler: Hermetic.WireTest.BigHandler)
+      [{"c", peer}] = Listening.peers(l)
+
+      # The server calls the client; the client's reply is fine for the
+      # server. The client calls nothing big; the server's reply to it
+      # would be 8,000 bytes, more than the client reads.
+      assert {:ok, reply} = Hermetic.call(peer, {:reply_of, 8_000})
+      assert byte_size(reply) == 8_000
+      assert {:error, :bad_reply} = Hermetic.call(c, {:reply_of, 8_000})
+      assert {:ok, reply} = Hermetic.call(c, {:reply_of, 1_000})
+      assert byte_size(reply) == 1_000
+      assert {:ok, %{status: :up}} = Hermetic.info(c)
+    end
+
+    test "a server with no revision in common is a failed dial, and the log says once which end to upgrade" do
+      {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(l)
+      test = self()
+
+      # A server of a later build, by hand: it speaks revision 6 alone,
+      # and says so to every dial.
+      server =
+        spawn_link(fn ->
+          for n <- 1..3 do
+            {:ok, s} = :gen_tcp.accept(l)
+            {:ok, {:hello, <<5::32>>, "wire", _, _, _}} = Wire.recv_term(s, 5_000)
+            :ok = Wire.send_term(s, {:refused, :handshake, Wire.pack([6])})
+            send(test, {:refused, n})
+          end
+        end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          {:ok, c} = Hermetic.connect(client(port, []))
+          for n <- 1..3, do: assert_receive({:refused, ^n}, 5_000)
+          assert {:ok, %{status: :down}} = Hermetic.info(c)
+          Hermetic.stop(c)
+        end)
+
+      said =
+        "no handshake revision in common: this side speaks 5, the server speaks 6. " <>
+          "This side is the older: upgrade it"
+
+      assert [_, _] = String.split(log, said), "said once, in: #{log}"
+      Process.unlink(server)
+      Process.exit(server, :kill)
+    end
   end
 
   describe "a writer per connection" do
@@ -652,7 +751,7 @@ defmodule Hermetic.WireTest do
       c_ref = Hermetic.watch(c)
       assert_receive {:hermetic, ^c_ref, :down}
       {:ok, s} = :gen_tcp.accept(listen, 2_000)
-      {:ok, {:hello, _, _, _, _}} = Wire.recv_term(s, 2_000)
+      {:ok, {:hello, _, _, _, _, _}} = Wire.recv_term(s, 2_000)
       connector = :sys.get_state(c).connector
       assert is_pid(connector)
       ref = Process.monitor(connector)

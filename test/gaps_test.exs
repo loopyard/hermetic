@@ -367,7 +367,10 @@ defmodule Hermetic.GapsTest do
       for said <- [{%{}, nil}, {%{}, "run"}, {%{}, nil, "run", Wire.window()}] do
         s = Wire.open(port)
         :ok = Wire.send_term(s, Wire.hello("gaps"))
-        assert {:ok, {:welcome, 1, _, _, _, _}} = Wire.recv_term(s)
+
+        assert {:ok, {:welcome, 5, <<5::32>>, 1, _, <<1_048_576::32>>, _, _, _}} =
+                 Wire.recv_term(s)
+
         :ok = Wire.send_term(s, {:proof, nil, :erlang.term_to_binary(said)})
         assert {:ok, {:refused, :bad_hello}} = Wire.recv_term(s), inspect(said)
         :gen_tcp.close(s)

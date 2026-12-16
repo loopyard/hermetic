@@ -4,7 +4,9 @@ For whoever moves an application from an older Hermetic to this one. It was writ
 
 ## Revision 4 to 5: handlers and versions
 
-The contract is gone. In its place each side has a callback module, and the two agree on a protocol's name and a version number in the handshake. This changes the wire, so both ends move together: a revision 4 peer that dials a revision 5 listener is refused `:handshake`, and so is a revision 5 client that dials a revision 4 listener. Neither gets a call or a cast through, and a refused client keeps dialing at its backoff. Deploy the server and its clients in one step, and expect clients not yet updated to log the refusal until they are.
+The contract is gone. In its place each side has a callback module, and the two agree on a protocol's name and a version number in the handshake. This changes the wire, so both ends move together: a revision 4 peer that dials a revision 5 listener is refused `:handshake`, and a revision 5 client that dials a revision 4 listener is refused `:not_a_hello`. Neither gets a call or a cast through, and a refused client keeps dialing at its backoff. Deploy the server and its clients in one step, and expect clients not yet updated to log the refusal until they are.
+
+This is meant to be the last time both ends have to move together. From revision 5 each end says which revisions of the wire it speaks, and the two use the newest they share: see "After revision 5" below.
 
 ### 1. Delete the contract and the routers, and write a handler
 
@@ -55,7 +57,9 @@ The two sides must say the same `protocol:`. The server picks the highest versio
 |---|---|
 | `:wrong_protocol` | the listener's `protocol:` is another name |
 | `:no_common_version` | the two lists share no number |
-| `:handshake` | the other end is on another handshake revision |
+| `:handshake` | this client is on revision 4 or before, and the listener on 5 |
+| `:not_a_hello` | this client is on revision 5, and the listener on 4 or before |
+| `{:no_common_revision, theirs, hint}`, and a warning in its log | both ends are on revision 5 or later, and share none (see "After revision 5") |
 
 ### 3. Check in your clauses what the contract checked for you
 
@@ -100,11 +104,40 @@ Adding a message needs no new version: write the clause, and an older peer answe
 
 To find Loopyard's uses: `Hermetic.Contract`, `Hermetic.Router`, `contract:`, `router:`, `:no_route`, `:not_shared`, `shared:`, `fingerprint(`, and any type from a generated contract.
 
+### 6. `max_frame_bytes:` no longer has to match
+
+Each side now tells the other the largest frame it reads, and a sender keeps to it. Loopyard's server and runner each set `max_frame_bytes:`; they no longer have to say the same number, and a mismatch no longer drops the connection.
+
+| Sending more than the other side reads | Was | Now |
+|---|---|---|
+| `call/3`, `cast/3` | sent; the other side closed the connection | not sent: `{:error, {:invalid, :too_big}}`, and the connection stays up |
+| a handler's reply | sent; the caller's side closed the connection | the caller is told `{:error, :bad_reply}`; the handler's side logs why, once a connection |
+
+So `{:invalid, :too_big}` can now come back from `call/3` too, and from a `cast/3` that is within `max_cast_bytes`.
+
+## After revision 5: the next change to the wire
+
+No build speaks a revision after 5 yet. When one does, it will speak 5 as well, and this is what an upgrade looks like then:
+
+1. Upgrade either end first. The upgraded end says it speaks 5 and 6, the other says 5, and they go on at 5.
+2. Upgrade the other end. Both say 5 and 6, and each connection made from then on is at 6.
+3. A later release drops 5, once nothing that speaks only 5 is left running.
+
+Nobody between the two ends can hold them at the older revision: both lists and the pick are in what each side proves, as the protocol's versions are.
+
+If two ends ever share no revision (one was left behind past step 3), the client's dial fails as `{:no_common_revision, theirs, hint}` and it keeps dialing at its backoff. Its log says, once and as a warning, what to do:
+
+```text
+hermetic: runner: could not connect: no handshake revision in common: this side speaks 5, the server speaks 6, 7. This side is the older: upgrade it, or the two will never connect.
+```
+
+The listener counts it as a `[:hermetic, :refused]` event with the reason `:handshake`. The server still cannot send such a client a message of the application's own (Loopyard's `{:unwelcome, version}`): with no revision in common there is nothing to send it in. What it can tell is in that log line.
+
 # From revision 2 to 4
 
 ## Both ends move together
 
-The handshake's revision was 4 at the end of this move (it is 5 now, above). A peer on any other revision is refused at the hello with `:handshake`, and a client so refused keeps dialing at its backoff. Nothing else gets through: no call, no cast, not even a message telling it that it is out of date.
+The handshake's revision was 4 at the end of this move (it is 5 now, above). Up to revision 4 a peer on any other revision is refused at the hello with `:handshake`, and a client so refused keeps dialing at its backoff. Nothing else gets through: no call, no cast, not even a message telling it that it is out of date.
 
 So an application that tells old clients to update *over Hermetic* can no longer do that across this change. Loopyard's server casts `{:unwelcome, version}` to a runner it finds too old; a runner still on revision 2 will never hear it. Before deploying the server, decide how a machine with an old runner finds out. Its log will say the handshake was refused, over and over.
 

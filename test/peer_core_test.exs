@@ -8,7 +8,15 @@ defmodule Hermetic.PeerCoreTest do
 
   alias Hermetic.Codec
   alias Hermetic.Peer.Core
-  @done %{version: 1, their_hello: %{}, window: {1_000, 1_000_000}, id: :shop, assigns: %{}}
+
+  @done %{
+    version: 1,
+    their_hello: %{},
+    window: {1_000, 1_000_000},
+    max_frame_bytes: 1_048_576,
+    id: :shop,
+    assigns: %{}
+  }
 
   defp config(role, over) do
     Map.merge(
@@ -564,6 +572,109 @@ defmodule Hermetic.PeerCoreTest do
       assert text =~ "closed as :stuck"
       assert ended(effects) == [down: :stuck]
       assert core.status == :down
+    end
+  end
+
+  describe "the largest frame the other side reads (said in the handshake)" do
+    # Up, with a peer that said it reads frames of at most `bytes`.
+    defp up_to(role, bytes) do
+      done = %{@done | max_frame_bytes: bytes}
+
+      events =
+        case role do
+          :client ->
+            [:start, {:connected, done}, {:armed, 0}]
+
+          :server ->
+            [
+              :start,
+              {:accepted, :socket},
+              {:handshaken, {:ok, done}},
+              {:armed, 0},
+              data(:here),
+              {:registered, :ok, 0}
+            ]
+        end
+
+      new(role) |> go(events) |> elem(0)
+    end
+
+    test "a cast or a call whose frame is bigger is never sent, and one that fits is" do
+      core = up_to(:client, 64)
+      big = {:note, String.duplicate("x", 64)}
+
+      assert {^core, [{:reply, {:a, :tag}, {:error, {:invalid, :too_big}}}]} =
+               Core.handle(core, cast(:a, big))
+
+      assert {^core, [{:reply, {:a, :tag}, {:error, {:invalid, :too_big}}}]} =
+               Core.handle(core, call(:a, big))
+
+      {_, effects} = Core.handle(core, cast(:a, {:note, "one"}))
+      assert [{:cast, 1, {:note, "one"}}] = sent(effects)
+      {_, effects} = Core.handle(core, call(:a, {:note, "one"}))
+      assert [{:call, 0, {:note, "one"}, 1_000}] = sent(effects)
+
+      # A frame of exactly the size it said is one it reads.
+      exactly = fn bytes -> {:note, String.duplicate("x", bytes)} end
+      size = fn message -> byte_size(Codec.encode({:cast, 1, message})) end
+      fits = Enum.find(1..64, &(size.(exactly.(&1)) == 64))
+      assert {_, [{:send, {:cast, 1, _}, _} | _]} = Core.handle(core, cast(:a, exactly.(fits)))
+
+      assert {_, [{:reply, _, {:error, {:invalid, :too_big}}}]} =
+               Core.handle(core, cast(:a, exactly.(fits + 1)))
+    end
+
+    test "a reply whose frame is bigger is told to its caller as :bad_reply, and logged once a connection" do
+      big = {:granted, String.duplicate("x", 64)}
+
+      {core, _} =
+        go(up_to(:server, 64), [
+          data({:call, 0, {:grant, "h"}, nil}),
+          data({:call, 1, {:grant, "h"}, nil})
+        ])
+
+      {core, effects} = Core.handle(core, {:answer, 0, {:reply, 0, big}, nil})
+      assert [{:fail, 0, :bad_reply}] = sent(effects)
+      assert [{:log, :error, text}] = for({:log, _, _} = log <- effects, do: log)
+      assert text =~ "more than the other side reads in a frame (its max_frame_bytes: 64)"
+
+      {core, effects} = Core.handle(core, {:answer, 1, {:reply, 1, big}, nil})
+      assert [{:fail, 1, :bad_reply}] = sent(effects)
+      assert [] = for({:log, _, _} = log <- effects, do: log)
+
+      # One that fits goes as it is; so does a failure, whatever its size.
+      {core, _} = Core.handle(core, data({:call, 2, {:grant, "h"}, nil}))
+      {_, effects} = Core.handle(core, {:answer, 2, {:reply, 2, :ok}, nil})
+      assert [{:reply, 2, :ok}] = sent(effects)
+    end
+  end
+
+  describe "a server that speaks none of this side's handshake revisions" do
+    test "is said once as a warning, with which end to upgrade, and dialed again all the same" do
+      hint = "no handshake revision in common: this side speaks 5, the server speaks 6. Upgrade."
+      none = {:not_connected, {:no_common_revision, [6], hint}}
+
+      {core, _} = Core.handle(new(:client), :start)
+      {core, effects} = Core.handle(core, none)
+
+      assert [
+               {:log, :warning, "hermetic: demo: could not connect: " <> ^hint},
+               {:start_timer, :connect, 100}
+             ] = effects
+
+      assert Core.phase(core) == :backing_off
+
+      # The next dial fails the same way: not a warning a second time.
+      {core, [:dial]} = Core.handle(core, :connect)
+      {core, effects} = Core.handle(core, none)
+      assert [{:log, :debug, _}, {:start_timer, :connect, _}] = effects
+
+      # Once it has been up (the other end was upgraded, then moved on
+      # again), it is news again.
+      {core, _} = go(core, [:connect, {:connected, @done}, {:armed, 0}, {:link_down, :closed}])
+      {core, _} = Core.handle(core, :connect)
+      {_, effects} = Core.handle(core, none)
+      assert [{:log, :warning, _}, {:start_timer, :connect, _}] = effects
     end
   end
 

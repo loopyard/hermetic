@@ -8,14 +8,16 @@
 # Usage: formal/handshake/run.sh [seconds-per-lemma, default 300]
 #          [tcp|tls|tls-noverify|tcp-check|tls-noverify-check|tls-nobind|
 #           tcp-oldrefusal|tcp-oldlive|tcp-conflate|tcp-windowout|tls-nohere|
-#           tcp-oldpeer|tcp-revout|tcp-versout|tcp-rotate|tls-rotate|tls-identity|
+#           tcp-oldpeer|tcp-revout|tcp-versout|tcp-revisions|tls-revisions|
+#           tcp-revlistout|tcp-frameout|tcp-rotate|tls-rotate|tls-identity|
 #           tls-identity-noclientcert|tls-identity-norole ...]
 set -u
 cd "$(dirname "$0")"
 limit=${1:-300}
 shift 2>/dev/null || true
 all_modes="tcp tls tls-noverify tcp-check tls-noverify-check tls-nobind tls-nohere tcp-oldrefusal tcp-oldlive tcp-conflate tcp-windowout
-  tcp-oldpeer tcp-revout tcp-versout tcp-rotate tls-rotate tls-identity tls-identity-noclientcert tls-identity-norole"
+  tcp-oldpeer tcp-revout tcp-versout tcp-revisions tls-revisions tcp-revlistout tcp-frameout
+  tcp-rotate tls-rotate tls-identity tls-identity-noclientcert tls-identity-norole"
 modes=${*:-$all_modes}
 mkdir -p out
 tamarin_version=$(tamarin-prover --version 2>&1 | sed -n 's/.*tamarin-prover \([0-9][0-9.]*\),.*/\1/p' | head -1)
@@ -26,7 +28,9 @@ if [ -n "${TAMARIN_EXPECT:-}" ] && [ "$tamarin_version" != "$TAMARIN_EXPECT" ]; 
 fi
 
 common="exec_newest exec_older welcome_injective_agreement proof_injective_agreement
-  ready_injective_agreement no_downgrade no_downgrade_server window_agreement_client window_agreement_server hello_secrecy instance_secrecy app_data_origin
+  ready_injective_agreement no_downgrade no_downgrade_server
+  no_revision_downgrade no_revision_downgrade_server frame_agreement_client frame_agreement_server
+  window_agreement_client window_agreement_server hello_secrecy instance_secrecy app_data_origin
   server_auth_with_compromised_client intended_server refusal_authentic
   live_replaced_authentic stop_no_replay here_before_register"
 rotation="rotation_exec rotation_welcome_agreement rotation_proof_agreement
@@ -51,7 +55,7 @@ falsified() {
     tcp-check:server_auth_with_compromised_client) return 0 ;;
     tls-noverify-check:server_auth_with_compromised_client) return 0 ;;
     tls-nobind:*|tcp-oldrefusal:*|tcp-oldlive:*|tcp-windowout:*) return 0 ;;
-    tcp-revout:*|tcp-versout:*) return 0 ;;
+    tcp-revout:*|tcp-versout:*|tcp-revlistout:*|tcp-frameout:*) return 0 ;;
     tls-identity-noclientcert:*|tls-identity-norole:*) return 0 ;;
     # A leaked secret that no server uses any more, still in a client's
     # list, lets its holder pass as the server to that client and stop it.
@@ -109,6 +113,21 @@ case "$mode" in
   # Control: T without the versions each side said and the one picked.
   # Someone in the middle takes the newest version out. Must fail.
   tcp-versout) flag="-D=VERSOUT"; lemmas="no_downgrade no_downgrade_server" ;;
+  # A second revision, '6', that a side may speak or not: honest runs end
+  # on each, and neither side ends on a lower one than the two lists give.
+  tcp-revisions) flag="-D=REVS"
+    lemmas="exec_revision_newest exec_revision_older no_revision_downgrade
+      no_revision_downgrade_server welcome_injective_agreement proof_injective_agreement
+      ready_injective_agreement" ;;
+  tls-revisions) flag="-D=TLS -D=REVS"
+    lemmas="exec_revision_newest exec_revision_older no_revision_downgrade
+      no_revision_downgrade_server" ;;
+  # Control: T with the revision picked and without the lists it was
+  # picked from. Someone in the middle takes the newest out. Must fail.
+  tcp-revlistout) flag="-D=REVS -D=REVLISTOUT"
+    lemmas="no_revision_downgrade no_revision_downgrade_server" ;;
+  # Control: T without the largest frame each side reads. Must fail.
+  tcp-frameout) flag="-D=FRAMEOUT"; lemmas="frame_agreement_client frame_agreement_server" ;;
   # secret: [a, b] on clients; a server uses its first.
   tcp-rotate) flag="-D=ROTATE"; lemmas="$rotation" ;;
   tls-rotate) flag="-D=TLS -D=ROTATE"; lemmas="$rotation" ;;

@@ -316,7 +316,10 @@ defmodule Hermetic.HandlerTest do
 
       s = Wire.open(port)
       :ok = Wire.send_term(s, Wire.hello(name, [2]))
-      assert {:ok, {:welcome, 2, versions, _hello, _nonce, nil}} = Wire.recv_term(s)
+
+      assert {:ok, {:welcome, 5, <<5::32>>, 2, versions, <<1_048_576::32>>, _hello, _nonce, nil}} =
+               Wire.recv_term(s)
+
       assert Wire.unpack(versions) == [1, 2]
     end
 
@@ -338,7 +341,9 @@ defmodule Hermetic.HandlerTest do
             1
           ] do
         assert {_s, {:refused, :not_a_hello}} =
-                 Wire.handshake(port, first: {:hello, Wire.revision(), name, versions, nonce}),
+                 Wire.handshake(port,
+                   first: {:hello, <<5::32>>, name, versions, <<1_048_576::32>>, nonce}
+                 ),
                inspect(versions)
       end
 
@@ -363,11 +368,13 @@ defmodule Hermetic.HandlerTest do
       pid =
         spawn_link(fn ->
           {:ok, s} = :gen_tcp.accept(l)
-          {:ok, {:hello, 5, _name, said, _nonce}} = Wire.recv_term(s, 5_000)
+
+          {:ok, {:hello, <<5::32>>, _name, said, <<1_048_576::32>>, _nonce}} =
+            Wire.recv_term(s, 5_000)
 
           welcome =
-            {:welcome, version, versions, :erlang.term_to_binary(%{}),
-             :crypto.strong_rand_bytes(32), nil}
+            {:welcome, 5, <<5::32>>, version, versions, <<1_048_576::32>>,
+             :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil}
 
           :ok = Wire.send_term(s, welcome)
           # What the client does next: nothing but close.

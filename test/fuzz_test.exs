@@ -122,7 +122,7 @@ defmodule Hermetic.FuzzTest do
   defp allowed?({:ack, n}) when is_integer(n), do: true
   defp allowed?({:ready, _window, _proof}), do: true
   defp allowed?({:refused, _}), do: true
-  defp allowed?({:welcome, _, _, _, _, _}), do: true
+  defp allowed?({:welcome, _, _, _, _, _, _, _, _}), do: true
   defp allowed?({:reply, _, _}), do: true
   defp allowed?({:fail, _, _}), do: true
   defp allowed?(:replaced), do: true
@@ -342,7 +342,10 @@ defmodule Hermetic.FuzzTest do
         s = open(port)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello()))
         {:ok, welcome} = :gen_tcp.recv(s, 0, 1_000)
-        assert {:welcome, 1, <<1::32>>, theirs, _, _} = :erlang.binary_to_term(welcome)
+
+        assert {:welcome, 5, <<5::32>>, 1, <<1::32>>, <<1_048_576::32>>, theirs, _, _} =
+                 :erlang.binary_to_term(welcome)
+
         assert :erlang.binary_to_term(theirs) == %{site: "here"}
 
         # Nothing it sends can be the proof: it does not hold the secret.
