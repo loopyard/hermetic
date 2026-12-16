@@ -709,6 +709,18 @@ defmodule Hermetic.PeerCoreTest do
       assert Core.phase(core) == :backing_off
     end
 
+    test "bytes of a frame still on their way count as heard; nothing else is done" do
+      {core, _} = Core.handle(up(:client), data({:pong, 0, 0}, 50))
+      assert {core, []} = Core.handle(core, {:progress, 300})
+      assert {%{status: :up}, _} = Core.handle(core, {:heartbeat, 600})
+      {_, effects} = Core.handle(core, {:heartbeat, 601})
+      assert ended(effects) == [down: :silent]
+
+      # With no link, there is nothing to have heard.
+      {core, _} = Core.handle(new(:client), :start)
+      assert {^core, []} = Core.handle(core, {:progress, 300})
+    end
+
     test "the backoff starts again only after a whole heartbeat up" do
       {core, _} =
         go(new(:client), [
@@ -887,7 +899,6 @@ defmodule Hermetic.PeerCoreTest do
       # What the client sends meanwhile is dropped unread; told again, nothing.
       assert {^core, [{:read_next, false}]} = Core.handle(core, data({:ping, 0, 0}))
       assert {^core, []} = Core.handle(core, :replaced)
-      assert {^core, []} = Core.handle(core, {:inbox_exit, {:shutdown, :replaced}})
       # The client closed, or the linger is over: it stops.
       assert {_, [{:stop, :normal}]} = Core.handle(core, {:link_down, :closed})
       assert {_, [{:stop, :normal}]} = Core.handle(core, :stop)
@@ -896,11 +907,6 @@ defmodule Hermetic.PeerCoreTest do
       {core, effects} = Core.handle(core, {:terminate, :normal})
       assert effects == [{:flush, 500}, :close, :kill_writer]
       assert Core.phase(core) == :stopped
-    end
-
-    test "a server hears it first from its inbox, stopped by the reaper" do
-      assert {_, [{:log, :debug, _}, :prove_replaced]} =
-               Core.handle(up(:server), {:inbox_exit, {:shutdown, :replaced}})
     end
 
     test "a proof no one asked for is nothing" do
@@ -1005,9 +1011,9 @@ defmodule Hermetic.PeerCoreTest do
       assert {%{stopped: true}, []} = Core.handle(core, {:terminate, :shutdown})
     end
 
-    test "a reaper that is gone stops the peer" do
-      assert {_, [{:stop, {:reaper_down, :killed}}]} =
-               Core.handle(up(:client), {:reaper_down, :killed})
+    test "a supervisor that is gone stops the peer" do
+      assert {_, [{:stop, {:supervisor_down, :killed}}]} =
+               Core.handle(up(:client), {:supervisor_down, :killed})
     end
   end
 

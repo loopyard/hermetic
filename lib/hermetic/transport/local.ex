@@ -236,6 +236,10 @@ defmodule Hermetic.Transport.Local do
   defdelegate cap(socket, size), to: TCP
 
   @impl true
+  @spec stream(:gen_tcp.socket()) :: :ok | {:error, Transport.reason()}
+  defdelegate stream(socket), to: TCP
+
+  @impl true
   @spec port(:gen_tcp.socket()) :: {:ok, String.t()} | {:error, Transport.reason()}
   def port(listen),
     do: with({:ok, {:local, path}} <- :inet.sockname(listen), do: {:ok, to_string(path)})

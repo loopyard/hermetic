@@ -48,7 +48,7 @@ defmodule Hermetic.Peer.Core do
   #   * `:replaced`, `{:replaced_proof, frame}`, `{:replaced_verified,
   #     boolean}`: another connection took this one's identity (the proof
   #     is made and checked by the peer: it needs the secret).
-  #   * `:stop`, `{:reaper_down, reason}`, `{:terminate, reason}`,
+  #   * `:stop`, `{:supervisor_down, reason}`, `{:terminate, reason}`,
   #     `:drained`: the peer ending.
   #
   # What is asked of it, and what arrives:
@@ -58,6 +58,8 @@ defmodule Hermetic.Peer.Core do
   #   * `{:request, from, request, now}`: a call, a cast or a sync
   #     (`{:call, message, by}`, `{:cast, message, by}`, `{:sync, by}`).
   #   * `{:data, bytes, now}`: a frame, as it came.
+  #   * `{:progress, now}`: bytes of a frame not yet whole came: the link
+  #     is moving, though no frame has ended on it.
   #   * `{:heartbeat, now}`, `{:call_timeout, ref}`, `{:sync_timeout, id}`,
   #     `{:handler_timeout, handler}`, `{:cast_timeout, clock, name}`:
   #     timers.
@@ -466,11 +468,6 @@ defmodule Hermetic.Peer.Core do
 
   defp on({:writer_exit, _reason}, core), do: core
 
-  # The inbox, stopped by the reaper because another connection took this
-  # one's identity: the listener has told this peer so too, but that may
-  # come after. Either way it is said first, under proof.
-  defp on({:inbox_exit, {:shutdown, :replaced}}, %{status: :up} = core), do: replaced(core)
-
   # The inbox handles this connection's casts; without it, the connection
   # can't go on.
   defp on({:inbox_exit, reason}, %{status: :up} = core), do: down(core, {:inbox, reason})
@@ -503,9 +500,9 @@ defmodule Hermetic.Peer.Core do
 
   defp on(:stop, core), do: stop(core, :normal)
 
-  # The reaper is what stops this peer's processes if it is killed: one
-  # that went (killed by hand, say) leaves them unguarded, so this stops.
-  defp on({:reaper_down, reason}, core), do: stop(core, {:reaper_down, reason})
+  # The supervisor of this peer's processes (`Hermetic.Peer.Supervisor`)
+  # went (killed by hand, say): they went with it, and this stops too.
+  defp on({:supervisor_down, reason}, core), do: stop(core, {:supervisor_down, reason})
 
   # However this peer ends, whoever watches it hears so, and every process
   # of its goes with it. Stopped in order, calls being answered get
@@ -869,6 +866,11 @@ defmodule Hermetic.Peer.Core do
 
   defp on({:data, _data, _now}, core), do: core
 
+  # Part of a frame came: the other side is there and sending, however
+  # slowly, and a frame of many megabytes on a slow link is not silence.
+  defp on({:progress, now}, %{link: true} = core), do: %{core | last_heard: now}
+  defp on({:progress, _now}, core), do: core
+
   # A heartbeat says how many casts its sender has sent and how far it
   # has handled ours: a cast lost on the way shows as a gap even when it
   # was the last one sent, and an acknowledgement lost is said again.
@@ -1170,8 +1172,7 @@ defmodule Hermetic.Peer.Core do
     |> emit(:prove_replaced)
   end
 
-  # Told again (by the listener and by its reaper's work, in either
-  # order) while it lingers: it is already saying so.
+  # Told again while it lingers: it is already saying so.
   defp replaced(%{lingering: true} = core), do: core
 
   # A client that is not up (dialing, or waiting to): down/2 tells only

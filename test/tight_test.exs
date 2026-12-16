@@ -653,30 +653,6 @@ defmodule Hermetic.TightTest do
   # =====================================================================
 
   describe "replaced" do
-    # The listener tells the old peer `:replaced` and its reaper `:reap`.
-    # Here the reaper's work reaches the old peer first, as it can when
-    # the two messages race.
-    test "the old peer sends the proven :replaced even when its reaper got there first" do
-      secret = :crypto.strong_rand_bytes(32)
-      {l, port} = listen(secret: secret)
-      c = connect(port, secret: secret, hello: %{id: "x"})
-      c_ref = Hermetic.watch(c)
-      assert_receive {:hermetic, ^c_ref, :up}
-      s = Hermetic.Test.Listening.whereis(l, "x")
-      %{reaper: reaper, inbox: inbox} = :sys.get_state(s)
-
-      :erlang.suspend_process(s)
-      send(reaper, :reap)
-      assert eventually(fn -> not Process.alive?(inbox) end)
-      send(s, :replaced)
-      :erlang.resume_process(s)
-
-      assert_receive {:hermetic, ^c_ref, status}, 2_000
-      assert status == :replaced, "the client heard #{inspect(status)}, not :replaced"
-      GenServer.stop(c)
-      GenServer.stop(l)
-    end
-
     test "over and over, a client replaced under its id is told so, never just dropped" do
       {l, port} = listen()
 

@@ -203,17 +203,25 @@ defmodule Hermetic.AuditTest do
       assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end)
 
       # Fill the send queue until a cast is turned away, then with ever
-      # smaller ones, until there is no room for even a small call.
+      # smaller ones, until there is no room for even a small call. How
+      # much the kernel takes in of what nobody reads, and when, is the
+      # machine's: once the queue is full the writer is held where it is,
+      # so the room left stays put while it is filled.
+      writer = :sys.get_state(peer).writer
+
       for size <- [60_000, 1_000, 0] do
         note = String.duplicate("x", size)
 
         assert Stream.repeatedly(fn -> Hermetic.cast(peer, {:note, note}) end)
                |> Stream.take(200)
                |> Enum.find(&(&1 != :ok)) == {:error, :busy}
+
+        if size == 60_000, do: :erlang.suspend_process(writer)
       end
 
       assert Hermetic.Test.Peers.info(peer).status == :up
       assert {:error, :busy} = Hermetic.call(peer, {:grant, "late.example"}, 100)
+      :erlang.resume_process(writer)
 
       send(server, :read)
       assert_receive {:frames, frames}, 30_000
@@ -275,17 +283,16 @@ defmodule Hermetic.AuditTest do
 
       # The listener's registrar takes peers' registrations.
       registrar = Hermetic.Test.Listening.registrar(listener)
-      reaper = spawn(fn -> Process.sleep(:infinity) end)
       run = fn -> spawn(fn -> Process.sleep(:infinity) end) end
 
       old = run.()
-      assert :ok = GenServer.call(registrar, {:register, "x", old, reaper, "run-a"})
+      assert :ok = GenServer.call(registrar, {:register, "x", old, "run-a"})
 
       new = run.()
-      assert :ok = GenServer.call(registrar, {:register, "x", new, reaper, "run-b"})
+      assert :ok = GenServer.call(registrar, {:register, "x", new, "run-b"})
 
       assert {:error, :replaced} =
-               GenServer.call(registrar, {:register, "x", run.(), reaper, "run-a"})
+               GenServer.call(registrar, {:register, "x", run.(), "run-a"})
 
       # run-b drops, comes back, and drops again. The timer set when it
       # first went fires now, said here by hand so no clock is raced: it
@@ -293,7 +300,7 @@ defmodule Hermetic.AuditTest do
       Process.exit(new, :kill)
       assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
       again = run.()
-      assert :ok = GenServer.call(registrar, {:register, "x", again, reaper, "run-b"})
+      assert :ok = GenServer.call(registrar, {:register, "x", again, "run-b"})
       Process.exit(again, :kill)
       assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
 
@@ -301,11 +308,11 @@ defmodule Hermetic.AuditTest do
       send(registrar, {:forget, "x", make_ref()})
 
       assert {:error, :replaced} =
-               GenServer.call(registrar, {:register, "x", run.(), reaper, "run-a"})
+               GenServer.call(registrar, {:register, "x", run.(), "run-a"})
 
       # The last going's does.
       send(registrar, {:forget, "x", last})
-      assert :ok = GenServer.call(registrar, {:register, "x", run.(), reaper, "run-a"})
+      assert :ok = GenServer.call(registrar, {:register, "x", run.(), "run-a"})
 
       GenServer.stop(listener)
     end

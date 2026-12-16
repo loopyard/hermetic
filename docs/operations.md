@@ -124,12 +124,14 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `max_cast_bytes` | 16 MB, or `max_frame_bytes` if that is more | Your `cast/3` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
 | `max_waiting` | 10,000 | Your `call/3` (or `sync/2`) returns `:busy` |
 | `max_send_queue_bytes` | 8 MB, or `max_frame_bytes` if that is more | Your `call/3` or `cast/3` returns `:busy`, nothing queued; replies, acknowledgements and heartbeats are queued anyway, and past twice it the connection is closed as `:overloaded` |
-| `send_timeout` | `dead_after_ms` (45 s) | A write the other side doesn't take is given up, and the connection ends |
+| `send_timeout` | `dead_after_ms` (45 s) | A write the other side doesn't take is given up, and the connection ends. Over TCP, TLS and `:local`, a frame is written 64 KB at a time, so this is a limit on each 64 KB and not on a whole frame |
 | `call_handler_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
 | `cast_handler_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
 | `max_frame_bytes` | 1 MB | The connection is closed. Each side tells the other its limit in the handshake, so a peer running Hermetic doesn't get there: its `call/3` or `cast/3` of more than this side reads returns `{:invalid, :too_big}`, and its reply of more is `:bad_reply` to the caller here |
 | `shutdown_grace_ms` | 5 s | Handlers still running at a stop are killed |
 
-Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
+Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`.
+
+A big frame on a slow link is not a dead connection. Over TCP, TLS and `:local` the writer writes a frame 64 KB at a time, so `send_timeout` is spent on each 64 KB: no write, the frame's own or a heartbeat's after it, waits on more than one slice to drain. The reader counts bytes of a frame still on its way as heard, so `dead_after_ms` is how long nothing at all arrives, not how long a frame takes. A 96 MB frame on a 1 Mbit/s uplink takes over twelve minutes and stays up; a reader that stops reading is still cut off within `send_timeout`, and a link that goes silent within `dead_after_ms`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
 
 When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.

@@ -71,7 +71,10 @@ What else closes a connection: there is no goodbye frame. A peer just
 closes the socket. It does so on a frame it refuses (see "What a
 receiver refuses"), on nothing heard for `dead_after_ms`, on a write that
 can't finish in `send_timeout`, and when a cast handler runs past
-`cast_timeout`.
+`cast_timeout`. Bytes of a frame still arriving count as heard, and a
+frame is written 64 KB at a time with `send_timeout` for each, so a big
+frame on a slow link does neither. That is how each side reads and
+writes the frames; the bytes on the wire are the same.
 
 ## TLS 1.3 carries it between machines
 

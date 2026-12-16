@@ -410,18 +410,23 @@ defmodule Hermetic.GapsTest do
   # ---- 7. reloading code ----
 
   describe "7. code reloads" do
-    test "a connection, its reaper and inbox, and an accepting listener survive two loads" do
+    test "a connection, its supervisor, inbox and writer, and an accepting listener survive two loads" do
       l = listen()
       c = connect(l)
       assert up(c)
       [server] = server_peers(l)
-      inbox = :sys.get_state(server).inbox
-      reaper = :sys.get_state(server).reaper
-      client_reaper = :sys.get_state(c).reaper
+      %{inbox: inbox, writer: writer, supervisor: supervisor} = :sys.get_state(server)
+      client_supervisor = :sys.get_state(c).supervisor
       c_ref = Hermetic.watch(c)
       assert_receive {:hermetic, ^c_ref, :up}
 
-      for module <- [Hermetic.Peer, Hermetic.Listener.Acceptor] do
+      for module <- [
+            Hermetic.Peer,
+            Hermetic.Peer.Inbox,
+            Hermetic.Peer.Writer,
+            Hermetic.Peer.Supervisor,
+            Hermetic.Listener.Acceptor
+          ] do
         {^module, bin, file} = :code.get_object_code(module)
 
         for _ <- 1..2 do
@@ -432,8 +437,9 @@ defmodule Hermetic.GapsTest do
 
       Process.sleep(100)
       assert Process.alive?(inbox)
-      assert Process.alive?(reaper)
-      assert Process.alive?(client_reaper)
+      assert Process.alive?(writer)
+      assert Process.alive?(supervisor)
+      assert Process.alive?(client_supervisor)
       assert Process.alive?(server)
       assert Process.alive?(l)
       refute_received {:hermetic, ^c_ref, :down}
@@ -446,12 +452,12 @@ defmodule Hermetic.GapsTest do
       assert up(c2)
     end
 
-    test "a peer whose reaper dies stops" do
+    test "a peer whose supervisor dies stops" do
       l = listen()
       c = connect(l)
       assert up(c)
       ref = Process.monitor(c)
-      Process.exit(:sys.get_state(c).reaper, :kill)
+      Process.exit(:sys.get_state(c).supervisor, :kill)
       assert_receive {:DOWN, ^ref, :process, ^c, _}, 1_000
     end
   end
