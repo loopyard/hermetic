@@ -143,22 +143,27 @@ tamarin-prover 1.12.0
   rotation_old_secret_harmless (all-traces): falsified - found trace (10 steps)  [12 s]  ok
   rotation_old_secret_cannot_stop (all-traces): falsified - found trace (11 steps)  [12 s]  ok
 == tls-identity
-  identity_exec (exists-trace): verified (5 steps)  [8 s]  ok
-  identity_welcome_agreement (all-traces): verified (66 steps)  [9 s]  ok
-  identity_proof_agreement (all-traces): verified (22 steps)  [8 s]  ok
-  identity_ready_agreement (all-traces): verified (11 steps)  [8 s]  ok
-  identity_no_downgrade (all-traces): verified (30 steps)  [8 s]  ok
-  identity_window_agreement (all-traces): verified (11 steps)  [8 s]  ok
-  identity_hello_secrecy (all-traces): verified (30 steps)  [10 s]  ok
-  identity_refusal_authentic (all-traces): verified (11 steps)  [9 s]  ok
-  identity_live_replaced_authentic (all-traces): verified (11 steps)  [8 s]  ok
-  identity_here_before_register (all-traces): verified (11 steps)  [12 s]  ok
-  identity_app_data_origin (all-traces): verified (11 steps)  [11 s]  ok
+  identity_exec (exists-trace): verified (5 steps)  [45 s]  ok
+  identity_pinned_server (all-traces): verified (30 steps)  [47 s]  ok
+  identity_welcome_agreement (all-traces): verified (66 steps)  [51 s]  ok
+  identity_proof_agreement (all-traces): verified (22 steps)  [47 s]  ok
+  identity_ready_agreement (all-traces): verified (11 steps)  [50 s]  ok
+  identity_no_downgrade (all-traces): verified (30 steps)  [72 s]  ok
+  identity_window_agreement (all-traces): verified (11 steps)  [56 s]  ok
+  identity_hello_secrecy (all-traces): verified (30 steps)  [76 s]  ok
+  identity_refusal_authentic (all-traces): verified (11 steps)  [70 s]  ok
+  identity_live_replaced_authentic (all-traces): verified (11 steps)  [55 s]  ok
+  identity_here_before_register (all-traces): verified (11 steps)  [14 s]  ok
+  identity_app_data_origin (all-traces): verified (11 steps)  [12 s]  ok
 == tls-identity-noclientcert
-  identity_proof_agreement (all-traces): falsified - found trace (8 steps)  [15 s]  ok
-  identity_app_data_origin (all-traces): falsified - found trace (7 steps)  [16 s]  ok
+  identity_proof_agreement (all-traces): falsified - found trace (8 steps)  [28 s]  ok
+  identity_app_data_origin (all-traces): falsified - found trace (7 steps)  [69 s]  ok
 == tls-identity-norole
-  identity_welcome_agreement (all-traces): falsified - found trace (9 steps)  [12 s]  ok
-  identity_hello_secrecy (all-traces): falsified - found trace (10 steps)  [43 s]  ok
+  identity_welcome_agreement (all-traces): falsified - found trace (9 steps)  [79 s]  ok
+  identity_hello_secrecy (all-traces): falsified - found trace (10 steps)  [118 s]  ok
+== tls-identity-nopin
+  identity_pinned_server (all-traces): falsified - found trace (6 steps)  [95 s]  ok
+  identity_welcome_agreement (all-traces): falsified - found trace (6 steps)  [114 s]  ok
+  identity_hello_secrecy (all-traces): falsified - found trace (10 steps)  [108 s]  ok
 exit: 0
-total: 3017 s (the lemmas' times, added up)
+The four tls-identity modes are from a run for #50 on a loaded machine (their rules changed); the other modes are from the last full run (3017 s of lemma time), whose rules did not.

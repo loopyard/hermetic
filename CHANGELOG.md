@@ -4,6 +4,17 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
+### Identity: a client names its server, and a server's certificate lasts 30 days (no wire change)
+
+The frames, the handshake and its transcript are unchanged, and so is the revision (#50). A client with these changes reaches a listener without them, and the other way round, as long as the client names the server its certificate was issued to.
+
+- A client with `identity:` must say `server:`, the name in the certificate of the server it means. A server certificate the same root issued to another name is refused in the TLS handshake, and the dial fails as `:wrong_server` (`Hermetic.info/1`'s `dial_error`). `server: :any` takes any server the root issued one to, as before. `server:` without `identity:`, or on a listener, raises.
+- `Hermetic.Authority.issue/4` and `certify/5` give a server's certificate 30 days. A client's and a root's still don't expire unless asked. `days:` takes a number of days or `:never`; anything else raises `ArgumentError` (it was `FunctionClauseError`, and `days: nil` meant no expiry).
+- `Hermetic.Authority.expires/1`: when a certificate stops being taken, or `:never`.
+- A listener's `identity:` given as a function is called for every connection's TLS handshake, so a renewed server certificate is shown from the next connection on with no restart. `Hermetic.Transport`'s optional `handshake/2` callback is now `handshake/3`, given the options of the peer that will own the connection.
+- Issued certificates carry subject and authority key identifiers; a root carries its subject key identifier.
+- Proofs: the Tamarin identity mode has `identity_pinned_server` (a client that means S takes a welcome only from S unless S's key leaked), and a control, `tls-identity-nopin`, that must fail and does; the control is replayed against the code.
+
 ### A slow link stays up; a peer's processes are OTP's (no wire change)
 
 The bytes on the wire are unchanged, and so is the revision.

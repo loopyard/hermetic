@@ -220,7 +220,8 @@ defmodule Hermetic.SecretsTest do
           [transport: :tls, identity: fn -> Agent.get(__MODULE__.Keys, & &1.hq) end],
           transport: :tls,
           host: "localhost",
-          identity: {Agent, :get, [__MODULE__.Keys, &__MODULE__.shop/1]}
+          identity: {Agent, :get, [__MODULE__.Keys, &__MODULE__.shop/1]},
+          server: "hq"
         )
 
       assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)

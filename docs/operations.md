@@ -27,8 +27,10 @@ defmodule Shop.Keys do
   end
 end
 
-{Hermetic.Client, name: Coffee.HQ, identity: {Shop.Keys, :identity, []}, ...}
+{Hermetic.Client, name: Coffee.HQ, identity: {Shop.Keys, :identity, []}, server: "hq", ...}
 ```
+
+`server:` is the name in the certificate of the server this machine means. A server certificate the same root issued to any other name is refused, and the dial fails as `:wrong_server` (`Hermetic.info/1`'s `dial_error`). A client with `identity:` has to say it; `server: :any` takes every server the root issued one to.
 
 An identity file holds that machine's private key. Move it the way you would move a password. The root's key can sign an identity for any name, so it should exist in one place.
 
@@ -50,9 +52,35 @@ There is no revocation list to publish. The server decides on every connection.
 
 A name covers every certificate that machine has ever been issued. To refuse one certificate and keep the machine (its key leaked, and you have since renewed it), refuse by fingerprint. `authenticate:` is given `fingerprint` beside `name`, and `Hermetic.Authority.fingerprint/1` gives the same value for a certificate you hold.
 
-## Certificates don't expire unless you ask
+## The server's certificate lasts 30 days: renew it where the listener reads it
 
-`issue/4` and `new/2` take `days:`. Without it a certificate has no end date, so nothing stops working on a day nobody remembered. If your policy needs expiry, set it and renew before the date, as below.
+A client can't refuse one server certificate by its fingerprint the way the server refuses a machine's, so a short life is what takes a leaked server key back. `issue(authority, "hq", :server)` lasts 30 days. A machine's and the root's don't expire unless you ask (`days:`), because the server decides about each machine on every connection. `days:` takes a number of days, or `:never`.
+
+Give the listener its identity as a function. It is called for each connection's TLS handshake, so a certificate renewed on disk is shown from the next connection on, and the connections already up carry on:
+
+```elixir
+defmodule HQ.Keys do
+  def identity do
+    {:ok, hq} = Hermetic.Authority.from_pem(File.read!("hq.pem"))
+    hq
+  end
+
+  # Daily, from whatever runs your scheduled jobs.
+  def renew do
+    left = DateTime.diff(Hermetic.Authority.expires(identity().certificate), DateTime.utc_now(), :day)
+
+    if left < 10 do
+      {:ok, authority} = Hermetic.Authority.from_pem(File.read!("authority.pem"))
+      File.write!("hq.pem.new", Hermetic.Authority.to_pem(Hermetic.Authority.issue(authority, "hq", :server)))
+      File.rename!("hq.pem.new", "hq.pem")
+    end
+  end
+end
+
+{Hermetic.Listener, identity: {HQ.Keys, :identity, []}, ...}
+```
+
+The new certificate has the same name, so clients that name `server: "hq"` take it. If renewal stops, clients refuse the server once the last certificate's 30 days are up, so watch for that job failing.
 
 ## Renew a machine's certificate over its own connection
 

@@ -111,6 +111,17 @@ defmodule Hermetic.Options do
         "this machine's certificate and key, as `Hermetic.Authority.issue/4` gives them " <>
           "(`Hermetic.Transport.TLS`); a function or `{m, f, a}` as for `secret:`"
     },
+    server: %{
+      side: :client,
+      check: :server,
+      default: nil,
+      group: "Who may say it",
+      doc:
+        "with `identity:`, and required with it: the name in the certificate of the server " <>
+          "this client means, such as `\"hq\"`. A server whose certificate was issued to " <>
+          "another name is refused (`:wrong_server`). `:any` takes every server the root " <>
+          "issued a server certificate to"
+    },
     authenticate: %{
       side: :both,
       check: :authenticate,
@@ -862,6 +873,11 @@ defmodule Hermetic.Options do
   defp check!(key, :port, value) do
     unless value == nil or (is_integer(value) and value >= 0 and value <= 65_535),
       do: bad!(key, value, "a port number, 0 to 65535 (0 for any, listening)")
+  end
+
+  defp check!(key, :server, value) do
+    unless value in [nil, :any] or (is_binary(value) and value != ""),
+      do: bad!(key, value, "the server's name, a non-empty string, or :any")
   end
 
   defp check!(key, :authenticate, value) do

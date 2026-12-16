@@ -302,12 +302,12 @@ shop = Hermetic.Authority.issue(authority, "main-street")    # one per machine
 # headquarters' child
 {Hermetic.Listener, identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...}
 # each shop's child
-{Hermetic.Client, identity: shop, ...}
+{Hermetic.Client, identity: shop, server: "hq", ...}
 ```
 
-Each end shows its certificate, and the other accepts it only if the same root signed it. `authenticate:` is given the name in the certificate, which the machine can't change. A certificate issued to a client is refused as a server's, so one shop can't pose as headquarters to another.
+Each end shows its certificate, and the other accepts it only if the same root signed it. `authenticate:` is given the name in the certificate, which the machine can't change. A certificate issued to a client is refused as a server's, so one shop can't pose as headquarters to another. Each shop also names the server it means, `server: "hq"`, and refuses a server certificate issued to any other name, so a second server's leaked key can't answer for headquarters.
 
-Certificates don't expire unless you ask them to, so nothing stops working on a date nobody remembered. [docs/operations.md](docs/operations.md) covers the rest: storing them, taking one back, renewing one over its own connection, and changing the root or a secret with nothing stopping.
+The server's certificate lasts 30 days, so a leaked one stops working on its own; a listener that reads its `identity:` from a function shows a renewed one from the next connection, with nothing stopping. The shops' certificates don't expire unless you ask, so no shop stops working on a date nobody remembered: headquarters refuses a shop by name whenever it likes. [docs/operations.md](docs/operations.md) covers the rest: storing them, renewing the server's, taking one back, renewing a shop's over its own connection, and changing the root or a secret with nothing stopping.
 
 Plain TCP is still there for a network that already encrypts, and for watching the traffic on your own machine.
 

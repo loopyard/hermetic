@@ -851,7 +851,7 @@ defmodule Hermetic.WireDocTest do
     server =
       Task.async(fn ->
         {:ok, t} = Transport.accept(listen, 5_000)
-        {:ok, t} = Transport.handshake(t, 5_000)
+        {:ok, t} = Transport.handshake(t, [], 5_000)
         {:ok, [exported]} = :ssl.export_key_materials(t.socket, [label], [:no_context], [length])
         Transport.close(t)
         exported
