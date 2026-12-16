@@ -177,6 +177,13 @@ defmodule Hermetic.FuzzTest do
       tuple({constant(:call), integer(), tuple({constant(:me)})}),
       tuple({constant(:call), integer(), any_term()}),
       tuple({constant(:call), integer(), any_term(), one_of([constant(nil), integer()])}),
+      # This revision's shape: the message its own encoded bytes. Some of
+      # these reach the handler, as anything a client sends may.
+      tuple(
+        {constant(:call), integer(0..1_000), map(any_term(), &:erlang.term_to_binary/1),
+         one_of([constant(nil), integer(1..5_000)])}
+      ),
+      tuple({constant(:cast), constant(1), map(any_term(), &:erlang.term_to_binary/1)}),
       tuple({constant(:cancel), any_term()}),
       constant(:here),
       tuple({constant(:cast), any_term()}),
