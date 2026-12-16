@@ -1,3 +1,23 @@
+defmodule Hermetic.LimitsTest.Gate do
+  @moduledoc false
+  # Holds a call's or a cast's bytes until the test says :go.
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call({:hold, _bytes}, peer), do: hold(peer)
+
+  @impl true
+  def handle_cast({:hold, _bytes}, peer), do: hold(peer)
+
+  defp hold(peer) do
+    send(peer.assigns.test, {:holding, self()})
+
+    receive do
+      :go -> :held
+    end
+  end
+end
+
 defmodule Hermetic.LimitsTest.Holder do
   @moduledoc false
   # Holds a call's bytes for as long as it is asked to.
@@ -115,7 +135,7 @@ defmodule Hermetic.LimitsTest do
   import ExUnit.CaptureLog
   import Hermetic.Test.Helpers
 
-  alias Hermetic.LimitsTest.{FrameCap, Held, Holder, Noter, SlowCasts, Sink}
+  alias Hermetic.LimitsTest.{FrameCap, Gate, Held, Holder, Noter, SlowCasts, Sink}
   alias Hermetic.Test.{Greeter, Listening, Peers, ServerHandler, Wire}
   alias Hermetic.Transport
 
@@ -212,6 +232,131 @@ defmodule Hermetic.LimitsTest do
                        heartbeat_ms: 50,
                        port: 0,
                        max_call_bytes: 1_000
+                     )
+                   end
+    end
+  end
+
+  describe "a listener's budget (max_listener_bytes, #48)" do
+    # A listener that holds at most 250,000 bytes of its clients' calls
+    # and casts, across all its connections; each connection alone may
+    # hold 16 MB of each.
+    defp budgeted do
+      listen(
+        protocol: "budget",
+        handler: Gate,
+        max_frame_bytes: 200_000,
+        max_listener_bytes: 250_000,
+        authenticate: test_assigns()
+      )
+    end
+
+    defp budget_client(port, id),
+      do: connect(port, protocol: "budget", max_frame_bytes: 200_000, hello: %{id: id})
+
+    defp held(listener) do
+      {:ok, %{held_bytes: held}} = Hermetic.listener_info(listener)
+      held
+    end
+
+    test "calls on two connections, each within its own limits, are held to it together: past it, :busy" do
+      {listener, port} = budgeted()
+      a = budget_client(port, "a")
+      b = budget_client(port, "b")
+      big = :binary.copy("x", 150_000)
+
+      first = Task.async(fn -> Hermetic.call(a, {:hold, big}) end)
+      assert_receive {:holding, holder}, 2_000
+      assert held(listener) > 150_000
+
+      # A second as big, on the other connection, would take the
+      # listener past 250,000 bytes. A small one fits.
+      assert Hermetic.call(b, {:hold, big}) == {:error, {:remote, :busy}}
+      small = Task.async(fn -> Hermetic.call(b, {:hold, "small"}) end)
+      assert_receive {:holding, small_holder}, 2_000
+      send(small_holder, :go)
+      assert Task.await(small) == {:ok, :held}
+
+      send(holder, :go)
+      assert Task.await(first) == {:ok, :held}
+      assert eventually(fn -> held(listener) == 0 end)
+
+      second = Task.async(fn -> Hermetic.call(b, {:hold, big}) end)
+      assert_receive {:holding, holder}, 2_000
+      send(holder, :go)
+      assert Task.await(second) == {:ok, :held}
+    end
+
+    test "a cast that would take it past closes its connection as :overloaded; its client is given it back" do
+      {listener, port} = budgeted()
+      a = budget_client(port, "a")
+      b = budget_client(port, "b")
+      big = :binary.copy("x", 150_000)
+
+      # The client is told only that the link closed; the server says why.
+      test = self()
+      handler = "budget-#{inspect(make_ref())}"
+
+      :telemetry.attach(
+        handler,
+        [:hermetic, :connection, :down],
+        &__MODULE__.server_down/4,
+        test
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      first = Task.async(fn -> Hermetic.call(a, {:hold, big}) end)
+      assert_receive {:holding, holder}, 2_000
+
+      ref = Hermetic.watch(b)
+      assert_receive {:hermetic, ^ref, :up}, 2_000
+      assert :ok = Hermetic.cast(b, {:hold, big})
+      assert_receive {:hermetic, ^ref, {:unacknowledged, [{:hold, ^big}]}}, 5_000
+      assert_receive {:hermetic, ^ref, :down}, 2_000
+      assert_receive {:server_down, :overloaded}, 2_000
+
+      # The other connection is untouched.
+      send(holder, :go)
+      assert Task.await(first) == {:ok, :held}
+      assert eventually(fn -> held(listener) == 0 end)
+    end
+
+    # Each server connection of the protocol "budget" that ends, and why.
+    def server_down(_event, _measurements, %{role: :server, name: "budget"} = meta, test),
+      do: send(test, {:server_down, meta.reason})
+
+    def server_down(_event, _measurements, _meta, _config), do: :ok
+
+    test "a cast handled gives back what it held, and so does a peer killed outright" do
+      {listener, port} = budgeted()
+      a = budget_client(port, "a")
+      big = :binary.copy("x", 150_000)
+
+      assert :ok = Hermetic.cast(a, {:hold, big})
+      assert_receive {:holding, holder}, 2_000
+      assert held(listener) > 150_000
+      send(holder, :go)
+      assert eventually(fn -> held(listener) == 0 end)
+
+      Task.start(fn -> Hermetic.call(a, {:hold, big}) end)
+      assert_receive {:holding, _holder}, 2_000
+      assert held(listener) > 150_000
+      [{"a", server}] = Hermetic.peers(listener)
+      Process.exit(server, :kill)
+      assert eventually(fn -> held(listener) == 0 end)
+    end
+
+    test "a max_listener_bytes smaller than a frame is refused at start: such a call could never run" do
+      assert_raise ArgumentError,
+                   ~r/max_listener_bytes: \(1000\) must be at least max_frame_bytes:/,
+                   fn ->
+                     Hermetic.Listener.start_link(
+                       protocol: "limits",
+                       transport: :tcp,
+                       anyone: true,
+                       port: 0,
+                       max_listener_bytes: 1_000
                      )
                    end
     end

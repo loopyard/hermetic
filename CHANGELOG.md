@@ -4,6 +4,14 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
+### A listener holds its clients' calls and casts to one budget (no wire change)
+
+The frames, the handshake and the revision are unchanged (#48). A peer with these changes talks to one without them.
+
+- `max_listener_bytes:` (1 GB, or `max_call_bytes` + `max_cast_bytes` if that is more) bounds the bytes of their clients' calls being handled and casts not yet handled that all of a listener's connections hold together. A call past it is answered `:busy` (`{:remote, :busy}` to its caller, a `[:hermetic, :busy]` event with `limit: :max_listener_bytes`); a connection whose cast would go past it is closed as `:overloaded`, and its client given its casts back. `Hermetic.listener_info/1` says `held_bytes:` and `max_listener_bytes:`. What a peer held is given back however it ends, killed outright included.
+- A frame over 64 KB that is not a tuple of atoms, integers and binaries is refused as `:not_an_envelope` before it is decoded. Every big envelope is one; a 6 MB list of empty lists took the connection's process to 225 MB before it was refused.
+- Messages are still decoded without a heap limit, in the handler's task, the inbox or the caller: a frame decodes to at most 16 times its bytes, and a charlist gets to the same 16 times, so a limit that would stop a hostile message would stop a plain one of the same size. docs/operations.md has the arithmetic.
+
 ### Big messages cost their own process, not the connection's (no wire change)
 
 The frames, the handshake and the revision are unchanged (#68, #69, #74). A peer with these changes talks to one without them.
@@ -51,7 +59,7 @@ The wire did not change (#48, #49).
 - TCP and TLS sockets are `nodelay: true`.
 - A cast not yet acknowledged is kept as its frame only.
 - The soak test's rise in memory was the test's own ledger and the peers' uncollected heaps; it now checks what the library holds once collected, before and after the chaos.
-- Not done, as each needs the wire to change: a ping that echoes a time (the round trip here is measured from this side's ping to its pong), a trace id in the envelope, and a `going_away` frame for deploys. Not done yet without it: a byte budget across a listener, and decoding in a process with a heap limit.
+- Not done, as each needs the wire to change: a ping that echoes a time (the round trip here is measured from this side's ping to its pong), a trace id in the envelope, and a `going_away` frame for deploys. The byte budget across a listener came after (above).
 
 ### Handlers and versions: revision 5
 

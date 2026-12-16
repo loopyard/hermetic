@@ -140,6 +140,7 @@ A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a pa
 {:ok, listener} = Hermetic.listener_info(Coffee.Shops)
 # %{address: 4100, link: :tls, protocol: "coffee", peers: 212, handshakes: 3,
 #   max_peers: 1_000, max_handshakes: 100, max_peers_per_address: 1_000,
+#   held_bytes: 18_432_120, max_listener_bytes: 1_073_741_824,
 #   accepted: 1_845, turned_away: 0}
 
 for {pid, {:ok, c}} <- Hermetic.connections(Coffee.Shops) do
@@ -165,7 +166,7 @@ Its client dials again after its backoff, so this is for a connection that is st
 | What you see | Look at |
 |---|---|
 | `cast/3` returns `:busy` | `[:hermetic, :busy]` says which limit. At `:cast_window`, this side's `unacknowledged` is at `cast_window`, and the other side's `unhandled` says its cast handler is behind. At `:max_send_queue_bytes`, see `send_queue` below |
-| `call/3` returns `{:remote, :busy}` | The other side's `running` and `running_bytes`, against its `max_calls` and `max_call_bytes`: its handlers are slow, or the calls are big |
+| `call/3` returns `{:remote, :busy}` | The other side's `running` and `running_bytes`, against its `max_calls` and `max_call_bytes`: its handlers are slow, or the calls are big. On a listener, also its `held_bytes` against `max_listener_bytes`: all its connections together hold that much |
 | `call/3` returns `:busy` | `pending` against `max_waiting` (answers are slow to come), or `send_queue` |
 | `send_queue` stays up | The other side reads slowly, or the link is slow: `rtt_ms` and `quiet_ms`. Past twice `max_send_queue_bytes` the connection is closed as `:overloaded` |
 | Calls time out | `rtt_ms` (it counts the time queued behind other frames), the other side's `running`, and `[:hermetic, :handler, :stop]` durations there |
@@ -196,6 +197,7 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `max_casts` | 1,000 | Your `cast/3` returns `:busy`; a peer that ignores it is closed |
 | `max_cast_bytes` | 16 MB, or `max_frame_bytes` if that is more | Your `cast/3` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |
 | `max_waiting` | 10,000 | Your `call/3` (or `sync/2`) returns `:busy` |
+| `max_listener_bytes` | 1 GB, or `max_call_bytes` + `max_cast_bytes` if that is more | The bytes of their clients' calls being handled and casts not yet handled, as they came, that all of a listener's connections hold together (`held_bytes` in `listener_info/1`). A call that would go past it is answered `:busy` and its caller given `{:remote, :busy}`; a connection whose cast would go past it is closed as `:overloaded`, and its client given its casts back. At least `max_frame_bytes` |
 | `max_send_queue_bytes` | 8 MB, or `max_frame_bytes` if that is more | Your `call/3` or `cast/3` returns `:busy`, nothing queued; replies, acknowledgements and heartbeats are queued anyway, and past twice it the connection is closed as `:overloaded` |
 | `send_timeout` | `dead_after_ms` (45 s) | A write the other side doesn't take is given up, and the connection ends. Over TCP, TLS and `:local`, a frame is written 64 KB at a time, so this is a limit on each 64 KB and not on a whole frame |
 | `call_handler_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
@@ -209,22 +211,28 @@ A big frame on a slow link is not a dead connection. Over TCP, TLS and `:local` 
 
 When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.
 
-## How much memory a connection can hold
+## How much memory a connection, and a listener, can hold
 
 Each limit above bounds one thing a connection holds. Added up, with the defaults and 1 MB frames:
 
-| What | Up to |
-|---|---|
-| The other side's casts not yet handled, as they came (`max_cast_bytes`) | 16 MB |
-| The other side's calls being handled, as they came (`max_call_bytes`) | 16 MB |
-| This side's casts not yet acknowledged, kept as the frames they went as (`max_cast_bytes`) | 16 MB |
-| Frames waiting to be written: replies and acknowledgements go past `max_send_queue_bytes` up to twice it | 16 MB |
-| The frame being read, and the socket's buffer | 2 MB |
-| In all | about 66 MB |
+| What | Up to | Across a listener |
+|---|---|---|
+| The other side's casts not yet handled, as they came (`max_cast_bytes`) | 16 MB | these two together: `max_listener_bytes` (1 GB) |
+| The other side's calls being handled, as they came (`max_call_bytes`) | 16 MB | |
+| This side's casts not yet acknowledged, kept as the frames they went as (`max_cast_bytes`) | 16 MB | times `max_peers` |
+| Frames waiting to be written: replies and acknowledgements go past `max_send_queue_bytes` up to twice it | 16 MB | times `max_peers` |
+| The frame being read, and the socket's buffer | 2 MB | times `max_peers` |
+| In all | about 66 MB | |
 
-That counts frames as they are on the wire. A message decoded is usually about as big, often smaller (a big binary is shared, not copied), but a frame built to expand can decode to about 16 times its size (a list of empty lists), and that is the size it has in the process that handles it. So a peer that means harm can make each frame it is allowed to have waiting cost up to 16 times its bytes.
+The first two rows are what clients make a listener hold, and a thousand connections each within its own limits could together hold a thousand times them. So a listener holds them all to one number, `max_listener_bytes`. A call that would go past it is answered `:busy`, as at a connection's own limits, and its caller is given `{:remote, :busy}`. A cast can't be turned away (the window it came in was already given), so the connection it came on is closed as `:overloaded`, and its client is given back the casts that were not acknowledged. `held_bytes` in `Hermetic.listener_info/1` says how much is held now. The other rows are per connection: the casts this side sent and the replies its handlers gave are this side's own doing, and the frame being read is bounded by `max_frame_bytes`.
 
-With `max_frame_bytes: 96 MB`, as Loopyard's server has, the byte limits default to one frame each, so the same table is about 670 MB a connection before any expansion. Multiply by `max_peers` (1,000) for the most a listener could be made to hold, and set `max_peers`, `max_call_bytes` and `max_cast_bytes` so that product fits the machine. `max_peers_per_address` keeps one address from taking them all.
+### A frame decodes to at most 16 times its bytes
 
-Nothing bounds the whole listener yet, across its connections; see issue #48.
+That counts frames as they are on the wire. A message decoded is usually about as big, often smaller (a big binary is shared, not copied). The most `binary_to_term` makes of a frame is about 16 times its bytes: a list of empty lists, measured on OTP 29. Compressed frames are refused before they are decoded, and the external term format shares nothing, so nothing decodes to more. Some plain data, a charlist, gets to the same 16 times. That is why the process that decodes a message (the handler's task, the inbox, the caller) has no heap limit: a limit low enough to catch a hostile frame would refuse a charlist of the same size. So the handlers of one connection can be made to hold up to 16 times `max_call_bytes` and `max_cast_bytes`, and a listener 16 times `max_listener_bytes`.
+
+The connection's own process decodes only envelopes, and a big frame there must be a tuple of atoms, integers and binaries, which every big envelope is (its message travels as bytes of its own). Anything else over 64 KB is refused as `:not_an_envelope` before it is decoded, so a 96 MB list of empty lists can't take the connection's process to a few gigabytes before it would have been refused anyway.
+
+### With 96 MB frames
+
+With `max_frame_bytes: 96 MB`, as Loopyard's server has, the byte limits default to one frame each, so the table is about 670 MB a connection before any expansion, and `max_listener_bytes` is 1 GB. For a listener with 1,000 peers, that is at most 1 GB of what clients sent, 16 GB once decoded, plus up to about 480 MB a connection of what it sent and the frame it is reading. That part is per connection: a thousand clients each sending a 96 MB frame at once are each held to their own `max_frame_bytes`, not to the listener's. Set `max_peers` with that in mind; `max_peers_per_address` keeps one address from taking them all.
 

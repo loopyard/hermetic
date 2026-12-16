@@ -27,7 +27,7 @@ when a module has no layer: a new module is given one there.
 | Rules: what must happen | `Casts`, `Calls`, `Running`, `Outbox`, `Backoff`, `Listener.Registry`, `Listener.Admission`, `Listener.Addresses`, `Frame` | nothing of ours at all |
 | Core: what a connection decides | `Peer.Core` | the rules, and `Codec` to ask what may be said |
 | Link: what carries frames | `Transport.*`, `Authority` | nothing of the others |
-| Connection: what joins them | `Hermetic`, `Client`, `Peer`, `Listener` (and its `Acceptor` and `Registrar`), `Handshake`, `Callback`, `Options`, `Telemetry`, `Watch`, `Application` | all four |
+| Connection: what joins them | `Hermetic`, `Client`, `Peer`, `Listener` (and its `Acceptor`, `Registrar` and `Budget`), `Handshake`, `Callback`, `Options`, `Telemetry`, `Watch`, `Application` | all four |
 
 The rules and the core are pure functions: data in, data out, no process,
 no clock, no socket, no log, no dice. The same test holds them to it, by

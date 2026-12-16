@@ -26,7 +26,8 @@ defmodule Hermetic.Telemetry do
       `:sync` was not sent (`{:error, :busy}`), at `:max_waiting`,
       `:cast_window` (the casts not yet acknowledged, by count or bytes)
       or `:max_send_queue_bytes`; or the other side's call was answered
-      busy (`:call_in`), at `:max_calls` or `:max_call_bytes`.
+      busy (`:call_in`), at `:max_calls`, `:max_call_bytes` or (all of a
+      listener's connections together) `:max_listener_bytes`.
     * `[:hermetic, :call, :start | :stop]`: a call this side made was
       sent, and then answered, failed, timed out, was cut off, or its
       caller went away. The pair is the one `:telemetry.span/3` gives,

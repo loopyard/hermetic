@@ -308,6 +308,20 @@ defmodule Hermetic.Options do
         "bytes waiting to be written; past it a call or cast is `{:error, :busy}`, and past " <>
           "twice it the connection is closed as `:overloaded`. At least `max_frame_bytes:`"
     },
+    max_listener_bytes: %{
+      side: :listener,
+      check: {:count, 1, :none},
+      default: {:derived, :max_listener_bytes},
+      default_text: "1 GB, or `max_call_bytes` + `max_cast_bytes` if that is more",
+      limit: true,
+      group: "Limits",
+      doc:
+        "bytes of their clients' calls being handled and casts not yet handled, as they came " <>
+          "on the wire, all of a listener's connections hold at once; past it a call is " <>
+          "answered `:busy`, as at `max_call_bytes:`, and a connection whose cast would go " <>
+          "past it is closed as `:overloaded`, its client given its casts back. " <>
+          "At least `max_frame_bytes:`"
+    },
     max_frame_bytes: %{
       side: :both,
       check: {:count, 1, :none},
@@ -433,7 +447,8 @@ defmodule Hermetic.Options do
     },
     # ---- set by Hermetic itself, on the peers a listener starts ----
     role: %{side: :both, check: :any, default: :client, internal: true, doc: ""},
-    listener: %{side: :both, check: :any, default: nil, internal: true, doc: ""}
+    listener: %{side: :both, check: :any, default: nil, internal: true, doc: ""},
+    budget: %{side: :both, check: :any, default: nil, internal: true, doc: ""}
   ]
 
   @keys Keyword.keys(@schema)
@@ -669,6 +684,10 @@ defmodule Hermetic.Options do
   defp derived(:max_cast_bytes, get, _side), do: max(16 * @mb, get.(:max_frame_bytes))
   defp derived(:max_call_bytes, get, _side), do: max(16 * @mb, get.(:max_frame_bytes))
   defp derived(:max_peers_per_address, get, _side), do: get.(:max_peers)
+
+  defp derived(:max_listener_bytes, get, _side),
+    do: max(1_024 * @mb, get.(:max_call_bytes) + get.(:max_cast_bytes))
+
   defp derived(:max_send_queue_bytes, get, _side), do: max(8 * @mb, get.(:max_frame_bytes))
   defp derived(:send_timeout, get, _side), do: get.(:dead_after_ms)
   defp derived(:port, _get, :listener), do: 0
@@ -696,6 +715,17 @@ defmodule Hermetic.Options do
           ArgumentError,
           "max_call_bytes: (#{o.max_call_bytes}) must be at least " <>
             "max_frame_bytes: (#{o.max_frame_bytes}): a call bigger than it " <>
+            "could never be handled"
+        )
+
+    # A call or a cast bigger than all a listener may hold would be
+    # refused for ever.
+    if side == :listener and o.max_listener_bytes < o.max_frame_bytes,
+      do:
+        raise(
+          ArgumentError,
+          "max_listener_bytes: (#{o.max_listener_bytes}) must be at least " <>
+            "max_frame_bytes: (#{o.max_frame_bytes}): a call or a cast bigger than it " <>
             "could never be handled"
         )
 

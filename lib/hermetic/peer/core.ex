@@ -69,6 +69,11 @@ defmodule Hermetic.Peer.Core do
   #     timers.
   #   * `{:answer, handler, frame, complaint}`, `{:handler_down, handler}`:
   #     a handler of the other side's call ended.
+  #   * `{:over_budget, {:call, handler}}`, `{:over_budget, :cast}`: a
+  #     listener's peer could not hold a call's or a cast's bytes, all its
+  #     listener's peers holding `max_listener_bytes:` already
+  #     (`Hermetic.Listener.Budget`), so it started no handler, or handed
+  #     the inbox nothing.
   #   * `{:handled, seq, complaint}`, `{:inbox_exit, reason}`: the inbox.
   #   * `{:refused, :reply, reason}`: a caller could not decode its reply.
   #   * `{:gone, tag}`: a process monitored under `tag` is gone.
@@ -856,6 +861,36 @@ defmodule Hermetic.Peer.Core do
     end
   end
 
+  # All the listener's peers hold as much as it allows: the call is
+  # turned away `:busy`, as at this connection's own limits. A cast can't
+  # be: the window it came in was given. The connection is closed, as a
+  # peer past its window is, and the client is given its casts back.
+  defp on({:over_budget, {:call, handler}}, core) do
+    case Running.finish(core.running, handler) do
+      {nil, _} ->
+        core
+
+      {{ref, kept}, running} ->
+        core = stop_deadline(ran(%{core | running: running}, kept), handler)
+
+        if core.status == :up,
+          do: turned_away_busy(core, ref, :max_listener_bytes),
+          else: core
+    end
+  end
+
+  defp on({:over_budget, :cast}, %{link: true, status: :up} = core) do
+    core
+    |> log(
+      :warning,
+      "hermetic: #{core.name}: a cast came while the listener's peers hold all " <>
+        "max_listener_bytes allows; closed, and its casts handed back"
+    )
+    |> down(:overloaded)
+  end
+
+  defp on({:over_budget, :cast}, core), do: core
+
   # A handler that ended without answering (killed by a linked exit, say)
   # still owes its caller an answer: say it failed, now, rather than let
   # the caller wait out its timeout.
@@ -921,7 +956,7 @@ defmodule Hermetic.Peer.Core do
   # this connection's id. Anything else, from a client that has its
   # :ready, is no envelope: nothing of it is run, and it is closed.
   defp on({:data, data, _now}, %{arriving: true, awaiting: nil, link: true} = core) do
-    case Codec.decode(data) do
+    case Codec.envelope(data) do
       {:ok, :here} -> emit(%{core | awaiting: :register}, :register)
       _ -> turned_away(core, :not_here)
     end
@@ -931,7 +966,7 @@ defmodule Hermetic.Peer.Core do
     size = byte_size(data)
     core = %{core | last_heard: now, bytes_in: core.bytes_in + size}
 
-    case Codec.decode(data) do
+    case Codec.envelope(data) do
       {:ok, envelope} ->
         case arrived(envelope, core, size) do
           # A big frame handled: the peer collects what it held, now.

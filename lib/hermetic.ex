@@ -212,6 +212,8 @@ defmodule Hermetic do
           max_peers: pos_integer(),
           max_handshakes: pos_integer(),
           max_peers_per_address: pos_integer(),
+          held_bytes: non_neg_integer(),
+          max_listener_bytes: pos_integer(),
           accepted: non_neg_integer(),
           turned_away: non_neg_integer()
         }
@@ -544,9 +546,11 @@ defmodule Hermetic do
   What a listener knows of itself: `{:ok, info}`, with where it listens
   (`address:`, as `address/1` gives it) and over what (`link:`), its
   `protocol:`, how many `peers:` it runs now and how many of them are
-  in their `handshakes:`, its limits (`max_peers:`, `max_handshakes:`,
-  `max_peers_per_address:`), and how many connections it has `accepted:`
-  and `turned_away:` (at a limit) since it started.
+  in their `handshakes:`, how many bytes of their clients' calls and
+  casts its peers hold (`held_bytes:`), its limits (`max_peers:`,
+  `max_handshakes:`, `max_peers_per_address:`, `max_listener_bytes:`),
+  and how many connections it has `accepted:` and `turned_away:` (at a
+  limit) since it started.
 
   `{:error, :disconnected}` for a listener that is not running, or too
   busy to answer within 5 seconds.
