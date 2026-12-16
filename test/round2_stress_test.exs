@@ -1122,7 +1122,8 @@ defmodule Hermetic.Round2StressTest do
 
       assert :erlang.system_info(:atom_count) == atoms
       assert length(Port.list()) == ports
-      assert Registry.count(Hermetic.Memory) == registry
+      # No more than before: one going as the count was taken is not a leak.
+      assert Registry.count(Hermetic.Memory) <= registry
     end
 
     test "clients killed during their handshake leave nothing behind" do
