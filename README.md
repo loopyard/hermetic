@@ -12,7 +12,7 @@ def deps do
 end
 ```
 
-Pin the same commit at both ends: two peers on different handshake revisions refuse each other. It needs OTP 27 or later.
+Pin the same commit at both ends until revision 5 is everywhere: a peer on handshake revision 4 and one on 5 refuse each other. From revision 5 on, each end says which revisions it speaks and the two use the newest they share, so a later one can go out one end at a time. It needs OTP 27 or later.
 
 Two Elixir applications need to talk, and one of them runs somewhere you don't control: a customer's machine, an edge box, a partner's server. Distributed Erlang is out, because connecting two nodes gives each full control of the other. What's left is usually HTTP and JSON, with the retries, the heartbeats and the validation written by hand.
 
@@ -468,7 +468,7 @@ They were tied to platforms that died (SNA, the transputer). They hid the networ
 
 ## Status
 
-Early. The version before this one, at handshake revision 4, runs in production between Loopyard's server and the agents that dial it. This one is revision 5, which replaced contracts with handlers and versions, and has not run in production yet. It is not on Hex yet. No one outside the project has reviewed its security, and `Hermetic.Authority`, the certificate authority of its own, is experimental. What changed, release by release, is in the [changelog](CHANGELOG.md).
+Early. The version before this one, at handshake revision 4, runs in production between Loopyard's server and the agents that dial it. This one is revision 5, which replaced contracts with handlers and versions and is the first whose peers agree on the revision itself, and has not run in production yet. It is not on Hex yet. No one outside the project has reviewed its security, and `Hermetic.Authority`, the certificate authority of its own, is experimental. What changed, release by release, is in the [changelog](CHANGELOG.md).
 
 Working on it? Start with [AGENTS.md](https://github.com/loopyard/hermetic/blob/main/AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.
 

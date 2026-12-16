@@ -29,6 +29,12 @@ defmodule Hermetic.Transport.TCP do
           {:ok, :gen_tcp.socket()} | {:error, Transport.reason()}
   def listen(port, opts), do: bind(:gen_tcp, port, [ip: {127, 0, 0, 1}], [], opts)
 
+  # Each frame goes as soon as it is written: a call, its reply or a
+  # small cast never waits on Nagle for the other side's delayed ACK.
+  # Accepted sockets take it from the listening one; `socket:` comes
+  # after, so `socket: [nodelay: false]` turns it off.
+  @nodelay [nodelay: true]
+
   @doc false
   # What TCP and TLS share: dialing `host` from `ip:`, and binding a
   # listener to `ip:` (or `default`). `extra` goes before `socket:`.
@@ -42,7 +48,7 @@ defmodule Hermetic.Transport.TCP do
         port,
         Options.base(opts) ++
           Options.writes(opts) ++
-          Options.family(address) ++ from ++ extra ++ Options.socket(opts),
+          @nodelay ++ Options.family(address) ++ from ++ extra ++ Options.socket(opts),
         timeout
       )
     end
@@ -54,7 +60,7 @@ defmodule Hermetic.Transport.TCP do
   def bind(mod, port, default, extra, opts) do
     base =
       Options.base(opts) ++
-        [reuseaddr: true] ++ Options.backlog(opts) ++ Options.writes(opts)
+        [reuseaddr: true] ++ @nodelay ++ Options.backlog(opts) ++ Options.writes(opts)
 
     with {:ok, bind} <- Options.bind(Keyword.get(opts, :ip), default),
          do: mod.listen(port, base ++ bind ++ extra ++ Options.socket(opts))
@@ -88,6 +94,10 @@ defmodule Hermetic.Transport.TCP do
   @impl true
   @spec cap(:gen_tcp.socket(), pos_integer()) :: :ok | {:error, Transport.reason()}
   def cap(socket, size), do: :inet.setopts(socket, packet_size: size)
+
+  @impl true
+  @spec stream(:gen_tcp.socket()) :: :ok | {:error, Transport.reason()}
+  def stream(socket), do: :inet.setopts(socket, packet: :raw)
 
   @impl true
   @spec port(:gen_tcp.socket()) :: {:ok, :inet.port_number()} | {:error, Transport.reason()}

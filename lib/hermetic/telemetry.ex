@@ -3,10 +3,28 @@ defmodule Hermetic.Telemetry do
   What Hermetic tells `:telemetry`, for watching it in production.
 
     * `[:hermetic, :connection, :up | :down | :replaced]`: a peer
-      connected or disconnected. Measurements: `%{}`. Metadata: `:name`
-      (the protocol's), `:role`, `:id`, `:version` (the version of the
-      protocol the two sides speak; nil when there is no connection),
-      `:reason` (for down).
+      connected or disconnected. Measurements: `%{}` for up; for a
+      connection that ended, `:duration`, how long it was up (native time
+      units). Metadata: `:name` (the protocol's), `:role`, `:id`,
+      `:version` (the version of the protocol the two sides speak; nil
+      when there is no connection), `:reason` (for down: `:closed`,
+      `:silent`, `:overloaded`, `:kicked` by `Hermetic.kick/1`, and so on).
+    * `[:hermetic, :connection, :stats]`: at every heartbeat of a
+      connection that is up (`heartbeat_ms:`, 15 s), what it holds, as
+      `Hermetic.info/1` says it. Measurements: `:pending`, `:running`,
+      `:running_bytes`, `:syncs`, `:unacknowledged`,
+      `:unacknowledged_bytes`, `:unhandled`, `:send_queue`, `:bytes_in`
+      and `:bytes_out` (on this connection so far), `:quiet_ms`, `:up_ms`,
+      and `:rtt_ms` once a ping has been answered. Metadata: `:name`,
+      `:role`, `:id`, `:version`. A gauge per connection: chart the send
+      queue or the round trip from it without polling.
+    * `[:hermetic, :busy]`: something was turned away at a limit.
+      Measurements: `%{count: 1}`. Metadata: `:name`, `:role`, `:id`,
+      `:version`, `:what` and `:limit`: this side's `:call`, `:cast` or
+      `:sync` was not sent (`{:error, :busy}`), at `:max_waiting`,
+      `:cast_window` (the casts not yet acknowledged, by count or bytes)
+      or `:max_send_queue_bytes`; or the other side's call was answered
+      busy (`:call_in`), at `:max_calls` or `:max_call_bytes`.
     * `[:hermetic, :call, :start | :stop]`: a call this side made was
       sent, and then answered, failed, timed out, was cut off, or its
       caller went away. The pair is the one `:telemetry.span/3` gives,
@@ -50,10 +68,68 @@ defmodule Hermetic.Telemetry do
       `:message`.
   """
 
+  # What `[:hermetic, :connection, :stats]` measures: numbers of
+  # `Hermetic.info/1`'s.
+  @stats [
+    :pending,
+    :running,
+    :running_bytes,
+    :syncs,
+    :unacknowledged,
+    :unacknowledged_bytes,
+    :unhandled,
+    :send_queue,
+    :bytes_in,
+    :bytes_out,
+    :quiet_ms,
+    :up_ms,
+    :rtt_ms
+  ]
+
+  # The event's `:duration`, for a connection that ended, is how long it
+  # was up: from `up_at` in what the core said (monotonic milliseconds, as
+  # it read its clock) to now.
   @doc false
   @spec connection(map(), :up | :down | :replaced, term()) :: :ok
   def connection(state, status, reason) do
-    :telemetry.execute([:hermetic, :connection, status], %{}, meta(state, %{reason: reason}))
+    measurements =
+      case state do
+        %{up_at: at} when is_integer(at) and status != :up ->
+          %{
+            duration:
+              System.monotonic_time() - System.convert_time_unit(at, :millisecond, :native)
+          }
+
+        _ ->
+          %{}
+      end
+
+    :telemetry.execute(
+      [:hermetic, :connection, status],
+      measurements,
+      meta(state, %{reason: reason})
+    )
+  end
+
+  @doc false
+  @spec stats(map(), map()) :: :ok
+  def stats(state, info) do
+    measurements =
+      info
+      |> Map.take(@stats)
+      |> Map.reject(fn {_key, value} -> value == nil end)
+
+    :telemetry.execute([:hermetic, :connection, :stats], measurements, meta(state, %{}))
+  end
+
+  @doc false
+  @spec busy(map(), :call | :cast | :sync | :call_in, atom()) :: :ok
+  def busy(state, what, limit) do
+    :telemetry.execute(
+      [:hermetic, :busy],
+      %{count: 1},
+      meta(state, %{what: what, limit: limit})
+    )
   end
 
   # Both events of a call are emitted in the connection's process, and

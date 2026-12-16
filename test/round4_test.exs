@@ -126,10 +126,10 @@ defmodule Hermetic.Round4Test do
   end
 
   # =====================================================================
-  # The reaper
+  # A peer's supervisor (the reaper, until Hermetic.Peer.Supervisor)
   # =====================================================================
 
-  describe "reaper" do
+  describe "a peer's supervisor" do
     test "goes with its peer, however the peer ends: none left behind" do
       at = address()
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
@@ -142,8 +142,8 @@ defmodule Hermetic.Round4Test do
         assert eventually(fn -> up?(c) end)
         # Its server peer is the listener's once it has read the client's :here.
         s = Hermetic.Test.Listening.whereis(listener, "r#{i}")
-        reaper = :sys.get_state(s).reaper
-        client_reaper = :sys.get_state(c).reaper
+        reaper = :sys.get_state(s).supervisor
+        client_reaper = :sys.get_state(c).supervisor
 
         Process.unlink(c)
 
@@ -154,40 +154,49 @@ defmodule Hermetic.Round4Test do
         end
 
         assert eventually(fn -> not Process.alive?(reaper) end),
-               "a server reaper outlived its peer"
+               "a server peer's supervisor outlived its peer"
 
         if Process.alive?(c), do: GenServer.stop(c)
-        assert eventually(fn -> not Process.alive?(client_reaper) end), "a client reaper lived on"
+
+        assert eventually(fn -> not Process.alive?(client_reaper) end),
+               "a client's supervisor lived on"
       end
 
       assert eventually(fn -> Hermetic.peers(listener) == [] end)
       assert eventually(fn -> length(Process.list()) <= before + 2 end)
     end
 
-    test "a long-lived connection's handler set doesn't grow: thousands of calls, one monitor" do
+    test "a long-lived connection's handler set doesn't grow: thousands of calls, none kept" do
       at = address()
       {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
       {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end)
       [{_, s}] = Hermetic.Test.Listening.peers(listener)
-      reaper = :sys.get_state(s).reaper
+      %{supervisor: supervisor, tasks: tasks} = :sys.get_state(s)
 
       for _ <- 1..3_000, do: {:ok, :done} = Hermetic.call(c, :quick)
 
+      assert eventually(fn -> Task.Supervisor.children(tasks) == [] end)
+
       assert eventually(fn ->
-               {:monitors, monitors} = Process.info(reaper, :monitors)
-               # The peer, since round 4 its cast inbox, and since
-               # handshake revision 3 its writer.
-               length(monitors) == 3
+               state = :sys.get_state(s)
+               {:monitors, monitors} = Process.info(s, :monitors)
+               # Its inbox and its writer, and the listener.
+               state.handlers == %{} and state.pids == %{} and length(monitors) <= 3
              end)
 
-      # What it holds, not what it hasn't collected yet.
-      :erlang.garbage_collect(reaper)
-      {:memory, bytes} = Process.info(reaper, :memory)
-      assert bytes < 50_000, "the reaper holds #{bytes} bytes after 3,000 calls"
+      # Its inbox, its writer and its handlers' supervisor; and what each
+      # holds, not what it hasn't collected yet.
+      assert length(Supervisor.which_children(supervisor)) == 3
+
+      for pid <- [supervisor, tasks] do
+        :erlang.garbage_collect(pid)
+        {:memory, bytes} = Process.info(pid, :memory)
+        assert bytes < 50_000, "a supervisor holds #{bytes} bytes after 3,000 calls"
+      end
     end
 
-    test ":reap takes the replaced connection's handlers, never its replacement's" do
+    test ":replaced takes the replaced connection's handlers, never its replacement's" do
       test = self()
       at = address()
 

@@ -30,6 +30,7 @@ defmodule Hermetic.LayersTest do
     Hermetic.Casts,
     Hermetic.Frame,
     Hermetic.Listener.Admission,
+    Hermetic.Listener.Addresses,
     Hermetic.Listener.Registry,
     Hermetic.Outbox,
     Hermetic.Running
@@ -54,6 +55,7 @@ defmodule Hermetic.LayersTest do
     Hermetic.Transport.Lock,
     Hermetic.Transport.Memory,
     Hermetic.Transport.Memory.Listen,
+    Hermetic.Transport.Frames,
     Hermetic.Transport.Options,
     Hermetic.Transport.TCP,
     Hermetic.Transport.TLS
@@ -71,6 +73,9 @@ defmodule Hermetic.LayersTest do
     Hermetic.Options,
     Inspect.Hermetic.Options,
     Hermetic.Peer,
+    Hermetic.Peer.Inbox,
+    Hermetic.Peer.Supervisor,
+    Hermetic.Peer.Writer,
     Hermetic.Telemetry,
     Hermetic.Watch
   ]
@@ -196,7 +201,7 @@ defmodule Hermetic.LayersTest do
         do: assert(module in found, "#{inspect(module)} was not seen in Hermetic.Peer")
 
     erlang = for {:erlang, f, _a} <- impure(Hermetic.Peer), uniq: true, do: f
-    for f <- [:send, :spawn_opt, :monitor, :exit], do: assert(f in erlang, "#{f} was not seen")
+    for f <- [:send, :monitor, :demonitor], do: assert(f in erlang, "#{f} was not seen")
   end
 
   # Hermetic is two nodes talking, never distributed Erlang: no module

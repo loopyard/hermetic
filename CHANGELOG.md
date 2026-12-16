@@ -4,16 +4,42 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
+### A slow link stays up; a peer's processes are OTP's (no wire change)
+
+The bytes on the wire are unchanged, and so is the revision.
+
+- A big frame on a slow link that is moving no longer ends the connection (#42). Over TCP, TLS and `:local`, bytes of a frame still arriving count as heard for `dead_after_ms:`, and a frame is written 64 KB at a time, so `send_timeout:` is a limit on each 64 KB, and no write, a heartbeat's after a big frame included, waits on more than one slice to drain. After the handshake those links carry bytes as they come (`packet: :raw`) and the peer finds the frames itself; a frame over `max_frame_bytes:` still closes the connection with `:emsgsize`.
+- `Hermetic.Transport` has a new optional callback, `stream/1`. A link without it carries whole frames, as before.
+- A peer's helpers are a supervision tree (#35): a supervisor of the peer's own, linked to it, holding a `Task.Supervisor` (call handlers, the dial, the handshake) and, while a connection is up, a writer and an inbox that are GenServers. The reaper, the go messages before each helper ran, and the read of the inbox's process dictionary are gone. A crash in one of them is reported; a peer killed outright logs its supervisor's exit. A peer whose supervisor goes stops as `{:supervisor_down, reason}` (it was `{:reaper_down, reason}`).
+- The inbox and the writer hibernate after `hibernate_after:` rather than whenever they run out of work, and collect at once after a big frame.
+- Tests: a slow link (`Hermetic.Test.SlowLink`) that a 3 MB frame takes six seconds to cross with `dead_after_ms: 2_000`, and a slow reader that an 8 MB frame takes six seconds to reach with `send_timeout: 3_000`; each fails without its half of the change.
+### Seeing connections, and bounds on memory
+
+The wire did not change (#48, #49).
+
+- `Hermetic.connections/2` gives every peer of a listener and what it holds, asking them all at once; `Hermetic.listener_info/1` what the listener holds; `Hermetic.info/1` says much more: phase, calls and casts held and their bytes, the cast window, bytes in and out, time up, round trip, connections had, why the last ended and why the last dial failed.
+- `Hermetic.kick/1` closes one connection, which then comes back.
+- Events: `[:hermetic, :connection, :stats]` each heartbeat, `[:hermetic, :busy]` at each limit, and a `:duration` on a connection that ended.
+- `max_call_bytes:` bounds the bytes of the other side's calls being handled; `max_peers_per_address:` the peers one address may hold on a listener.
+- A client's first wait before dialing again is spread, from the floor of `backoff_ms:` to twice it.
+- TCP and TLS sockets are `nodelay: true`.
+- A cast not yet acknowledged is kept as its frame only.
+- The soak test's rise in memory was the test's own ledger and the peers' uncollected heaps; it now checks what the library holds once collected, before and after the chaos.
+- Not done, as each needs the wire to change: a ping that echoes a time (the round trip here is measured from this side's ping to its pong), a trace id in the envelope, and a `going_away` frame for deploys. Not done yet without it: a byte budget across a listener, and decoding in a process with a heap limit.
+
 ### Handlers and versions: revision 5
 
-The wire changed. A revision 4 peer is refused `:handshake` by a revision 5 one, in either direction, and gets no call or cast through; both ends move together. Revision 5 has not run in production.
+The wire changed. A revision 4 client is refused `:handshake` by a revision 5 listener, and a revision 5 client `:not_a_hello` by a revision 4 listener; neither gets a call or cast through, and both ends move together. Revision 5 has not run in production. It is meant to be the last revision that needs both ends to move together.
 
 - `Hermetic.Contract` and `Hermetic.Router` are deleted (#60). Each side gives `handler:`, a module with `handle_call(message, peer)`, `handle_cast(message, peer)` or both (`Hermetic.Handler`). A message no clause matches is answered `{:error, :not_understood}` (a call) or dropped (a cast), with a `[:hermetic, :refused]` event.
 - `protocol:` and `versions:` replace `contract:` and its fingerprint (#43). The hello says the protocol's name and the versions the client speaks; the server picks the highest in common, or refuses `:no_common_version` or `:wrong_protocol`. The handshake's proofs cover the name, both lists and the pick. The version is `peer.version` in a handler and `version:` in `Hermetic.info/1`.
 - Hermetic no longer checks a message's fields. It still bounds a frame, decodes safely, and lets only plain data through, at most 16 deep; a struct is not plain data. Types, sizes, reply shapes, hello fields and direction are for the handler's clauses to check. The whole list is in upgrading.
 - Gone with the contract: `{:error, :not_shared}`, `{:error, :no_route}`, the field reasons of `{:invalid, _}` (only `:not_plain` and `:too_big` remain), fingerprints and their pin tests, generated types, `Hermetic.Codec.valid?/2`.
-- Not done from #43: the handshake's own revision is still not negotiated (one revision, the other refused), there are no capability bits, a refused old peer is not told what to upgrade to, and `max_frame_bytes` is not announced in the handshake.
-- Proofs: the Tamarin model is of revision 5, with new lemmas that neither side ends on a lower version than the two lists allow. The Lean laws about contract shapes are deleted with the code they were about; the law that the plain-data check never raises stays. The TLA+ models are unchanged.
+- The handshake's own revision is negotiated (#43). The hello says the revisions the client speaks, as `{:hello, revisions, protocol, versions, max_frame, nonce}`; the server picks the highest in common and says it, with its own list, in the welcome; the client checks the pick (`:wrong_revision`). Both lists and the pick are in what every proof covers. Only revision 5 is spoken today: the tests give the real client and server a second one to try it with.
+- A client and a server with no revision in common say so. The server answers `{:refused, :handshake, revisions}` with its own list, the one frame every later revision keeps; the client's dial fails as `{:no_common_revision, theirs, hint}`, it keeps dialing, and it logs once, as a warning, which revisions each end speaks and which end to upgrade.
+- Each side says its `max_frame_bytes` in the handshake, under the proofs, and a sender keeps to the other side's: a call or cast of more is `{:error, {:invalid, :too_big}}` and is not sent, and a reply of more is `{:error, :bad_reply}` to its caller. Before, it closed the connection. The two ends no longer need the same `max_frame_bytes:`.
+- Left out of #43, on purpose. Capability bits: a change to what is said after the handshake is a revision, which is now negotiated, and what an application adds is its own `versions:` and `:not_understood`; bits would be a third way to say the same thing, with nothing today to set one for. An upgrade hint the application writes (a URL, a version string): no proof can cover a refusal between two ends that agreed on nothing, so it would be text from whoever answered the dial, shown to whoever runs the client. The client makes its own sentence from the revision numbers instead. Neither is ruled out for a later revision.
+- Proofs: the Tamarin model is of revision 5, with new lemmas that neither side ends on a lower version, or a lower revision, than the two lists allow, and that both end with the frame sizes each really said; each has a control that must fail. The Lean laws about contract shapes are deleted with the code they were about; the law that the plain-data check never raises stays. The TLA+ models are unchanged.
 
 ### The wire: revision 2 to 4
 

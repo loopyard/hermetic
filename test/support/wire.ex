@@ -16,12 +16,27 @@ defmodule Hermetic.Test.Wire do
   @doc "The versions in `bytes`, as `pack/1` put them there."
   def unpack(bytes), do: for(<<v::32 <- bytes>>, do: v)
 
-  @doc "The client's first frame: the protocol `name` and the `versions` it speaks."
-  def hello(name, versions \\ [1], nonce \\ :crypto.strong_rand_bytes(32)),
-    do: {:hello, revision(), name, pack(versions), nonce}
+  @doc """
+  The client's first frame: the revisions of the handshake it speaks (a
+  real peer's, unless `revisions` says others), the protocol `name`, the
+  `versions` of it it speaks, and the largest frame it reads.
+  """
+  def hello(
+        name,
+        versions \\ [1],
+        nonce \\ :crypto.strong_rand_bytes(32),
+        revisions \\ [revision()]
+      ),
+      do: {:hello, pack(revisions), name, pack(versions), max_frame(), nonce}
 
   @doc "The handshake's revision, as a real peer of this build says it."
   def revision, do: 5
+
+  @doc "The revisions a real peer of this build says it speaks, as they go on the wire."
+  def revisions, do: pack([revision()])
+
+  @doc "The largest frame a side reads, as it says it: 32 bits (a real peer's default, 1 MB)."
+  def max_frame(bytes \\ 1_048_576), do: <<bytes::32>>
 
   @doc """
   The window a real peer says by default: `{max_casts, max_cast_bytes}`,
@@ -53,18 +68,27 @@ defmodule Hermetic.Test.Wire do
   false` leaves that to the test.
 
   Options: `protocol:` (the name to say, "demo" unless given),
-  `versions:` (`[1]`), `first:` (a whole first frame instead), `hello:`,
-  `proof:`, `here:`.
+  `versions:` (`[1]`), `revisions:` (a real peer's), `first:` (a whole
+  first frame instead), `hello:`, `proof:`, `here:`.
   """
   def handshake(port, opts \\ []) do
     name = Keyword.get(opts, :protocol, "demo")
-    first = Keyword.get(opts, :first, hello(name, Keyword.get(opts, :versions, [1])))
+
+    first =
+      Keyword.get_lazy(opts, :first, fn ->
+        hello(
+          name,
+          Keyword.get(opts, :versions, [1]),
+          :crypto.strong_rand_bytes(32),
+          Keyword.get(opts, :revisions, [revision()])
+        )
+      end)
 
     s = open(port)
     :ok = send_term(s, first)
 
     case recv_term(s) do
-      {:ok, {:welcome, version, _versions, _hello, _nonce, _mac}} ->
+      {:ok, {:welcome, _revision, _revisions, version, _versions, _frame, _hello, _nonce, _mac}} ->
         bytes = :erlang.term_to_binary(said(Keyword.get(opts, :hello, %{})))
         :ok = send_term(s, {:proof, Keyword.get(opts, :proof), bytes})
 
@@ -95,13 +119,15 @@ defmodule Hermetic.Test.Wire do
   @doc """
   As a server by hand: read the client's hello, welcome it at the highest
   version it said (speaking the same ones), read its proof. The test
-  sends `ready/1` after.
+  sends `ready/1` after. `max_frame` is the largest frame it says it
+  reads: a real client sends it nothing bigger.
   """
-  def welcome(s, hello \\ %{}) do
-    {:ok, {:hello, 5, _name, versions, _nonce}} = recv_term(s, :infinity)
+  def welcome(s, hello \\ %{}, max_frame \\ max_frame()) do
+    {:ok, {:hello, revisions, _name, versions, _frame, _nonce}} = recv_term(s, :infinity)
 
     welcome =
-      {:welcome, versions |> unpack() |> List.last(), versions, :erlang.term_to_binary(hello),
+      {:welcome, revisions |> unpack() |> List.last(), revisions,
+       versions |> unpack() |> List.last(), versions, max_frame, :erlang.term_to_binary(hello),
        :crypto.strong_rand_bytes(32), nil}
 
     :ok = send_term(s, welcome)

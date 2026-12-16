@@ -329,6 +329,37 @@ defmodule Hermetic.Listener do
   end
 
   @doc false
+  # What the registrar says of the listener (Hermetic.listener_info/1),
+  # or nil for one that is not running or too busy to answer in `timeout`.
+  @spec info(Hermetic.listener(), timeout()) :: map() | nil
+  def info(listener, timeout) do
+    with {sup, _where} <- listening(listener) do
+      GenServer.call(name(sup, :registrar), :info, timeout)
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  @doc false
+  # Every peer the listener runs, whatever it is doing: in its handshake,
+  # up, or lingering after it was replaced. None for a listener that is
+  # not running.
+  @spec all_peers(Hermetic.listener()) :: [pid()]
+  def all_peers(listener) do
+    case listening(listener) do
+      {sup, _where} ->
+        for {_, pid, _, _} <- DynamicSupervisor.which_children(name(sup, :peers)),
+            is_pid(pid),
+            do: pid
+
+      nil ->
+        []
+    end
+  catch
+    :exit, _ -> []
+  end
+
+  @doc false
   # Whether the listener is running: `:ok`, or `{:error, :disconnected}`,
   # as a peer that isn't running answers.
   @spec running(Hermetic.listener()) :: :ok | {:error, :disconnected}
@@ -384,11 +415,12 @@ defmodule Hermetic.Listener.Registrar do
   # rules are Hermetic.Listener.Registry's, as data; this process carries
   # out what they say to do, and keeps the index in Hermetic.Listeners
   # that Hermetic.Listener.peers/1 and whereis/2 read), and which peers
-  # are still in their handshake (Hermetic.Listener.Admission's).
+  # are still in their handshake (Hermetic.Listener.Admission's), and
+  # how many came from each address (Hermetic.Listener.Addresses').
   use GenServer
 
   alias Hermetic.{Peer, Transport}
-  alias Hermetic.Listener.{Admission, Registry}
+  alias Hermetic.Listener.{Addresses, Admission, Registry}
 
   @spec start_link({Hermetic.Options.t(), pid()}) :: GenServer.on_start()
   def start_link({options, sup}),
@@ -443,7 +475,20 @@ defmodule Hermetic.Listener.Registrar do
           # Peers started and not yet registered: still in their
           # handshake, and held to max_handshakes.
           admission: Admission.new(opts.max_handshakes),
-          watched: MapSet.new()
+          addresses: Addresses.new(opts.max_peers_per_address),
+          watched: MapSet.new(),
+          # What Hermetic.listener_info/1 says: where, over what, its
+          # limits, and how many connections it took and turned away.
+          info: %{
+            address: where,
+            link: opts.transport,
+            protocol: opts.protocol,
+            max_peers: opts.max_peers,
+            max_handshakes: opts.max_handshakes,
+            max_peers_per_address: opts.max_peers_per_address
+          },
+          accepted: 0,
+          turned_away: 0
         }
 
         {:ok, state}
@@ -481,28 +526,27 @@ defmodule Hermetic.Listener.Registrar do
   # Whether it may is a rule, as data (Admission.admit/1). Past max_peers
   # it is the supervisor that refuses to start it (`max_children`): that
   # count is the supervisor's own, of the processes it holds.
-  def handle_call(:admit, _from, state) do
-    case Admission.admit(state.admission) do
-      {:error, _} = error ->
-        {:reply, error, state}
-
-      :ok ->
-        spec = %{
-          id: Peer,
-          start: {Peer, :start_server, [state.peer]},
-          restart: :temporary,
-          shutdown: state.peer_shutdown
-        }
-
-        case start_peer(state.sup, spec) do
-          {:ok, pid} ->
-            state = watch(state, pid)
-            {:reply, {:ok, pid}, %{state | admission: Admission.admitted(state.admission, pid)}}
-
-          {:error, _} = error ->
-            {:reply, error, state}
-        end
+  def handle_call({:admit, address}, _from, state) do
+    with :ok <- Addresses.admit(state.addresses, address),
+         :ok <- Admission.admit(state.admission) do
+      start_peer(state, address)
+    else
+      {:error, _} = error -> {:reply, error, %{state | turned_away: state.turned_away + 1}}
     end
+  end
+
+  # What it holds now, for Hermetic.listener_info/1: counted here, from
+  # what it keeps already.
+  def handle_call(:info, _from, state) do
+    info =
+      Map.merge(state.info, %{
+        peers: MapSet.size(state.watched),
+        handshakes: Admission.size(state.admission),
+        accepted: state.accepted,
+        turned_away: state.turned_away
+      })
+
+    {:reply, info, state}
   end
 
   # Before a handshake says :ready: a connection from a run of a client
@@ -527,7 +571,7 @@ defmodule Hermetic.Listener.Registrar do
   # A peer asks and does not wait (it has its own time limit, and must
   # hear its own stop): one that has gone by the time its request is
   # read holds nothing to register, and replaces no one.
-  def handle_call({:register, id, pid, reaper, instance}, _from, state) do
+  def handle_call({:register, id, pid, instance}, _from, state) do
     cond do
       Admission.overtaken?(state.admission, pid) ->
         {:reply, {:error, :overtaken}, settled(state, pid)}
@@ -536,7 +580,7 @@ defmodule Hermetic.Listener.Registrar do
         {:reply, {:error, :closing}, settled(state, pid)}
 
       true ->
-        register(state, id, pid, reaper, instance)
+        register(state, id, pid, instance)
     end
   end
 
@@ -545,7 +589,8 @@ defmodule Hermetic.Listener.Registrar do
     state = %{
       state
       | watched: MapSet.delete(state.watched, pid),
-        admission: Admission.settled(state.admission, pid)
+        admission: Admission.settled(state.admission, pid),
+        addresses: Addresses.gone(state.addresses, pid)
     }
 
     # The id it held, if any: the index changes with it.
@@ -554,7 +599,7 @@ defmodule Hermetic.Listener.Registrar do
     state = apply_effects(%{state | registry: registry}, effects)
 
     case held do
-      {:ok, {id, _reaper, _instance}} -> {:noreply, index(state, id)}
+      {:ok, {id, _nobody, _instance}} -> {:noreply, index(state, id)}
       :error -> {:noreply, state}
     end
   end
@@ -566,8 +611,11 @@ defmodule Hermetic.Listener.Registrar do
   # the acceptor finds closed) and anything else.
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp register(state, id, pid, reaper, instance) do
-    case Registry.register(state.registry, id, pid, reaper, instance) do
+  # The registry's slot for a process to stop the old peer's handlers is
+  # left empty: a peer is never stuck in a write (its writer is), so it
+  # stops its own handlers as it hears it was replaced.
+  defp register(state, id, pid, instance) do
+    case Registry.register(state.registry, id, pid, nil, instance) do
       {:ok, registry, effects} ->
         {others, admission} = Admission.overtaken(state.admission, pid, id)
         for other <- others, do: send(other, :overtaken)
@@ -579,11 +627,37 @@ defmodule Hermetic.Listener.Registrar do
     end
   end
 
+  defp start_peer(state, address) do
+    spec = %{
+      id: Peer,
+      start: {Peer, :start_server, [state.peer]},
+      restart: :temporary,
+      shutdown: state.peer_shutdown
+    }
+
+    case start_child(state.sup, spec) do
+      {:ok, pid} ->
+        state = watch(state, pid)
+
+        state = %{
+          state
+          | admission: Admission.admitted(state.admission, pid),
+            addresses: Addresses.admitted(state.addresses, pid, address),
+            accepted: state.accepted + 1
+        }
+
+        {:reply, {:ok, pid}, state}
+
+      {:error, _} = error ->
+        {:reply, error, %{state | turned_away: state.turned_away + 1}}
+    end
+  end
+
   defp settled(state, pid),
     do: %{state | admission: Admission.settled(state.admission, pid)}
 
   # The peers' supervisor can be going (the listener killed outright).
-  defp start_peer(sup, spec) do
+  defp start_child(sup, spec) do
     DynamicSupervisor.start_child(Hermetic.Listener.name(sup, :peers), spec)
   catch
     :exit, reason -> {:error, {:no_peers, reason}}
@@ -600,9 +674,8 @@ defmodule Hermetic.Listener.Registrar do
 
   defp apply_effects(state, effects) do
     Enum.reduce(effects, state, fn
-      {:replace, old, old_reaper}, state ->
+      {:replace, old, _nobody}, state ->
         send(old, :replaced)
-        if old_reaper, do: send(old_reaper, :reap)
         state
 
       {:monitor, pid}, state ->
@@ -695,7 +768,7 @@ defmodule Hermetic.Listener.Acceptor do
   @doc false
   @spec accepted({:ok, Transport.t()} | {:error, term()}, map()) :: no_return()
   def accepted({:ok, t}, loop) do
-    case GenServer.call(loop.registrar, :admit, :infinity) do
+    case GenServer.call(loop.registrar, {:admit, Transport.address(t)}, :infinity) do
       {:ok, pid} ->
         # The peer can be gone already (it waits only so long).
         case Transport.give(t, pid) do
