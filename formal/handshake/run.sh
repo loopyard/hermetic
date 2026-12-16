@@ -10,14 +10,15 @@
 #           tcp-oldrefusal|tcp-oldlive|tcp-conflate|tcp-windowout|tls-nohere|
 #           tcp-oldpeer|tcp-revout|tcp-versout|tcp-revisions|tls-revisions|
 #           tcp-revlistout|tcp-frameout|tcp-rotate|tls-rotate|tls-identity|
-#           tls-identity-noclientcert|tls-identity-norole ...]
+#           tls-identity-noclientcert|tls-identity-norole|tls-identity-nopin ...]
 set -u
 cd "$(dirname "$0")"
 limit=${1:-300}
 shift 2>/dev/null || true
 all_modes="tcp tls tls-noverify tcp-check tls-noverify-check tls-nobind tls-nohere tcp-oldrefusal tcp-oldlive tcp-conflate tcp-windowout
   tcp-oldpeer tcp-revout tcp-versout tcp-revisions tls-revisions tcp-revlistout tcp-frameout
-  tcp-rotate tls-rotate tls-identity tls-identity-noclientcert tls-identity-norole"
+  tcp-rotate tls-rotate tls-identity tls-identity-noclientcert tls-identity-norole
+  tls-identity-nopin"
 modes=${*:-$all_modes}
 mkdir -p out
 tamarin_version=$(tamarin-prover --version 2>&1 | sed -n 's/.*tamarin-prover \([0-9][0-9.]*\),.*/\1/p' | head -1)
@@ -35,7 +36,7 @@ common="exec_newest exec_older welcome_injective_agreement proof_injective_agree
   live_replaced_authentic stop_no_replay here_before_register"
 rotation="rotation_exec rotation_welcome_agreement rotation_proof_agreement
   rotation_old_secret_harmless rotation_old_secret_cannot_stop"
-identity="identity_exec identity_welcome_agreement identity_proof_agreement
+identity="identity_exec identity_pinned_server identity_welcome_agreement identity_proof_agreement
   identity_ready_agreement identity_no_downgrade identity_window_agreement identity_hello_secrecy
   identity_refusal_authentic identity_live_replaced_authentic identity_here_before_register
   identity_app_data_origin"
@@ -56,7 +57,7 @@ falsified() {
     tls-noverify-check:server_auth_with_compromised_client) return 0 ;;
     tls-nobind:*|tcp-oldrefusal:*|tcp-oldlive:*|tcp-windowout:*) return 0 ;;
     tcp-revout:*|tcp-versout:*|tcp-revlistout:*|tcp-frameout:*) return 0 ;;
-    tls-identity-noclientcert:*|tls-identity-norole:*) return 0 ;;
+    tls-identity-noclientcert:*|tls-identity-norole:*|tls-identity-nopin:*) return 0 ;;
     # A leaked secret that no server uses any more, still in a client's
     # list, lets its holder pass as the server to that client and stop it.
     tcp-rotate:rotation_old_secret_*|tls-rotate:rotation_old_secret_*) return 0 ;;
@@ -139,6 +140,11 @@ case "$mode" in
     lemmas="identity_proof_agreement identity_app_data_origin" ;;
   tls-identity-norole) flag="-D=TLS -D=IDENTITY -D=NOROLE"
     lemmas="identity_welcome_agreement identity_hello_secrecy" ;;
+  # Control: a client that takes a server certificate issued to any name
+  # (server: :any). Another server, or any server's leaked key, answers
+  # for the one it means. Must fail.
+  tls-identity-nopin) flag="-D=TLS -D=IDENTITY -D=NOPIN"
+    lemmas="identity_pinned_server identity_welcome_agreement identity_hello_secrecy" ;;
   tcp) flag=""; lemmas="$common relay_then_speak_tcp" ;;
   *) return 1 ;;
 esac

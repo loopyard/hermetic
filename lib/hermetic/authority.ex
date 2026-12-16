@@ -21,7 +21,7 @@ defmodule Hermetic.Authority do
       shop = Hermetic.Authority.issue(authority, "main-street")
 
       {Hermetic.Listener, identity: hq, authenticate: fn _hello, %{name: name} -> {:ok, name} end, ...}
-      {Hermetic.Client, identity: shop, ...}
+      {Hermetic.Client, identity: shop, server: "hq", ...}
 
   What is issued is plain data. `to_pem/1` and `from_pem/1` turn it into
   text to store or hand to a machine, and back. An identity holds the
@@ -32,24 +32,38 @@ defmodule Hermetic.Authority do
   Each end shows its certificate, and the other accepts it only if this
   root signed it and it was issued for that role: a certificate issued to
   a client is refused as a server's, so one machine cannot stand in for
-  the server to another. The name dialled is not compared with anything;
-  a machine is who its certificate says. With more than one server, a
-  client that must reach a particular one checks `name` in its own
-  `authenticate:`.
+  the server to another. A client also names the server it means
+  (`server: "hq"`), and refuses a server certificate issued to any other
+  name (`:wrong_server`), so one server's leaked key does not open every
+  client to whoever holds it. The address dialled is not compared with
+  anything.
 
   ## Expiry and taking one back
 
-  A certificate does not expire unless you ask (`days:`), because a fleet
-  that stops at midnight on a date nobody remembers is the usual way this
-  goes wrong. To take a machine back, refuse its name in `authenticate:`,
-  and stop its connection if it has one. To take back one certificate
-  and not the machine's others (a key that leaked, after it was renewed),
-  refuse its `fingerprint`. To take them all back, make a new authority.
+  A server's certificate lasts 30 days unless you say otherwise
+  (`days:`), and is renewed before then (below). Clients cannot refuse a
+  server certificate by fingerprint, so a short life is what takes a
+  leaked server key back. A root's and a client's do not expire unless
+  you ask (`days:`): the server decides about each client on every
+  connection, and a fleet that stops at midnight on a date nobody
+  remembers is the usual way expiry goes wrong. `days: :never` says no
+  expiry for any of them.
+
+  To take a machine back, refuse its name in `authenticate:`, and stop
+  its connection if it has one. To take back one certificate and not the
+  machine's others (a key that leaked, after it was renewed), refuse its
+  `fingerprint`. To take them all back, make a new authority.
 
   ## Changing certificates with nothing stopping
 
   One machine's: issue it a new one and start it with that. The old one
   works until you refuse it.
+
+  The server's: issue a new one before the old one's `expires/1`, and
+  keep it where the listener's `identity:` function reads it. A listener
+  given `identity:` as a function calls it for every connection's TLS
+  handshake, so the next connection shows the new certificate and the
+  ones already up carry on.
 
   Without moving a private key: the machine makes a key (`key/0`) and
   sends the public half over the connection it already has, as a call to
@@ -79,7 +93,8 @@ defmodule Hermetic.Authority do
         basic: :BasicConstraints,
         attr: :AttributeTypeAndValue,
         ec: :ECPrivateKey,
-        otp_cert: :OTPCertificate
+        otp_cert: :OTPCertificate,
+        aki: :AuthorityKeyIdentifier
       ] do
     Record.defrecordp(name, record, Record.extract(record, from_lib: @hrl))
   end
@@ -92,9 +107,12 @@ defmodule Hermetic.Authority do
   @basic_constraints {2, 5, 29, 19}
   @key_usage {2, 5, 29, 15}
   @ext_key_usage {2, 5, 29, 37}
+  @subject_key_id {2, 5, 29, 14}
+  @authority_key_id {2, 5, 29, 35}
   @server_auth {1, 3, 6, 1, 5, 5, 7, 3, 1}
   @client_auth {1, 3, 6, 1, 5, 5, 7, 3, 2}
   @forever ~c"99991231235959Z"
+  @server_days 30
 
   @typedoc "A root: its certificate, and the key that signs. Both DER."
   @type t :: %{certificate: binary(), key: binary()}
@@ -107,15 +125,17 @@ defmodule Hermetic.Authority do
 
   @type role :: :server | :client
 
-  @doc "A new root, named `name`. `days:` makes it expire."
+  @doc "A new root, named `name`. It does not expire unless `days:` says when."
   @spec new(String.t(), keyword()) :: t()
   def new(name, opts \\ []) when is_binary(name) do
     key = :public_key.generate_key(@curve)
+    point = public(key)
 
     certificate =
-      sign(name, public(key), name, key, opts, [
+      sign(name, point, name, key, days(opts, :never), [
         extension(extnID: @basic_constraints, critical: true, extnValue: basic(cA: true)),
-        extension(extnID: @key_usage, critical: true, extnValue: [:keyCertSign])
+        extension(extnID: @key_usage, critical: true, extnValue: [:keyCertSign]),
+        extension(extnID: @subject_key_id, critical: false, extnValue: key_id(point))
       ])
 
     %{certificate: certificate, key: der(key)}
@@ -124,7 +144,9 @@ defmodule Hermetic.Authority do
   @doc """
   A certificate and key for the machine named `name`, signed by
   `authority`, to be shown as a `:client` (the default) or a `:server`.
-  `days:` makes it expire.
+
+  A server's lasts #{@server_days} days; a client's does not expire.
+  `days:` says how many days instead, or `:never`.
   """
   @spec issue(t(), String.t(), role(), keyword()) :: identity()
   def issue(%{certificate: root} = authority, name, role \\ :client, opts \\ [])
@@ -144,7 +166,8 @@ defmodule Hermetic.Authority do
   A certificate for the machine named `name`, whose key's public half
   is `public` (from `key/0`), signed by `authority`. The name is yours
   to decide: when the public half came over a connection, use the name
-  that connection was authenticated as, never one it asks for.
+  that connection was authenticated as, never one it asks for. `days:`
+  as for `issue/4`.
   """
   @spec certify(t(), String.t(), binary(), role(), keyword()) :: binary()
   def certify(authority, name, public, role \\ :client, opts \\ [])
@@ -158,11 +181,19 @@ defmodule Hermetic.Authority do
       )
       when is_binary(name) and role in [:server, :client] do
     on_curve!(public)
+    default = if role == :server, do: @server_days, else: :never
+    root_key = :public_key.der_decode(:ECPrivateKey, root_key)
 
-    sign(name, public, name(root), :public_key.der_decode(:ECPrivateKey, root_key), opts, [
+    sign(name, public, name(root), root_key, days(opts, default), [
       extension(extnID: @basic_constraints, critical: true, extnValue: basic(cA: false)),
       extension(extnID: @key_usage, critical: true, extnValue: [:digitalSignature]),
-      extension(extnID: @ext_key_usage, critical: false, extnValue: [usage(role)])
+      extension(extnID: @ext_key_usage, critical: false, extnValue: [usage(role)]),
+      extension(extnID: @subject_key_id, critical: false, extnValue: key_id(public)),
+      extension(
+        extnID: @authority_key_id,
+        critical: false,
+        extnValue: aki(keyIdentifier: key_id(public(root_key)))
+      )
     ])
   end
 
@@ -178,11 +209,11 @@ defmodule Hermetic.Authority do
     do: %{identity | authority: Enum.uniq(List.wrap(authority) ++ [root])}
 
   @doc "The name a certificate was issued to, or nil if it has none."
-  @spec name(binary()) :: String.t() | nil
-  def name(certificate) when is_binary(certificate) do
-    otp_cert(tbsCertificate: tbs(subject: {:rdnSequence, sets})) =
-      :public_key.pkix_decode_cert(certificate, :otp)
+  @spec name(binary() | tuple()) :: String.t() | nil
+  def name(certificate) when is_binary(certificate),
+    do: name(:public_key.pkix_decode_cert(certificate, :otp))
 
+  def name(otp_cert(tbsCertificate: tbs(subject: {:rdnSequence, sets}))) do
     Enum.find_value(List.flatten(sets), fn
       attr(type: @common_name, value: {_, value}) ->
         to_string(value)
@@ -193,6 +224,35 @@ defmodule Hermetic.Authority do
       _ ->
         nil
     end)
+  end
+
+  @doc """
+  When a certificate stops being taken, or `:never`. Renew a server's
+  well before then.
+  """
+  @spec expires(binary()) :: DateTime.t() | :never
+  def expires(certificate) when is_binary(certificate) do
+    otp_cert(tbsCertificate: tbs(validity: validity(notAfter: until))) =
+      :public_key.pkix_decode_cert(certificate, :otp)
+
+    case until do
+      {:generalTime, @forever} -> :never
+      {_, time} -> time |> to_string() |> parse_time()
+    end
+  end
+
+  defp parse_time(<<yy::binary-size(2), rest::binary-size(11)>>) do
+    # RFC 5280: a two-digit year of 50 or more is 19xx.
+    century = if String.to_integer(yy) >= 50, do: "19", else: "20"
+    parse_time(century <> yy <> rest)
+  end
+
+  defp parse_time(
+         <<y::binary-size(4), mo::binary-size(2), d::binary-size(2), h::binary-size(2),
+           mi::binary-size(2), s::binary-size(2), "Z">>
+       ) do
+    {:ok, at, 0} = DateTime.from_iso8601("#{y}-#{mo}-#{d}T#{h}:#{mi}:#{s}Z")
+    at
   end
 
   @doc "What tells this certificate from every other: the SHA-256 of it, in hex."
@@ -271,14 +331,30 @@ defmodule Hermetic.Authority do
 
   defp public(ec(publicKey: point)), do: point
 
-  defp sign(subject, point, issuer, issuer_key, opts, extensions) do
+  # RFC 5280 4.2.1.2, method 1: the SHA-1 of the public key's bits.
+  defp key_id(point), do: :crypto.hash(:sha, point)
+
+  defp days(opts, default) do
+    case Keyword.get(opts, :days, default) do
+      :never ->
+        nil
+
+      days when is_integer(days) and days > 0 ->
+        days
+
+      other ->
+        raise ArgumentError, "days: must be a positive integer or :never, got #{inspect(other)}"
+    end
+  end
+
+  defp sign(subject, point, issuer, issuer_key, days, extensions) do
     :public_key.pkix_sign(
       tbs(
         version: :v3,
         serialNumber: :binary.decode_unsigned(:crypto.strong_rand_bytes(16)),
         signature: sig_algo(algorithm: @ecdsa_sha256, parameters: :asn1_NOVALUE),
         issuer: named(issuer),
-        validity: validity(notBefore: time(-1), notAfter: until(Keyword.get(opts, :days))),
+        validity: validity(notBefore: time(-1), notAfter: until(days)),
         subject: named(subject),
         subjectPublicKeyInfo:
           spki(

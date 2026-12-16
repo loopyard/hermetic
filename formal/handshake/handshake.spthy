@@ -196,11 +196,12 @@ rule Reveal_secret:
 #ifdef IDENTITY
 // identity: on both ends (Hermetic.Transport.TLS issued/2, own/1): each
 // shows a certificate from Hermetic.Authority; the client takes the
-// server's only if the root signed it and its EKU is serverAuth; the
+// server's only if the root signed it, its EKU is serverAuth and it was
+// issued to the name the client means (server:, issued_for/3); the
 // listener demands one (fail_if_no_peer_cert) with EKU clientAuth. The
-// name dialled is not compared (server_name_indication: :disable): S is
-// the name in the server's certificate, which is what the client's
-// authenticate: is given. A machine's key leaking is RevealCert.
+// address dialled is not compared (server_name_indication: :disable): S
+// is the server the client means, and the name in the certificate it
+// takes. A machine's key leaking is RevealCert.
 rule Leak_cert:
   [ ] --[ RevealCert($X, $role) ]-> [ !CertLeaked($X, $role) ]
 
@@ -217,7 +218,7 @@ rule TLS_adv_to_server:
 // The attacker answers a client's dial with a leaked server certificate.
 // -D=NOROLE is a control only: the client takes a certificate issued for
 // either role, as if issued_for/3 didn't check the EKU.
-#ifdef IDENTITY & not NOROLE
+#ifdef IDENTITY & not NOROLE & not NOPIN
 rule TLS_client_to_adv:
   [ Fr(~b), !CertLeaked(S, 'server') ] --[ TLSAdv(~b) ]-> [ CEnd(~b, $C, S), !Adv(~b), Out(~b) ]
 #endif
@@ -225,6 +226,19 @@ rule TLS_client_to_adv:
 #ifdef IDENTITY & NOROLE
 rule TLS_client_to_adv:
   [ Fr(~b), !CertLeaked(S, r) ] --[ TLSAdv(~b) ]-> [ CEnd(~b, $C, S), !Adv(~b), Out(~b) ]
+#endif
+
+// -D=NOPIN is a control only: the client takes a server certificate
+// issued to any name (server: :any, or issued_for/3 not comparing it).
+// A client meaning $S is answered by another honest server, or by
+// whoever holds any server's leaked key.
+#ifdef IDENTITY & NOPIN
+rule TLS_client_to_adv:
+  [ Fr(~b), !CertLeaked(S2, 'server') ] --[ TLSAdv(~b) ]-> [ CEnd(~b, $C, $S), !Adv(~b), Out(~b) ]
+
+rule TLS_client_to_other_server:
+  [ Fr(~b) ] --[ TLSHonest(~b, $C, $S2), IdSession(~b, $C, $S2) ]->
+  [ CEnd(~b, $C, $S), SEnd(~b, $S2) ]
 #endif
 
 // -D=NOCLIENTCERT is a control only: the listener does not demand a
@@ -911,8 +925,16 @@ lemma identity_exec: exists-trace
   "Ex C S b T ws #i #j. ClientReady(C, b, T, ws) @i & ServerReady(S, T, ws) @j
      & not (Ex X r #x. RevealCert(X, r) @x)"
 
-// The client talks to the server its certificate names, unless that
-// server's key leaked.
+// The pinned name: a client that means S (server:) takes a welcome only
+// from S, unless S's own key leaked. Another server's leaked key, or
+// another server the dial reached, gets nowhere. -D=NOPIN is the control.
+lemma identity_pinned_server:
+  "All C S b T hs #i. ClientAcceptWelcome(C, S, b, T, hs) @i ==>
+     (Ex #j. ServerSentWelcome(S, T, hs) @j & #j < #i)
+     | (Ex #r. RevealCert(S, 'server') @r)"
+
+// The client talks to the server it means, and the welcome is taken
+// once, unless that server's key leaked.
 lemma identity_welcome_agreement:
   "All C S b T hs #i. ClientAcceptWelcome(C, S, b, T, hs) @i ==>
      (Ex #j. ServerSentWelcome(S, T, hs) @j & #j < #i

@@ -207,13 +207,12 @@ defmodule Hermetic.Peer do
   def init(%Options{} = options) do
     # What `secret:` and `identity:` were given as is called here, in the
     # process that proves with them, and what it gives is checked. A
-    # listener's peer shows no certificate itself: its listener does.
-    needs = if options.role == :server, do: [:secret], else: [:secret, :identity]
-
+    # listener's peer shows the certificate its `identity:` gives now,
+    # so one renewed since the listener started is shown.
     opts =
       if Options.deferred?(options) do
-        resolved = Options.resolve(options, needs)
-        if options.role == :client, do: Options.check_resolved!(resolved)
+        resolved = Options.resolve(options, [:secret, :identity])
+        Options.check_resolved!(resolved)
         resolved
       else
         options
@@ -728,7 +727,10 @@ defmodule Hermetic.Peer do
   end
 
   defp shake(peer, t, opts, hello) do
-    with {:ok, t} <- Transport.handshake(t, @hello_ms),
+    # Only what the link shows: never the secret, which it has no use for.
+    shown = Keyword.take(Options.to_list(opts), [:identity])
+
+    with {:ok, t} <- Transport.handshake(t, shown, @hello_ms),
          :ok <- Transport.handshaking(t, opts.max_hello_bytes) do
       callbacks = %{
         authenticate: &authenticate(bound(opts, self()), t, &1),

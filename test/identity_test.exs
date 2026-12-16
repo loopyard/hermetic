@@ -38,10 +38,12 @@ defmodule Hermetic.IdentityTest do
   end
 
   # `{:up, peer}`, or `{:not_up, peer}` if it isn't up within 1.5 seconds.
+  # A client with an identity means the server "hq", unless a test says.
   defp connect(listener, opts) do
     {:ok, peer} =
       Hermetic.connect(
         opts ++
+          pin(opts) ++
           [
             protocol: "greeting",
             transport: :tls,
@@ -59,6 +61,8 @@ defmodule Hermetic.IdentityTest do
       1_500 -> {:not_up, peer}
     end
   end
+
+  defp pin(opts), do: if(Keyword.has_key?(opts, :identity), do: [server: "hq"], else: [])
 
   # A plain TCP listener of the protocol "demo", for tests of the
   # handshake that speak it by hand; gives its port.
@@ -104,6 +108,69 @@ defmodule Hermetic.IdentityTest do
       assert {:not_up, _} = connect(listener, identity: stranger)
       assert {:not_up, _} = connect(listener, secret: String.duplicate("s", 32))
       assert Hermetic.Listener.peers(listener) == []
+    end
+
+    test "a client names the server it means; another server of the same root is refused",
+         context do
+      branch = Authority.issue(context.authority, "branch", :server)
+      {:ok, listener} = listen(identity: branch)
+
+      assert {:not_up, peer} = connect(listener, identity: context.shop)
+      assert {:ok, %{dial_error: :wrong_server}} = Hermetic.info(peer)
+
+      assert {:up, _} = connect(listener, identity: context.shop, server: "branch")
+      assert {:up, _} = connect(listener, identity: context.shop, server: :any)
+    end
+
+    test "a client with an identity and no server:, or server: without an identity, is refused at start",
+         context do
+      Process.flag(:trap_exit, true)
+      {:ok, listener} = listen(identity: context.hq)
+      port = Hermetic.address(listener)
+      base = [protocol: "greeting", host: "127.0.0.1", port: port]
+
+      assert %ArgumentError{message: "identity: needs server:" <> _} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.connect([identity: context.shop] ++ base)
+               end)
+
+      assert %ArgumentError{message: "server: names the server" <> _} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.connect([secret: String.duplicate("s", 32), server: "hq"] ++ base)
+               end)
+
+      assert %ArgumentError{message: "server: must be" <> _} =
+               assert_raise(ArgumentError, fn ->
+                 Hermetic.connect([identity: context.shop, server: ""] ++ base)
+               end)
+
+      assert %ArgumentError{message: "server: is not an option of a listener"} =
+               assert_raise(ArgumentError, fn -> listen(identity: context.hq, server: "hq") end)
+    end
+
+    test "a listener given identity: as a function shows a renewed certificate from the next connection",
+         context do
+      test = self()
+      {:ok, keys} = Agent.start_link(fn -> context.hq end)
+      {:ok, listener} = listen(identity: fn -> Agent.get(keys, & &1) end)
+
+      seen = fn _hello, identity ->
+        send(test, {:server_showed, identity.fingerprint})
+        :ok
+      end
+
+      assert {:up, first} = connect(listener, identity: context.shop, authenticate: seen)
+      old = Authority.fingerprint(context.hq.certificate)
+      assert_received {:server_showed, ^old}
+
+      renewed = Authority.issue(context.authority, "hq", :server)
+      Agent.update(keys, fn _ -> renewed end)
+      airport = Authority.issue(context.authority, "airport")
+      assert {:up, _} = connect(listener, identity: airport, authenticate: seen)
+      new = Authority.fingerprint(renewed.certificate)
+      assert_received {:server_showed, ^new}
+
+      assert {:ok, {:you, "main-street", :paid}} = Hermetic.call(first, :me)
     end
 
     test "a client's certificate is refused as a server's", context do
@@ -475,7 +542,7 @@ defmodule Hermetic.IdentityTest do
       end)
 
     {:ok, s} = Transport.accept(l, 5_000)
-    {:ok, s} = Transport.handshake(s, 5_000)
+    {:ok, s} = Transport.handshake(s, [], 5_000)
     {:ok, c} = Task.await(task)
     {s, c}
   end
@@ -492,7 +559,8 @@ defmodule Hermetic.IdentityTest do
           [transport: :tls, identity: fn -> Agent.get(__MODULE__.Keys, & &1.hq) end],
           transport: :tls,
           host: "localhost",
-          identity: {Agent, :get, [__MODULE__.Keys, &__MODULE__.shop/1]}
+          identity: {Agent, :get, [__MODULE__.Keys, &__MODULE__.shop/1]},
+          server: "hq"
         )
 
       assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)

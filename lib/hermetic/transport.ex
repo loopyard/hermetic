@@ -122,9 +122,11 @@ defmodule Hermetic.Transport do
 
   @doc """
   Finish accepting, in the process that will own the connection (TLS:
-  its handshake). Default: nothing to finish.
+  its handshake), with the options of the peer that will own it (TLS:
+  the certificate its `identity:` gives now). Default: nothing to finish.
   """
-  @callback handshake(socket(), timeout()) :: {:ok, socket()} | {:error, reason()}
+  @callback handshake(socket(), opts :: keyword(), timeout()) ::
+              {:ok, socket()} | {:error, reason()}
 
   @doc "Write one frame; after `c:stream/1`, the bytes as given."
   @callback send(socket(), iodata()) :: :ok | {:error, reason()}
@@ -187,7 +189,7 @@ defmodule Hermetic.Transport do
   @callback stream(socket()) :: :ok | {:error, reason()}
 
   @optional_callbacks unlisten: 1,
-                      handshake: 2,
+                      handshake: 3,
                       binding: 1,
                       identity: 1,
                       options: 0,
@@ -260,7 +262,7 @@ defmodule Hermetic.Transport do
 
   @doc """
   Accept the next connection. For TLS this does not do the TLS handshake;
-  the process given the connection does that, with `handshake/2`.
+  the process given the connection does that, with `handshake/3`.
   """
   @spec accept(t(), timeout()) :: {:ok, t()} | {:error, reason()}
   def accept(%__MODULE__{mod: mod, kind: kind, socket: listen}, timeout),
@@ -274,11 +276,14 @@ defmodule Hermetic.Transport do
   def accept_then(listen, timeout, {m, f, args}),
     do: apply(m, f, [accept(listen, timeout) | args])
 
-  @doc "Finish accepting a connection: for TLS, its handshake. Nothing for TCP."
-  @spec handshake(t(), timeout()) :: {:ok, t()} | {:error, reason()}
-  def handshake(%__MODULE__{mod: mod, kind: kind, socket: s} = t, timeout) do
-    if exports?(mod, :handshake, 2),
-      do: wrap(mod.handshake(s, timeout), mod, kind),
+  @doc """
+  Finish accepting a connection with the listener's options: for TLS,
+  its handshake. Nothing for TCP.
+  """
+  @spec handshake(t(), keyword(), timeout()) :: {:ok, t()} | {:error, reason()}
+  def handshake(%__MODULE__{mod: mod, kind: kind, socket: s} = t, opts, timeout) do
+    if exports?(mod, :handshake, 3),
+      do: wrap(mod.handshake(s, opts, timeout), mod, kind),
       else: {:ok, t}
   end
 

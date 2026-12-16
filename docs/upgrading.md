@@ -2,6 +2,23 @@
 
 For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part is what changed since revision 5 without changing the wire; then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
 
+## Identity: clients name their server, server certificates last 30 days (no wire change)
+
+Only for applications that give `identity:` ([#50](https://github.com/loopyard/hermetic/issues/50)). The wire is unchanged: upgrade either end first.
+
+| Before | Now |
+|---|---|
+| A client took any server certificate the root issued with the server role | A client with `identity:` says which server it means: `server: "hq"`. Another name is refused, and the dial fails as `:wrong_server`. Without `server:` the client raises at start; `server: :any` is the old behaviour, said out loud |
+| `issue(authority, "hq", :server)` never expired | It lasts 30 days. Renew it before then, or issue it with `days: :never` |
+| `days: nil` meant no expiry, and `days: 0` raised `FunctionClauseError` | `days: :never` means no expiry; anything but a positive integer or `:never` raises `ArgumentError` |
+| A listener showed the certificate it started with | A listener whose `identity:` is a function calls it for each connection, so a renewed certificate is shown without a restart |
+| A link of your own implemented `handshake(socket, timeout)` | It implements `handshake(socket, opts, timeout)`; `opts` are the listener's, with `identity:` as given for this connection |
+
+What to do, in this order:
+
+1. Add `server:` to every client with `identity:`, naming the server's certificate (`Hermetic.Authority.name(hq.certificate)`).
+2. Give the listener `identity:` as a function that reads where you keep the server's certificate, and renew it there on a schedule ([operations](operations.md#the-servers-certificate-lasts-30-days-renew-it-where-the-listener-reads-it)). A server certificate issued before this change has no end date and keeps working; the next one you issue has one.
+
 ## Since revision 5: a slow link stays up, and a peer's processes are OTP's (no wire change)
 
 Nothing here changes the wire. A peer with these changes talks to one without them, both at revision 5: the bytes on the wire are the same.
