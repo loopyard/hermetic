@@ -1,23 +1,55 @@
+defmodule Hermetic.ListenerTest.ServerHandler do
+  @moduledoc false
+  # The listener's side of the protocol "listener".
+  @behaviour Hermetic.Handler
+
+  # Tells the test where it runs, then takes `ms`.
+  @impl true
+  def handle_call({:hang, ms}, peer) when is_integer(ms) and ms in 0..600_000 do
+    if pid = peer.assigns[:test], do: send(pid, {:hanging, self()})
+    # A handler busy for as long as it is asked: what a stop has to wait for.
+    Process.sleep(ms)
+    :done
+  end
+
+  def handle_call(:quick, _peer), do: :done
+end
+
+defmodule Hermetic.ListenerTest.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_cast(:poke, peer), do: if(pid = peer.assigns[:test], do: send(pid, :poked))
+end
+
 defmodule Hermetic.ListenerTest do
   @moduledoc """
-  What a listener promises while strangers do what they like to it: it
-  keeps accepting. Over TLS too, where accepting means a handshake that a
-  stranger can start and never finish.
+  What a listener is and does: a supervisor of its registrar, its peers
+  and its acceptor, each started again when it crashes; where it listens,
+  who is connected and what each connection holds, answered while it runs
+  and after it has stopped; a burst of clients all served; a kick; and a
+  stop or a kill that leaves its address free to listen on again at once.
   """
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
-  alias Hermetic.Test.Greeter
+  import ExUnit.CaptureLog
+  import Hermetic.Test.Helpers
 
-  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
+  alias Hermetic.ListenerTest.{ServerHandler, ClientHandler}
+  alias Hermetic.Test.{Greeter, Listening, Peers, Wire}
+  alias Hermetic.Transport
+
+  @moduletag :capture_log
+
+  @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
-  @tls Path.expand("support/tls", __DIR__)
 
-  defp server_tls, do: [certfile: ~c"#{@tls}/cert.pem", keyfile: ~c"#{@tls}/key.pem"]
+  # A listener of the protocol "greeting" on a port of its own, under the
+  # test's supervisor; `opts` win.
+  defp listen(opts \\ []) do
+    test = self()
 
-  defp client_tls,
-    do: [verify: :verify_peer, cacertfile: ~c"#{@tls}/ca.pem"]
-
-  defp listen(opts) do
     defaults = [
       protocol: "greeting",
       handler: Greeter,
@@ -25,94 +57,294 @@ defmodule Hermetic.ListenerTest do
       anyone: true,
       port: 0,
       hello: %{site: "here"},
-      authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end
+      authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test}} end
     ]
 
     listener =
-      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
-        id: make_ref()
-      )
+      start_supervised!({Hermetic.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
 
     {listener, Hermetic.address(listener)}
   end
 
-  defp dial(port, opts) do
+  defp dial(port, id, opts \\ []) do
     defaults = [
       protocol: "greeting",
       transport: :tcp,
       anyone: true,
-      host: "localhost",
+      host: "127.0.0.1",
       port: port,
-      hello: %{id: "honest"}
+      hello: %{id: id}
     ]
 
-    start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
+    start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
   end
 
-  defp served?(port, opts) do
-    peer = dial(port, opts)
+  # The options of a listener of the protocol "listener", started linked
+  # to the test; `opts` win.
+  defp server(opts) do
+    test = self()
 
-    eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end) and
-      Hermetic.call(peer, :me) == {:ok, {:you, "honest", :paid}}
+    [
+      protocol: "listener",
+      handler: ServerHandler,
+      transport: :tcp,
+      anyone: true,
+      port: 0,
+      authenticate: fn h -> {:ok, h[:id] || make_ref(), %{test: test}} end
+    ]
+    |> Keyword.merge(@fast_listener)
+    |> Keyword.merge(opts)
   end
 
-  defp eventually(fun, tries \\ 100) do
-    cond do
-      fun.() -> true
-      tries == 0 -> false
-      true -> Process.sleep(20) && eventually(fun, tries - 1)
+  defp client(port, opts) do
+    [
+      protocol: "listener",
+      handler: ClientHandler,
+      transport: :tcp,
+      anyone: true,
+      host: "127.0.0.1",
+      port: port,
+      hello: %{id: "c"},
+      assigns: %{test: self()}
+    ]
+    |> Keyword.merge(@fast)
+    |> Keyword.merge(opts)
+  end
+
+  defp start_listener(opts \\ []) do
+    {:ok, l} = Hermetic.listen(server(opts))
+    {l, Hermetic.address(l)}
+  end
+
+  defp connect(port, opts \\ []) do
+    {:ok, c} = Hermetic.connect(client(port, opts))
+    wait_up(c)
+  end
+
+  defp hanging do
+    receive do
+      {:hanging, pid} -> pid
+    after
+      2_000 -> flunk("a handler didn't start")
     end
   end
 
-  describe "over TLS" do
-    test "a client that checks the certificate is served" do
-      {_listener, port} = listen(transport: :tls, socket: server_tls())
-      assert served?(port, transport: :tls, socket: client_tls())
+  # A listener on the in-BEAM link, at an address of its own.
+  defp memory_listen do
+    start_supervised!(
+      {Hermetic.Listener,
+       transport: :memory,
+       address: {:listener_test, make_ref()},
+       protocol: "greeting",
+       handler: Greeter,
+       hello: %{site: "here"},
+       authenticate: fn hello -> {:ok, hello.id, %{tier: :paid}} end},
+      id: make_ref()
+    )
+  end
+
+  # A client of `l` under `id`, up, and the watch that saw it come up.
+  defp memory_dial(l, id) do
+    c =
+      start_supervised!(
+        {Hermetic.Peer,
+         transport: :memory,
+         address: Hermetic.address(l),
+         protocol: "greeting",
+         hello: %{id: id},
+         backoff_ms: {5, 20}},
+        id: make_ref()
+      )
+
+    ref = Hermetic.watch(c)
+    assert_receive {:hermetic, ^ref, :up}, 5_000
+    {c, ref}
+  end
+
+  # Runs `fun` `n` times; gives how many runs returned something other
+  # than :ok, and the first few of those.
+  defp trials(n, fun) do
+    bad = for i <- 1..n, (r = fun.(i)) != :ok, do: r
+    {length(bad), Enum.take(bad, 3)}
+  end
+
+  defp attach(events) do
+    test = self()
+    id = make_ref()
+
+    :telemetry.attach_many(
+      id,
+      events,
+      fn event, measurements, meta, _ -> send(test, {:event, event, measurements, meta}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  describe "what it is" do
+    test "a listener is a Supervisor of its registry, its peers and its acceptor, in that order" do
+      {l, _port} = start_listener()
+
+      assert [
+               {_, registrar, :worker, _},
+               {_, peers, :supervisor, _},
+               {_, acceptor, :worker, _}
+             ] = Enum.reverse(Supervisor.which_children(l))
+
+      assert Enum.all?([registrar, peers, acceptor], &is_pid/1)
+      GenServer.stop(l)
     end
 
-    test "a client that does not trust the certificate is not" do
-      {_listener, port} = listen(transport: :tls, socket: server_tls())
-      peer = dial(port, transport: :tls, socket: [verify: :verify_peer, cacerts: []])
-      Process.sleep(300)
-      assert Hermetic.Test.Peers.info(peer).status == :down
-    end
+    test "its child spec still holds no secret, and it starts under a supervisor" do
+      secret = :crypto.strong_rand_bytes(32)
+      opts = server(secret: secret)
 
-    test "a port scan (connect, then close) does not stop it accepting" do
-      {listener, port} = listen(transport: :tls, socket: server_tls())
+      {:ok, sup} = Supervisor.start_link([{Hermetic.Listener, opts}], strategy: :one_for_one)
+      [{_, l, :supervisor, _}] = Supervisor.which_children(sup)
 
-      for _ <- 1..5 do
-        {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary])
-        :gen_tcp.close(s)
+      printed =
+        inspect([:sys.get_status(sup), :sys.get_status(l), Supervisor.which_children(l)],
+          limit: :infinity,
+          printable_limit: :infinity
+        )
+
+      refute printed =~ secret
+      refute IO.chardata_to_string(:io_lib.format(~c"~p", [:sys.get_status(l)])) =~ secret
+
+      # The acceptor is a plain process, as ranch's are: it answers no :sys.
+      for {id, child, _, _} <- Supervisor.which_children(l),
+          id != Hermetic.Listener.Acceptor do
+        refute inspect(:sys.get_status(child), limit: :infinity, printable_limit: :infinity) =~
+                 secret
       end
 
-      Process.sleep(100)
-      assert Process.alive?(listener)
-      assert served?(port, transport: :tls, socket: client_tls())
+      Supervisor.stop(sup)
     end
 
-    test "connections that never start TLS do not hold up anyone else" do
-      {_listener, port} = listen(transport: :tls, socket: server_tls())
+    test "a peer can be named {:via, Hermetic.Listener, {listener, id}}" do
+      l = memory_listen()
+      memory_dial(l, "a")
+      [{"a", server}] = Listening.peers(l)
 
-      idle =
-        for _ <- 1..20 do
-          {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary])
-          s
-        end
+      assert GenServer.whereis({:via, Hermetic.Listener, {l, "a"}}) == server
+      assert GenServer.whereis({:via, Hermetic.Listener, {l, "b"}}) == nil
+      assert {:ok, %{status: :up}} = Hermetic.info({:via, Hermetic.Listener, {l, "a"}})
+    end
+  end
 
-      assert served?(port, transport: :tls, socket: client_tls())
-      Enum.each(idle, &:gen_tcp.close/1)
+  describe "what it says while it runs" do
+    test "a listener says what it is, and every connection it has what it holds" do
+      {listener, port} = listen()
+      a = dial(port, "a")
+      b = dial(port, "b")
+      assert eventually(fn -> length(Hermetic.peers(listener)) == 2 end)
+
+      assert {:ok,
+              %{
+                address: ^port,
+                link: :tcp,
+                protocol: "greeting",
+                peers: 2,
+                handshakes: 0,
+                max_peers: 1_000,
+                max_peers_per_address: 1_000,
+                accepted: 2,
+                turned_away: 0
+              }} = Hermetic.listener_info(listener)
+
+      assert {:ok, {:you, "a", :paid}} = Hermetic.call(a, :me)
+      assert :ok = Hermetic.cast(b, {:shout, "hi"})
+      assert :ok = Hermetic.sync(b)
+
+      connections = Hermetic.connections(listener)
+      assert length(connections) == 2
+
+      by_id =
+        Map.new(connections, fn {pid, {:ok, info}} -> {info.id, Map.put(info, :pid, pid)} end)
+
+      assert Map.keys(by_id) == ["a", "b"]
+
+      for {_id, info} <- by_id do
+        assert %{status: :up, phase: :up, role: :server, link: :tcp, connections: 1} = info
+        assert info.bytes_in > 0 and info.bytes_out > 0
+        assert %{casts: 1_000, bytes: _} = info.cast_window
+        assert is_integer(info.up_ms)
+      end
+
+      assert Hermetic.whereis(listener, "a") == by_id["a"].pid
+
+      # A heartbeat on, the client has a round trip.
+      rtt = eventually(fn -> Peers.info(a).rtt_ms end)
+      assert is_integer(rtt) and rtt >= 0
+
+      # A peer too busy to answer is there, and says so; the others are not
+      # held up by it.
+      stuck = by_id["a"].pid
+      :sys.suspend(stuck)
+
+      try do
+        {micros, connections} = :timer.tc(fn -> Hermetic.connections(listener, 200) end)
+        assert {stuck, {:error, :timeout}} in connections
+        assert [{_, {:ok, %{id: "b"}}}] = Enum.reject(connections, &(elem(&1, 0) == stuck))
+        assert micros < 2_000_000
+      after
+        :sys.resume(stuck)
+      end
     end
 
-    test "a connection that never starts TLS is closed after the hello timeout" do
-      {_listener, port} = listen(transport: :tls, socket: server_tls())
-      {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
-      assert {:error, :closed} = :gen_tcp.recv(s, 0, 7_000)
+    test "the pid and the name callers hold keep working for port, peers, whereis and broadcast" do
+      name = :"listener_test_#{System.unique_integer([:positive])}"
+      {:ok, l} = Hermetic.listen(server(name: name))
+      port = Hermetic.address(name)
+      assert port == Hermetic.address(l)
+      c = connect(port)
+
+      assert [{"c", s}] = Listening.peers(name)
+      assert Hermetic.peers(l) == [{"c", s}]
+      assert Hermetic.whereis(name, "c") == s
+      assert Hermetic.whereis(l, "nobody") == nil
+      assert {:ok, 1} = Hermetic.broadcast(name, :poke)
+      assert_receive :poked, 1_000
+      GenServer.stop(c)
+      GenServer.stop(name)
+      refute Process.alive?(l)
+    end
+
+    test "peers, whereis and address answer while the registrar is too busy to" do
+      l = memory_listen()
+      at = Hermetic.address(l)
+      memory_dial(l, "a")
+      [{"a", server}] = Listening.peers(l)
+
+      registrar = Listening.registrar(l)
+      :ok = :sys.suspend(registrar)
+
+      assert Hermetic.address(l) == at
+      assert Hermetic.peers(l) == [{"a", server}]
+      assert Hermetic.whereis(l, "a") == server
+      assert Hermetic.whereis(l, "b") == nil
+
+      :ok = :sys.resume(registrar)
+    end
+
+    test "a name with only an IPv6 address, and a listener bound to one address" do
+      {_, port} =
+        listen(
+          protocol: "demo",
+          handler: Hermetic.Test.ServerHandler,
+          ip: {0, 0, 0, 0, 0, 0, 0, 1}
+        )
+
+      peer = wait_up(dial(port, "v6", protocol: "demo", host: "::1"))
+      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+      assert {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} = Hermetic.Transport.resolve("::1")
     end
   end
 
   describe "a burst" do
     test "a hundred clients at once are all served" do
-      {listener, port} = listen([])
+      {listener, port} = listen()
       test = self()
 
       results =
@@ -120,7 +352,7 @@ defmodule Hermetic.ListenerTest do
         |> Task.async_stream(
           fn i ->
             {s, ready} =
-              Hermetic.Test.Wire.handshake(port, protocol: "greeting", hello: %{id: "c#{i}"})
+              Wire.handshake(port, protocol: "greeting", hello: %{id: "c#{i}"})
 
             # Keep it open once this task is done.
             :ok = :gen_tcp.controlling_process(s, test)
@@ -133,8 +365,312 @@ defmodule Hermetic.ListenerTest do
 
       assert Enum.all?(results, fn {_s, answer} -> answer == {:ready, 1} end)
       # Each is the listener's once its :here is read.
-      assert length(Hermetic.Test.Listening.peers(listener, 100)) == 100
+      assert length(Listening.peers(listener, 100)) == 100
       Enum.each(results, fn {s, _} -> :gen_tcp.close(s) end)
+    end
+  end
+
+  describe "a kick" do
+    test "a kick closes one connection, and its client comes back" do
+      attach([[:hermetic, :connection, :down]])
+      {listener, port} = listen()
+      client = dial(port, "a")
+      assert eventually(fn -> Hermetic.whereis(listener, "a") end)
+      ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^ref, :up}
+      server = Hermetic.whereis(listener, "a")
+
+      assert :ok = Hermetic.kick({:via, Hermetic.Listener, {listener, "a"}})
+
+      assert_receive {:event, [:hermetic, :connection, :down], %{duration: d},
+                      %{role: :server, reason: :kicked}}
+
+      assert d > 0
+      assert_receive {:hermetic, ^ref, :down}
+      assert_receive {:hermetic, ^ref, :up}, 5_000
+      assert %{connections: 2, last_down: :closed} = Peers.info(client)
+      assert eventually(fn -> Hermetic.whereis(listener, "a") not in [nil, server] end)
+
+      # A client kicked dials again by itself.
+      assert :ok = Hermetic.kick(client)
+      assert_receive {:hermetic, ^ref, :down}
+      assert_receive {:hermetic, ^ref, :up}, 5_000
+      assert %{connections: 3, last_down: :kicked} = Peers.info(client)
+
+      assert Hermetic.kick(:nobody) == {:error, :disconnected}
+    end
+  end
+
+  describe "a part of it that crashes" do
+    test "a crashed acceptor is started again, and the listener goes on" do
+      l = memory_listen()
+      memory_dial(l, "a")
+      acceptor = Listening.acceptor(l)
+      ref = Process.monitor(acceptor)
+      Process.exit(acceptor, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, :killed}
+
+      memory_dial(l, "b")
+      assert Process.alive?(l)
+      assert Listening.acceptor(l) not in [nil, acceptor]
+      assert [{"a", _}, {"b", _}] = Enum.sort(Listening.peers(l, 2))
+    end
+
+    test "a crashed peers' supervisor is started again, and its peers forgotten" do
+      l = memory_listen()
+      {_c, ref} = memory_dial(l, "a")
+      [{"a", server}] = Listening.peers(l)
+      peers = Listening.peer_sup(l)
+
+      Process.exit(peers, :kill)
+      assert_receive {:hermetic, ^ref, :down}, 5_000
+
+      # The client dials again, and is taken by the new one.
+      assert_receive {:hermetic, ^ref, :up}, 5_000
+      assert eventually(fn -> match?([{"a", p}] when p != server, Hermetic.peers(l)) end, 5_000)
+      assert Listening.peer_sup(l) not in [nil, peers]
+      assert Process.alive?(l)
+    end
+  end
+
+  describe "stopping" do
+    test "stopping it returns only once its peers and their handlers are gone" do
+      {l, port} = start_listener(shutdown_grace_ms: 300)
+      c = connect(port)
+      caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
+      handler = hanging()
+      [{_, s}] = Listening.peers(l)
+
+      :ok = Supervisor.stop(l)
+
+      refute Process.alive?(s), "the server peer outlived its listener's stop"
+      refute Process.alive?(handler), "a handler outlived its listener's stop"
+      assert {:error, :interrupted} = Task.await(caller)
+      GenServer.stop(c)
+    end
+
+    test "a listener whose listening socket is gone stops as :shutdown" do
+      Process.flag(:trap_exit, true)
+
+      memory =
+        (fn ->
+           {:ok, l} =
+             Hermetic.Listener.start_link(
+               server(transport: :memory, address: {:listener_test, make_ref()})
+             )
+
+           %Transport{socket: {listen_pid, _}} = Listening.socket(l)
+           Process.exit(listen_pid, :kill)
+
+           receive do
+             {:EXIT, ^l, reason} -> reason
+           after
+             2_000 -> :no_exit
+           end
+         end).()
+
+      path = Path.join(private_dir(), "gone.sock")
+
+      local =
+        (fn ->
+           {:ok, l} = Hermetic.Listener.start_link(server(transport: :local, path: path))
+           %Transport{socket: socket} = Listening.socket(l)
+           :gen_tcp.close(socket)
+
+           receive do
+             {:EXIT, ^l, reason} -> reason
+           after
+             2_000 -> :no_exit
+           end
+         end).()
+
+      bad =
+        for {kind, reason} <- [memory: memory, local: local],
+            reason != :shutdown,
+            do: {kind, reason}
+
+      file_left = File.exists?(path)
+
+      assert bad == [] and not file_left,
+             "stopped with #{inspect(bad, limit: 4)}; :local socket file left: #{file_left}"
+    end
+
+    test "a listener says where it listens until it stops, even once its socket has gone" do
+      Process.flag(:trap_exit, true)
+      {:ok, listener} = Hermetic.listen(protocol: "demo", transport: :tcp, anyone: true, port: 0)
+      port = Hermetic.address(listener)
+      assert is_integer(port)
+
+      # Where it listens is read from Hermetic.Listeners, not asked of
+      # the socket: closed under it, the listener still says where until
+      # its acceptor notices and it stops.
+      acceptor = Listening.acceptor(listener)
+      :erlang.suspend_process(acceptor)
+      Hermetic.Transport.close(Listening.socket(listener))
+      assert Hermetic.address(listener) == port
+
+      log =
+        capture_log(fn ->
+          :erlang.resume_process(acceptor)
+          assert_receive {:EXIT, ^listener, :shutdown}, 5_000
+        end)
+
+      assert log =~ "listening socket closed"
+      assert Hermetic.address(listener) == nil
+    end
+
+    test "a listener that stops mid-handshakes leaves no peer, and no peer crashes" do
+      Process.flag(:trap_exit, true)
+
+      {bad, examples} =
+        trials(15, fn i ->
+          at = {:listener_test, make_ref()}
+          {:ok, l} = Listening.start(server(transport: :memory, address: at))
+          sup = Listening.peer_sup(l)
+
+          clients =
+            for j <- 1..80 do
+              {:ok, c} =
+                GenServer.start(
+                  Hermetic.Peer,
+                  client(nil, transport: :memory, address: at, hello: %{id: "c#{j}"})
+                  |> Keyword.drop([:host, :port])
+                )
+
+              c
+            end
+
+          # 0, 1 or 2 ms: the stop lands at a different point of the
+          # clients' handshakes from one run to the next.
+          Process.sleep(rem(i, 3))
+
+          peers =
+            for {_, p, _, _} <- DynamicSupervisor.which_children(sup),
+                is_pid(p),
+                do: {p, Process.monitor(p)}
+
+          GenServer.stop(l, :shutdown)
+
+          # How each peer ended, or :alive if it hadn't within a second.
+          deadline = System.monotonic_time(:millisecond) + 1_000
+
+          ends =
+            for {_, m} <- peers do
+              left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+              receive do
+                {:DOWN, ^m, _, _, r} -> r
+              after
+                left -> :alive
+              end
+            end
+
+          left = Enum.count(ends, &(&1 == :alive))
+          sup_alive = Process.alive?(sup)
+          crashed = for r <- ends, r not in [:normal, :shutdown, :alive], do: r
+
+          for c <- clients, do: GenServer.stop(c)
+
+          if left == 0 and not sup_alive and crashed == [],
+            do: :ok,
+            else: %{peers_left: left, supervisor_alive: sup_alive, crashed: length(crashed)}
+        end)
+
+      assert bad == 0, "#{bad}/15 runs: #{inspect(examples)}"
+    end
+
+    test "once a listener has stopped, it says it is not running" do
+      l = memory_listen()
+      memory_dial(l, "a")
+      [{"a", _}] = Listening.peers(l)
+      :ok = Hermetic.stop(l)
+
+      assert Hermetic.address(l) == nil
+      assert Hermetic.peers(l) == []
+      assert Hermetic.whereis(l, "a") == nil
+      assert Hermetic.broadcast(l, :anything) == {:error, :disconnected}
+    end
+
+    test "peers, whereis, port and broadcast answer, and stop/1 stops either" do
+      {l, port} = start_listener()
+      c = connect(port)
+      assert :ok = Hermetic.stop(c)
+      refute Process.alive?(c)
+      assert :ok = Hermetic.stop(c)
+
+      assert :ok = Hermetic.stop(l)
+      refute Process.alive?(l)
+
+      assert Hermetic.peers(l) == []
+      assert Hermetic.whereis(l, :anyone) == nil
+      assert Hermetic.address(l) == nil
+      assert Hermetic.broadcast(l, :ping) == {:error, :disconnected}
+      assert :ok = Hermetic.stop(l)
+    end
+
+    test "nothing to say of a listener that is not running" do
+      assert Hermetic.connections(:no_listener) == []
+      assert Hermetic.listener_info(:no_listener) == {:error, :disconnected}
+    end
+  end
+
+  describe "started again at its address" do
+    @tag timeout: 120_000
+    test "killed or stopped and started again at once, a thousand times over" do
+      Process.flag(:trap_exit, true)
+      at = {:listener_restart, make_ref()}
+
+      listen = fn ->
+        Hermetic.listen(
+          transport: :memory,
+          address: at,
+          anyone: true,
+          protocol: "whole",
+          authenticate: fn hello -> {:ok, hello.id, %{}} end
+        )
+      end
+
+      {:ok, first} = listen.()
+
+      # A client that keeps dialing, so the old listener has dials queued.
+      {:ok, client} =
+        Hermetic.connect(
+          transport: :memory,
+          address: at,
+          anyone: true,
+          protocol: "whole",
+          hello: %{id: "a"},
+          backoff_ms: {5, 20}
+        )
+
+      last =
+        Enum.reduce(1..1_000, first, fn i, listener ->
+          if rem(i, 3) == 0 do
+            :ok = Hermetic.stop(listener)
+          else
+            ref = Process.monitor(listener)
+            Process.exit(listener, :kill)
+            assert_receive {:DOWN, ^ref, :process, _, _}, 30_000
+          end
+
+          assert {:ok, next} = listen.(), "at restart #{i}"
+          next
+        end)
+
+      Hermetic.stop(client)
+      Hermetic.stop(last)
+    end
+
+    test "an address a live listener holds is still refused at once" do
+      Process.flag(:trap_exit, true)
+      at = {:listener_restart, make_ref()}
+      opts = [transport: :memory, address: at, anyone: true, protocol: "whole"]
+      {:ok, listener} = Hermetic.listen(opts)
+
+      {took, result} = :timer.tc(fn -> Hermetic.listen(opts) end)
+      assert {:error, _} = result
+      assert took < 1_000_000
+      Hermetic.stop(listener)
     end
   end
 end

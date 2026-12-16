@@ -1,35 +1,34 @@
 defmodule Hermetic.SecretsTest do
   @moduledoc """
-  A `secret:` or an `identity:` may be given as a value, a function of no
-  arguments, or `{module, function, arguments}`, as `:ssl` takes a
-  password. The function is called in `init/1` of the process that needs
-  what it gives, so what a supervisor holds (its child specs, its state)
-  and what it prints (a status, a crash report) is the function, never
-  the secret.
+  The shared secret: what it must be, how it changes, and where it never
+  shows.
 
-  Nothing here uses `:global`, which belongs to distributed Erlang: the
-  one lock Hermetic needs (`:local` listeners, by path) is a process of
-  its own.
+  A `secret:` is at least 32 bytes. It may be a list, the one to prove
+  with first, so clients can be given a new one before the server moves
+  to it and nothing stops. It may be a value, a function of no arguments,
+  or `{module, function, arguments}`, as `:ssl` takes a password: the
+  function is called in `init/1` of the process that needs it, so what a
+  supervisor holds (its child specs, its state) is the function.
+
+  Wherever the secret is, it is in no status, no crash report, no log
+  line, no error a start returns and no exception a refused option
+  raises, however it is printed.
   """
+  # One test adds a :logger handler, which sees every process's log events.
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
+  import Hermetic.Test.Helpers
 
-  alias Hermetic.Authority
-  alias Hermetic.Test.{Greeter, Listening}
+  alias Hermetic.Test.{Greeter, Listening, ServerHandler, Wire}
 
+  # Printable, so it shows in a log or an inspect however it's printed.
   @secret "secrets-test-0123456789-abcdefghijklmnopqrstuvwxyz"
+  # Any piece of this one that reaches a log is found by its first word.
+  @marked "SUPERSECRET-" <> String.duplicate("x", 30)
 
   def secret, do: @secret
   def secret(prefix), do: prefix <> binary_part(@secret, 8, byte_size(@secret) - 8)
-
-  defp eventually(fun, tries \\ 300) do
-    cond do
-      fun.() -> true
-      tries == 0 -> false
-      true -> Process.sleep(10) && eventually(fun, tries - 1)
-    end
-  end
 
   # The caller's options first, so they win (Keyword.get takes the first).
   defp listener(opts) do
@@ -54,6 +53,30 @@ defmodule Hermetic.SecretsTest do
           port: port,
           hello: %{id: "shop"}
         ]
+
+  # A listener and a client over TLS that has no certificates to check:
+  # the secret is what proves each end.
+  defp listen_tls(opts),
+    do: Hermetic.listen(listener(opts ++ [transport: :tls, ip: "127.0.0.1"]))
+
+  defp connect_tls(listener, opts),
+    do:
+      Hermetic.connect(
+        client(Hermetic.address(listener), opts ++ [transport: :tls, hello: %{id: "runner"}])
+      )
+
+  # What a new client comes to: `:up`, or `:nothing` after a second and a
+  # half of not coming up.
+  defp outcome(peer) do
+    peer_ref = Hermetic.watch(peer)
+
+    receive do
+      {:hermetic, ^peer_ref, :up} -> :up
+      {:hermetic, ^peer_ref, {:down, why}} -> {:down, why}
+    after
+      1_500 -> :nothing
+    end
+  end
 
   # Whether `term` holds `bytes` anywhere a printer would reach: in a
   # tuple, a list, a map or a binary. A function is opaque to a printer,
@@ -95,7 +118,7 @@ defmodule Hermetic.SecretsTest do
         {Hermetic.Peer, client(Hermetic.address(listener), client_opts)}
       )
 
-    assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
+    wait_up(client, 3_000)
     [{_, server}] = Listening.peers(listener)
     %{sup: sup, listener: listener, client: client, server: server}
   end
@@ -118,29 +141,40 @@ defmodule Hermetic.SecretsTest do
     ]
   end
 
-  describe "a secret given as a function or {module, function, arguments}" do
-    for {form, name} <- [
-          {quote(do: fn -> @secret end), "a function"},
-          {quote(do: {__MODULE__, :secret, []}), "{m, f, a}"},
-          {quote(do: {__MODULE__, :secret, ["secrets-"]}), "{m, f, a} with arguments"}
-        ] do
-      test "#{name}: both ends prove it, and nothing that holds the options shows it" do
-        secret = unquote(form)
-        ends = both([secret: secret], secret: secret)
+  # Refused options raise in the caller: the exception is what the caller
+  # is given, so it is what must not show the secret.
+  defp refused(start) do
+    start.()
+  rescue
+    error in ArgumentError -> {:error, error}
+  end
 
-        assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
+  defmodule Sink do
+    @moduledoc false
+    # Every log event, as a structured log shipper would see it.
+    def log(event, %{config: %{test: pid}}), do: send(pid, {:log_event, event})
+  end
 
-        for {what, term} <- printable(ends),
-            do: refute(shows?(term, @secret), "#{what} shows the secret")
-      end
+  defp collect_events(acc) do
+    receive do
+      {:log_event, e} -> collect_events([e | acc])
+    after
+      0 -> acc
     end
+  end
 
-    test "a function may give a list, the current secret first" do
-      # The listener proves with its current secret; a client that holds
-      # the old one first finds it second in its list.
-      old = String.duplicate("o", 40)
-      ends = both([secret: fn -> [@secret, old] end], secret: fn -> [old, @secret] end)
-      assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
+  describe "what a secret must be" do
+    test "is refused: a secret is at least 32 random bytes" do
+      assert_raise ArgumentError, ~r/at least 32/, fn ->
+        Hermetic.Peer.init(
+          protocol: "demo",
+          transport: :tcp,
+          anyone: true,
+          host: "x",
+          port: 1,
+          secret: "passwordpassword"
+        )
+      end
     end
 
     test "the two ends given different secrets do not come up" do
@@ -159,6 +193,321 @@ defmodule Hermetic.SecretsTest do
       refute_receive {:hermetic, ^client_ref, :up}, 200
       Hermetic.stop(client)
       Hermetic.stop(listener)
+    end
+
+    test "that gives no secret worth the name fails the start, and says so without it" do
+      Process.flag(:trap_exit, true)
+      short = "too-short-to-be-a-secret"
+
+      log =
+        capture_log(fn ->
+          assert {:error, {%ArgumentError{message: message}, _}} =
+                   Hermetic.listen(listener(secret: fn -> short end))
+
+          assert message =~ "secret"
+          refute message =~ short
+
+          assert {:error, {%ArgumentError{message: message}, _}} =
+                   Hermetic.connect(client(1, secret: {String, :duplicate, ["s", 8]}))
+
+          assert message =~ "secret"
+        end)
+
+      refute log =~ short
+    end
+  end
+
+  describe "a proof of the wrong size" do
+    test "is refused, not raised on, and the secret reaches no log" do
+      listener = start_supervised!({Hermetic.Listener, listener(secret: @secret)}, id: make_ref())
+      port = Hermetic.address(listener)
+      :ok = :logger.add_handler(:secrets_sink, Sink, %{level: :all, config: %{test: self()}})
+      on_exit(fn -> :logger.remove_handler(:secrets_sink) end)
+
+      capture_log(fn ->
+        assert {_, {:refused, :not_allowed}} =
+                 Wire.handshake(port, protocol: "greeting", proof: <<1, 2, 3>>)
+
+        # Whatever the listener logs of the refusal may come after the
+        # stranger is told, and nothing announces it: time for it to.
+        Process.sleep(200)
+      end)
+
+      seen = Enum.map_join(collect_events([]), "\n", &inspect(&1, limit: :infinity))
+      refute seen =~ @secret
+    end
+
+    test "from a fake server is refused by the client, which carries on" do
+      {:ok, fake} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
+      {:ok, port} = :inet.port(fake)
+
+      client =
+        start_supervised!(
+          {Hermetic.Peer, client(port, secret: @secret, backoff_ms: {20, 100})},
+          id: make_ref()
+        )
+
+      {:ok, s} = :gen_tcp.accept(fake, 2_000)
+      {:ok, {:hello, <<5::32>>, _, versions, <<1_048_576::32>>, _}} = Wire.recv_term(s)
+
+      welcome =
+        {:welcome, 5, <<5::32>>, 1, versions, <<1_048_576::32>>, :erlang.term_to_binary(%{}),
+         :crypto.strong_rand_bytes(32), <<1>>}
+
+      :ok = Wire.send_term(s, welcome)
+      assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
+      assert Process.alive?(client)
+    end
+
+    test "never shows the secret in a peer's status or crash report" do
+      ends = both([secret: @secret], secret: @secret)
+      refute inspect(:sys.get_status(ends.client), limit: :infinity) =~ @secret
+    end
+  end
+
+  describe "changing a secret with nothing stopping" do
+    @old String.duplicate("o", 32)
+    @new String.duplicate("n", 32)
+
+    test "clients are given both, the server changes, then the old one goes" do
+      # 1. Clients hold both; the server still has the old one.
+      {:ok, listener} = listen_tls(secret: @old)
+      {:ok, peer} = connect_tls(listener, secret: [@new, @old])
+      assert outcome(peer) == :up
+
+      # 2. The server changes. Clients with both still reach it; one with
+      #    only the old does not.
+      {:ok, listener} = listen_tls(secret: @new)
+      {:ok, both} = connect_tls(listener, secret: [@new, @old])
+      assert outcome(both) == :up
+      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(both, :me)
+      {:ok, behind} = connect_tls(listener, secret: @old)
+      refute outcome(behind) == :up
+
+      # 3. The old one is dropped.
+      {:ok, only_new} = connect_tls(listener, secret: @new)
+      assert outcome(only_new) == :up
+    end
+
+    test "a server with a list proves with the first, and a short secret in a list is refused" do
+      Process.flag(:trap_exit, true)
+      {:ok, listener} = listen_tls(secret: [@new, @old])
+      {:ok, peer} = connect_tls(listener, secret: @new)
+      assert outcome(peer) == :up
+      {:ok, old} = connect_tls(listener, secret: @old)
+      refute outcome(old) == :up
+
+      assert %ArgumentError{} =
+               assert_raise(ArgumentError, fn -> listen_tls(secret: [@new, "short"]) end)
+    end
+
+    # Found in review: a nil first in a list made a server prove nothing
+    # and take anyone, and got past "needs a way to know the other end".
+    test "a list with a nil in it, or with nothing in it, is refused at start" do
+      Process.flag(:trap_exit, true)
+
+      for bad <- [[nil], [nil, @new], [@new, nil], []] do
+        assert %ArgumentError{} = assert_raise(ArgumentError, fn -> listen_tls(secret: bad) end)
+
+        assert %ArgumentError{} =
+                 assert_raise(ArgumentError, fn ->
+                   Hermetic.connect(
+                     protocol: "greeting",
+                     host: "127.0.0.1",
+                     port: 1,
+                     hello: %{id: "runner"},
+                     secret: bad
+                   )
+                 end)
+      end
+    end
+
+    test "the secret a connection was proven with is not shown in its state" do
+      {:ok, listener} = listen_tls(secret: @old)
+      {:ok, peer} = connect_tls(listener, secret: [@new, @old])
+      assert outcome(peer) == :up
+      refute inspect(:sys.get_status(peer), limit: :infinity) =~ @old
+      refute inspect(:sys.get_status(peer), limit: :infinity) =~ @new
+    end
+
+    test "a function may give a list, the current secret first" do
+      # The listener proves with its current secret; a client that holds
+      # the old one first finds it second in its list.
+      old = String.duplicate("o", 40)
+      ends = both([secret: fn -> [@secret, old] end], secret: fn -> [old, @secret] end)
+      assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
+    end
+  end
+
+  describe "a secret given as a function or {module, function, arguments}" do
+    for {form, name} <- [
+          {quote(do: fn -> @secret end), "a function"},
+          {quote(do: {__MODULE__, :secret, []}), "{m, f, a}"},
+          {quote(do: {__MODULE__, :secret, ["secrets-"]}), "{m, f, a} with arguments"}
+        ] do
+      test "#{name}: both ends prove it, and nothing that holds the options shows it" do
+        secret = unquote(form)
+        ends = both([secret: secret], secret: secret)
+
+        assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
+
+        for {what, term} <- printable(ends),
+            do: refute(shows?(term, @secret), "#{what} shows the secret")
+      end
+    end
+
+    test "Elixir's inspect, child specs and which_children show no secret" do
+      at = {__MODULE__, make_ref()}
+
+      {:ok, sup} =
+        Supervisor.start_link(
+          [
+            {Hermetic.Listener,
+             listener(transport: :memory, address: at, secret: fn -> @secret end)}
+          ],
+          strategy: :one_for_one
+        )
+
+      [{_, l, _, _}] = Supervisor.which_children(sup)
+      {:ok, spec} = :supervisor.get_childspec(sup, Hermetic.Listener)
+      refute inspect(spec, limit: :infinity, printable_limit: :infinity) =~ @secret
+      refute inspect(Supervisor.which_children(sup)) =~ @secret
+      refute inspect(:sys.get_status(l), limit: :infinity, printable_limit: :infinity) =~ @secret
+      Supervisor.stop(sup)
+    end
+
+    # Anything that prints with Erlang's ~p (an Erlang shell, a remote
+    # console, observer, recon, an Erlang logger formatter) prints a term
+    # as it is, and the supervisor above a listener or a client holds its
+    # options in its child spec. A secret given as a function is what the
+    # spec holds, so ~p prints that.
+    test "an Erlang-printed sys:get_status of the supervisor shows no secret" do
+      at = {__MODULE__, make_ref()}
+
+      {:ok, sup} =
+        Supervisor.start_link(
+          [
+            {Hermetic.Listener,
+             listener(transport: :memory, address: at, secret: fn -> @secret end)},
+            Hermetic.Peer.child_spec(
+              protocol: "greeting",
+              hello: %{id: "shop"},
+              transport: :memory,
+              address: at,
+              id: :client,
+              secret: fn -> @secret end
+            )
+          ],
+          strategy: :one_for_one
+        )
+
+      printed = IO.chardata_to_string(:io_lib.format(~c"~p", [:sys.get_status(sup)]))
+      Supervisor.stop(sup)
+
+      refute printed =~ @secret,
+             "printed with ~p, the supervisor's status holds the secret:\n" <>
+               String.slice(printed, 0, 600)
+    end
+
+    test "isn't in the child spec its own supervisor holds" do
+      {:ok, sup} =
+        Supervisor.start_link(
+          [
+            {Hermetic.Listener,
+             [
+               protocol: "demo",
+               handler: ServerHandler,
+               transport: :tcp,
+               port: 0,
+               secret: fn -> @secret end
+             ]}
+          ],
+          strategy: :one_for_one
+        )
+
+      status = inspect(:sys.get_status(sup), limit: :infinity, printable_limit: :infinity)
+      Supervisor.stop(sup)
+      refute status =~ @secret
+    end
+  end
+
+  describe "the secret in a status" do
+    test "isn't in :sys.get_status of the listener, or of its peers' supervisor" do
+      %{listener: listener, server: server} = both([secret: @secret], secret: @secret)
+
+      refute inspect(:sys.get_status(listener), limit: :infinity, printable_limit: :infinity) =~
+               @secret
+
+      sup = Listening.peer_sup(listener)
+
+      refute inspect(:sys.get_status(sup), limit: :infinity, printable_limit: :infinity) =~
+               @secret
+
+      refute inspect(:sys.get_status(server), limit: :infinity, printable_limit: :infinity) =~
+               @secret
+    end
+
+    test "format_status scrubs the secret from the message and the reason as well" do
+      state = %{secret: 0, opts: [secret: [@marked, "OTHER" <> @marked], identity: %{key: "K"}]}
+
+      status =
+        Hermetic.Peer.format_status(%{
+          state: state,
+          message: {:connected, self(), %{secret: @marked, nested: [{:a, [@marked]}]}},
+          reason: {:function_clause, [opts: [secret: "OTHER" <> @marked]]},
+          log: [{:x, @marked}]
+        })
+
+      refute inspect(status, limit: :infinity) =~ "SUPERSECRET"
+      refute inspect(status, limit: :infinity) =~ ~s("K")
+    end
+  end
+
+  describe "the secret in a crash report" do
+    test "a peer that crashes as it comes up shows the secret nowhere, either side" do
+      test = self()
+
+      listener =
+        start_supervised!(
+          {Hermetic.Listener,
+           listener(
+             secret: @marked,
+             authenticate: fn _hello ->
+               send(test, {:authenticating, self()})
+               receive do: (:go -> {:ok, :one})
+             end
+           )},
+          id: make_ref()
+        )
+
+      log =
+        capture_log(fn ->
+          {:ok, c} =
+            Hermetic.connect(
+              client(Hermetic.address(listener), secret: @marked, backoff_ms: {5_000, 5_000})
+            )
+
+          Process.unlink(c)
+          on_exit(fn -> Process.exit(c, :kill) end)
+          assert_receive {:authenticating, callback}, 2_000
+          [server] = server_peers(listener)
+          # No public function can break a peer: this fakes a bug in each
+          # side's handling of the message that says it is up.
+          :sys.replace_state(server, &put_in(&1.core.watchers, :not_a_map))
+          :sys.replace_state(c, &put_in(&1.core.watchers, :not_a_map))
+          ref_s = Process.monitor(server)
+          ref_c = Process.monitor(c)
+          send(callback, :go)
+          assert_receive {:DOWN, ^ref_s, :process, _, _}, 2_000
+          assert_receive {:DOWN, ^ref_c, :process, _, _}, 2_000
+          # The peers' supervisor reports the crash once it has taken the
+          # server peer off its children.
+          assert eventually(fn -> server_peers(listener) == [] end, 2_000)
+        end)
+
+      assert log =~ "terminating"
+      assert log =~ "Last message"
+      refute log =~ "SUPERSECRET"
     end
 
     test "is not in the crash report of a client, a server peer or a listener that crashes" do
@@ -186,174 +535,197 @@ defmodule Hermetic.SecretsTest do
       refute log =~ @secret
     end
 
-    test "that gives no secret worth the name fails the start, and says so without it" do
+    test "isn't in the crash report of a listener that crashes" do
+      log =
+        capture_log(fn ->
+          {:ok, listener} = Hermetic.listen(listener(secret: @secret))
+          parts = [Listening.registrar(listener), Listening.peer_sup(listener)]
+          Process.unlink(listener)
+          ref = Process.monitor(listener)
+          send(listener, {:EXIT, self(), :boom})
+          assert_receive {:DOWN, ^ref, _, _, :boom}, 1_000
+          # The parts it takes down with it report as they go.
+          Enum.each(parts, &gone/1)
+        end)
+
+      assert log =~ "boom"
+      refute log =~ @secret
+    end
+  end
+
+  describe "the secret in a refused start" do
+    test "isn't printed when the listener's options miss a required key" do
+      for opts <- [
+            [handler: ServerHandler, transport: :tcp, port: 0, secret: @secret],
+            [protocol: "demo", handler: ServerHandler, transport: :local, secret: @secret],
+            [protocol: "demo", handler: ServerHandler, transport: :memory, secret: @secret]
+          ] do
+        Process.flag(:trap_exit, true)
+
+        log =
+          capture_log(fn ->
+            send(self(), {:result, refused(fn -> Hermetic.listen(opts) end)})
+            # A process that failed its start reports it as it exits,
+            # after the caller has its error, and nothing announces it.
+            Process.sleep(50)
+          end)
+
+        assert_received {:result, {:error, reason}}
+        refute log =~ @secret, "logged: #{log}"
+        refute inspect(reason, limit: :infinity, printable_limit: :infinity) =~ @secret
+      end
+    end
+
+    test "isn't printed when a client's options miss a required key (same scenario and fix)" do
       Process.flag(:trap_exit, true)
-      short = "too-short-to-be-a-secret"
 
       log =
         capture_log(fn ->
-          assert {:error, {%ArgumentError{message: message}, _}} =
-                   Hermetic.listen(listener(secret: fn -> short end))
-
-          assert message =~ "secret"
-          refute message =~ short
-
-          assert {:error, {%ArgumentError{message: message}, _}} =
-                   Hermetic.connect(client(1, secret: {String, :duplicate, ["s", 8]}))
-
-          assert message =~ "secret"
-        end)
-
-      refute log =~ short
-    end
-  end
-
-  describe "an identity given as a function" do
-    test "both ends show their certificates, and no status shows a key" do
-      authority = Authority.new("secrets test")
-      hq = Authority.issue(authority, "hq", :server)
-      shop = Authority.issue(authority, "shop", :client)
-      Agent.start_link(fn -> %{hq: hq, shop: shop} end, name: __MODULE__.Keys)
-
-      ends =
-        both(
-          [transport: :tls, identity: fn -> Agent.get(__MODULE__.Keys, & &1.hq) end],
-          transport: :tls,
-          host: "localhost",
-          identity: {Agent, :get, [__MODULE__.Keys, &__MODULE__.shop/1]}
-        )
-
-      assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
-
-      for {what, term} <- printable(ends),
-          key <- [hq.key, shop.key],
-          do: refute(holds?(term, key), "#{what} holds a private key")
-    end
-  end
-
-  def shop(keys), do: keys.shop
-
-  describe ":global, which is distributed Erlang's" do
-    test "is called by no module of Hermetic's" do
-      {:ok, modules} = :application.get_key(:hermetic, :modules)
-      lib = Path.expand("../lib", __DIR__) <> "/"
-
-      calls =
-        for module <- modules,
-            String.starts_with?(List.to_string(module.module_info(:compile)[:source]), lib),
-            {^module, beam, _file} = :code.get_object_code(module),
-            {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(beam, [:imports]),
-            {m, f, a} <- imports,
-            m in [:global, :global_group, :net_kernel, :erpc, :rpc],
-            do: {module, {m, f, a}}
-
-      assert calls == []
-    end
-
-    test "holds nothing after listeners and clients on every link have run" do
-      dir = Path.join(System.tmp_dir!(), "hermetic-secrets-#{System.unique_integer([:positive])}")
-      File.mkdir_p!(dir)
-      File.chmod!(dir, 0o700)
-      on_exit(fn -> File.rm_rf(dir) end)
-
-      for where <- [
-            [transport: :local, path: Path.join(dir, "s.sock")],
-            [transport: :memory, address: {__MODULE__, make_ref()}],
-            [transport: :tcp, port: 0]
-          ] do
-        {:ok, listener} = Hermetic.listen(listener([secret: fn -> @secret end] ++ where))
-
-        where =
-          if where[:transport] == :tcp,
-            do: [transport: :tcp, host: "127.0.0.1", port: Hermetic.address(listener)],
-            else: where
-
-        {:ok, client} =
-          Hermetic.connect(
-            [protocol: "greeting", hello: %{id: "shop"}, secret: {__MODULE__, :secret, []}] ++
-              where
+          send(
+            self(),
+            {:result,
+             refused(fn ->
+               Hermetic.connect(protocol: "demo", transport: :tcp, port: 1, secret: @secret)
+             end)}
           )
 
-        assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
-        Hermetic.stop(client)
-        Hermetic.stop(listener)
-      end
-
-      assert :global.registered_names() == []
-      assert Node.list() == []
-      refute Node.alive?()
-    end
-  end
-
-  describe "the lock a :local listener takes" do
-    alias Hermetic.Transport.Lock
-
-    test "is held by one at a time, and let go by a holder that dies" do
-      me = self()
-      key = {__MODULE__, make_ref()}
-
-      holder =
-        spawn(fn ->
-          Lock.hold(key, fn ->
-            send(me, :held)
-            Process.sleep(:infinity)
-          end)
+          # A process that failed its start reports it as it exits, after
+          # the caller has its error, and nothing announces it.
+          Process.sleep(50)
         end)
 
-      assert_receive :held
+      assert_received {:result, {:error, reason}}
+      refute log =~ @secret
+      refute inspect(reason, limit: :infinity, printable_limit: :infinity) =~ @secret
+    end
 
-      waiters =
-        for n <- 1..3 do
-          spawn(fn ->
-            Lock.hold(key, fn ->
-              send(me, {:got, n, self()})
+    # Options merged in from config or the environment can hold a
+    # string-keyed pair. Once, the listener started and its acceptor
+    # crashed on the first client with the whole list, secret included,
+    # in the exception. They are refused at start now.
+    test "isn't printed when the options hold a key that isn't an atom" do
+      Process.flag(:trap_exit, true)
 
-              receive do
-                :go -> :ok
+      log =
+        capture_log(fn ->
+          started =
+            try do
+              Hermetic.listen([
+                {"region", "sjc"},
+                protocol: "demo",
+                transport: :tcp,
+                anyone: true,
+                handler: ServerHandler,
+                port: 0,
+                secret: @secret
+              ])
+            rescue
+              error in ArgumentError -> {:error, error}
+            end
+
+          reason =
+            case started do
+              {:ok, l} ->
+                port = Hermetic.address(l)
+
+                {:ok, s} =
+                  :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
+
+                # Time for the listener to take the connection and, as it
+                # once did, crash on it.
+                Process.sleep(200)
+                :gen_tcp.close(s)
+
+                receive do
+                  {:EXIT, ^l, reason} -> reason
+                after
+                  200 -> :running
+                end
+
+              {:error, reason} ->
+                reason
+            end
+
+          send(self(), {:reason, reason})
+          # A process that failed its start reports it as it exits, after
+          # the caller has its error, and nothing announces it.
+          Process.sleep(50)
+        end)
+
+      assert_received {:reason, reason}
+      refute log =~ @secret, "logged:\n#{log}"
+      refute inspect(reason, limit: :infinity, printable_limit: :infinity) =~ @secret
+    end
+
+    test "isn't in the error a listener or client returns for bad values" do
+      Process.flag(:trap_exit, true)
+
+      bad = [
+        [protocol: "demo", handler: ServerHandler, port: 0, heartbeat_ms: :often],
+        [protocol: "demo", handler: ServerHandler, port: 0, ip: 12],
+        [protocol: "demo", handler: ServerHandler, port: -1],
+        [protocol: "demo", handler: ServerHandler, port: 0, max_peers: -5],
+        [protocol: "demo", handler: ServerHandler, transport: :local, path: "/nonexistent/r4/s"],
+        [protocol: "demo", handler: ServerHandler, port: 0, transport: :bogus],
+        [protocol: "demo", handler: NoSuchHandlerModule, port: 0],
+        [protocol: "demo", handler: ServerHandler, port: 0, versions: []],
+        [protocol: "demo", handler: ServerHandler, port: 0, hello: %{pid: self()}]
+      ]
+
+      for opts <- bad do
+        log =
+          capture_log(fn ->
+            result =
+              try do
+                Hermetic.listen(opts ++ [transport: :tcp, secret: @secret])
+              catch
+                kind, reason -> {kind, reason}
               end
-            end)
 
-            send(me, {:done, n})
+            send(self(), {:result, result})
+            # A process that failed its start reports it as it exits,
+            # after the caller has its error, and nothing announces it.
+            Process.sleep(30)
           end)
-          |> tap(fn _ -> queued(key, n) end)
-        end
 
-      refute_receive {:got, _, _}, 50
-      # A waiter that dies waiting is passed over.
-      Process.exit(Enum.at(waiters, 0), :kill)
-      Process.exit(holder, :kill)
+        assert_received {:result, result}
+        refute match?({:ok, _}, result), "started with #{inspect(Keyword.delete(opts, :secret))}"
+        refute log =~ @secret, "logged for #{inspect(opts)}:\n#{log}"
+        refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ @secret
+      end
 
-      assert_receive {:got, 2, pid}
-      refute_receive {:got, 3, _}, 50
-      send(pid, :go)
-      assert_receive {:done, 2}
-      assert_receive {:got, 3, pid}
-      send(pid, :go)
-      assert_receive {:done, 3}
+      for opts <- [
+            [host: 12, port: 1],
+            [host: "127.0.0.1", port: "4000"],
+            [host: "10.0.0.1", port: 1],
+            [transport: :memory],
+            [host: "127.0.0.1", port: 1, backoff_ms: :never]
+          ] do
+        log =
+          capture_log(fn ->
+            result =
+              try do
+                Hermetic.connect([protocol: "demo", secret: @secret] ++ opts ++ [transport: :tcp])
+              catch
+                kind, reason -> {kind, reason}
+              end
 
-      # Free again: nothing is left of the key.
-      assert Lock.hold(key, fn -> :mine end) == :mine
-      refute Map.has_key?(:sys.get_state(Lock), key)
-    end
+            with {:ok, pid} <- result do
+              # A client that did start gets time to fail its dials and
+              # log them, which is what is looked at for the secret.
+              Process.sleep(150)
+              Process.exit(pid, :kill)
+            end
 
-    test "gives what the function gives, and lets go when it raises" do
-      key = {__MODULE__, make_ref()}
-      assert_raise RuntimeError, fn -> Lock.hold(key, fn -> raise "no" end) end
-      assert Lock.hold(key, fn -> {:ok, 1} end) == {:ok, 1}
-    end
+            send(self(), {:result, result})
+            # A process that failed its start reports it as it exits,
+            # after the caller has its error, and nothing announces it.
+            Process.sleep(30)
+          end)
 
-    # Waits until `n` processes wait on `key`, so the waiters are queued
-    # in the order they were spawned, however loaded the machine.
-    defp queued(key, n) do
-      waiting =
-        case :sys.get_state(Hermetic.Transport.Lock) do
-          %{^key => {_holder, waiting}} -> :queue.len(waiting)
-          _ -> 0
-        end
-
-      if waiting < n do
-        Process.sleep(1)
-        queued(key, n)
+        assert_received {:result, result}
+        refute log =~ @secret, "logged for #{inspect(opts)}:\n#{log}"
+        refute inspect(result, limit: :infinity, printable_limit: :infinity) =~ @secret
       end
     end
   end
