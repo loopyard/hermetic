@@ -9,6 +9,7 @@ defmodule Hermetic.TelemetryTest.Handler do
   # Tells the test it runs, then waits for good.
   def handle_call(:hold, peer) do
     send(peer.assigns.test, {:holding, self()})
+    # A handler that never answers: its caller goes first.
     Process.sleep(:infinity)
   end
 
@@ -19,14 +20,23 @@ end
 
 defmodule Hermetic.TelemetryTest do
   @moduledoc """
-  What Hermetic tells `:telemetry` of calls and handlers: each event's
-  measurements and metadata, as `Hermetic.Telemetry` says.
+  What Hermetic tells `:telemetry`: a connection's up and down, its
+  stats at each heartbeat, a call's start and stop on the caller's side,
+  a handler's span on the side that runs it, a refusal and a `:busy`.
+  Each event's measurements and metadata are as `Hermetic.Telemetry`
+  says.
   """
-  use ExUnit.Case, async: false
+  # Each test hears only the events of protocols named for this file.
+  use ExUnit.Case, async: true
+
+  import Hermetic.Test.Helpers
 
   alias Hermetic.TelemetryTest.Handler
+  alias Hermetic.Test.{Greeter, ServerHandler, Wire}
 
   @moduletag :capture_log
+
+  @name "telemetry_test"
 
   @events [
     [:hermetic, :call, :start],
@@ -37,60 +47,67 @@ defmodule Hermetic.TelemetryTest do
   ]
 
   setup do
+    attach(@events, @name)
+    listener = listen(@name, handler: Handler)
+    %{client: connect(listener, @name, hello: %{id: "t"})}
+  end
+
+  # Sends the test each of `events` of the protocol `name`'s connections.
+  defp attach(events, name) do
     test = self()
     id = make_ref()
 
     :telemetry.attach_many(
       id,
-      @events,
+      events,
       fn event, measurements, meta, _ ->
-        # This protocol's connections only.
-        if meta.name == "telemetry_test",
-          do: send(test, {:event, event, measurements, meta})
+        if meta.name == name, do: send(test, {:event, event, measurements, meta})
       end,
       nil
     )
 
     on_exit(fn -> :telemetry.detach(id) end)
+  end
 
-    {:ok, l} =
+  defp listen(name, opts) do
+    test = self()
+
+    {:ok, listener} =
       Hermetic.listen(
-        protocol: "telemetry_test",
-        handler: Handler,
-        transport: :tcp,
-        anyone: true,
-        port: 0,
-        authenticate: fn h -> {:ok, h.id, %{test: test}} end
+        opts ++
+          [
+            protocol: name,
+            transport: :tcp,
+            anyone: true,
+            port: 0,
+            authenticate: fn h -> {:ok, h[:id] || make_ref(), %{test: test}} end
+          ]
       )
 
-    on_exit(fn -> Hermetic.stop(l) end)
+    on_exit(fn -> Hermetic.stop(listener) end)
+    listener
+  end
 
-    {:ok, c} =
+  # A client of `name`, dialed and not waited for.
+  defp dial(listener, name, opts \\ []) do
+    {:ok, client} =
       Hermetic.connect(
-        protocol: "telemetry_test",
-        transport: :tcp,
-        anyone: true,
-        host: "127.0.0.1",
-        port: Hermetic.address(l),
-        hello: %{id: "t"},
-        backoff_ms: {10, 30}
+        opts ++
+          [
+            protocol: name,
+            transport: :tcp,
+            anyone: true,
+            host: "127.0.0.1",
+            port: Hermetic.address(listener),
+            backoff_ms: {10, 30}
+          ]
       )
 
-    on_exit(fn -> Hermetic.stop(c) end)
-    Hermetic.watch(c)
-    up(c)
-    %{client: c}
+    on_exit(fn -> Hermetic.stop(client) end)
+    client
   end
 
-  # The first word from monitor/1 can be :down, before it comes :up.
-  defp up(c) do
-    receive do
-      {:hermetic, _, :up} -> :ok
-      {:hermetic, _, :down} -> up(c)
-    after
-      5_000 -> flunk("never came up")
-    end
-  end
+  defp connect(listener, name, opts), do: wait_up(dial(listener, name, opts))
 
   test "a call is a start and a stop on the caller's side, joined, with its duration", %{
     client: c
@@ -205,5 +222,77 @@ defmodule Hermetic.TelemetryTest do
 
     assert_receive {:event, [:hermetic, :handler, :exception], %{duration: _},
                     %{what: :cast, message: :crash, kind: :error, reason: %RuntimeError{}}}
+  end
+
+  test "connections, calls and refusals are reported" do
+    name = "telemetry_test.reports"
+
+    attach(
+      [[:hermetic, :connection, :up], [:hermetic, :call, :stop], [:hermetic, :refused]],
+      name
+    )
+
+    listener = listen(name, handler: ServerHandler)
+    peer = connect(listener, name, [])
+    assert_receive {:event, [:hermetic, :connection, :up], _, %{role: :client, version: 1}}
+
+    {:ok, _} = Hermetic.call(peer, {:grant, "a"})
+
+    assert_receive {:event, [:hermetic, :call, :stop], %{duration: d},
+                    %{message: :grant, result: :ok}}
+                   when is_integer(d)
+
+    {s, _} = Wire.handshake(Hermetic.address(listener), protocol: name)
+    :ok = Wire.send_term(s, {:call, 0, {:launch, 1}, nil})
+
+    assert_receive {:event, [:hermetic, :refused], %{count: 1}, %{what: :call, role: :server}}
+  end
+
+  test "every :up is followed by a :down, including when the peer is stopped" do
+    name = "telemetry_test.up_down"
+    attach([[:hermetic, :connection, :up], [:hermetic, :connection, :down]], name)
+
+    listener = listen(name, handler: Handler)
+    client = dial(listener, name, hello: %{id: "c"})
+    assert_receive {:event, [:hermetic, :connection, :up], _, %{role: :client}}, 1_000
+
+    Hermetic.stop(client)
+    assert_receive {:event, [:hermetic, :connection, :down], _, %{role: :client}}, 1_000
+  end
+
+  test "each connection says how it is at every heartbeat, and :telemetry hears a :busy" do
+    # A protocol of this test's own: :telemetry hears every connection
+    # in the suite, and the name it gives is the protocol's.
+    mine = "greeting-stats"
+    attach([[:hermetic, :connection, :stats], [:hermetic, :busy]], mine)
+
+    test = self()
+
+    listener =
+      listen(mine,
+        handler: Greeter,
+        max_casts: 1,
+        heartbeat_ms: 50,
+        dead_after_ms: 2_000,
+        authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test, shout_ms: 500}} end
+      )
+
+    client = connect(listener, mine, hello: %{id: "a"}, heartbeat_ms: 50, dead_after_ms: 2_000)
+
+    # The next heartbeat's, however long a loaded machine takes to beat.
+    assert_receive {:event, [:hermetic, :connection, :stats], stats,
+                    %{role: :client, name: ^mine}},
+                   5_000
+
+    assert %{pending: 0, send_queue: _, quiet_ms: _, bytes_in: _} = stats
+    refute Map.has_key?(stats, :status)
+
+    # The server holds one cast at a time and the first is slow: the
+    # second is turned away here, and said so.
+    assert :ok = Hermetic.cast(client, {:shout, "slow"})
+    assert {:error, :busy} = Hermetic.cast(client, {:shout, "again"})
+
+    assert_receive {:event, [:hermetic, :busy], %{count: 1},
+                    %{what: :cast, limit: :cast_window, role: :client, name: ^mine}}
   end
 end
