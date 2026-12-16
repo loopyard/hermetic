@@ -126,7 +126,7 @@ A test in `test/identity_test.exs` walks these four steps over real connections.
 
 Do them in that order. A client that only knows the old secret can't reach a server that has moved on.
 
-Don't leave step 3 for later. While any client still lists the old secret, whoever holds that secret can pose as the server to that client, read what it says when it connects, and tell it to stop for good. If the old secret is being changed because it leaked, step 3 is the one that ends the leak.
+Don't leave step 3 for later. While any client still lists the old secret, whoever holds that secret can pose as the server to that client, read what it says when it connects, and turn it away as replaced each time it dials. If the old secret is being changed because it leaked, step 3 is the one that ends the leak.
 
 Give it as `{module, function, arguments}`, or a function of no arguments, that returns the secret or the list: `secret: {System, :fetch_env!, ["RELAY_SECRET"]}`. Each process that proves with it calls it as it starts, so the child spec your supervisor holds, and prints in its reports, has no secret in it. A secret given as the value itself is in that child spec. `identity:` takes a function the same way.
 
@@ -191,7 +191,7 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `max_peers_per_address` | `max_peers` | A new connection from an address that has this many already is turned away (TCP and TLS; clients behind one NAT share an address) |
 | `max_handshakes` | 100 | A connection that hasn't proven itself yet, or whose client has not yet said `:here`, is turned away |
 | `handshake_timeout` | 10 s | A connection still not proven, or proven and with no `:here` from its client, is closed |
-| `max_calls` | 100 | A call from the other side is answered `:busy`; its caller is given `{:remote, :busy}` |
+| `max_calls` | 100 | A call from the other side is answered `:busy`; its caller is given `{:remote, :busy}`. Per connection: as one connection of an id ends and the next comes up, the old one's handlers can briefly run beside the new one's |
 | `max_call_bytes` | 16 MB, or `max_frame_bytes` if that is more | A call from the other side is answered `:busy` while the calls running hold this many bytes (as they came on the wire); its caller is given `{:remote, :busy}`. At least `max_frame_bytes` |
 | `max_casts` | 1,000 | Your `cast/3` returns `:busy`; a peer that ignores it is closed |
 | `max_cast_bytes` | 16 MB, or `max_frame_bytes` if that is more | Your `cast/3` returns `:busy` (one bigger than it all is `{:invalid, :too_big}`); a peer that ignores it is closed |

@@ -1642,7 +1642,7 @@ defmodule Hermetic.HandshakeModelTest do
       assert is_binary(mac)
     end
 
-    test "rotation_old_secret_cannot_stop (an attack): and stops that client for good" do
+    test "rotation_old_secret_cannot_stop (an attack): and sends that client away" do
       {{client, _}, _} =
         pair(
           <<>>,

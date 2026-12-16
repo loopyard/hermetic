@@ -479,8 +479,8 @@ The client:
 8. Reads and decodes the answer. `{:ready, payload, proof}`: checks the
    proof, decodes the payload, checks the window.
    `{:refused, :replaced, proof}` with a proof that holds: this
-   run stops for good and never dials again; with one that doesn't, or
-   bare, it is a failed dial. `{:refused, atom}`: a failed dial.
+   run is `:replaced`, and waits and dials again as after any drop; with
+   one that doesn't, or bare, it is a failed dial. `{:refused, atom}`: a failed dial.
 
 On any failure the side closes the connection. Only the server sends a
 refusal first. Each read waits at most 5 seconds, and the server allows
@@ -644,12 +644,14 @@ counts as hearing from the other side; nothing heard for `dead_after_ms`
 (45 s), checked at each heartbeat, closes the connection. A peer in
 another language that answers every ping stays up.
 
-### `:replaced` ends a client for good, under proof
+### `:replaced` sends a client away, under proof
 
 When a newer connection says `:here` under the same id, the server
 sends the old one `{:replaced, proof}`, then reads and drops whatever
-comes for `linger` (1 s), and closes. A client whose proof holds stops
-and never dials again. One whose proof doesn't hold closes the
+comes for `linger` (1 s), and closes. A client whose proof holds is
+`:replaced`: it waits, as after any drop, and dials again with the same
+`instance`, which the server refuses with `{:refused, :replaced, proof}`
+while the id is held. One whose proof doesn't hold closes the
 connection and dials again. A server that is sent `{:replaced, _}`
 closes the connection as `:not_an_envelope`.
 

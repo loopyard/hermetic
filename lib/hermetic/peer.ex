@@ -44,8 +44,9 @@ defmodule Hermetic.Peer do
   #                        {:ack, seq}
   #                        {:ping | :pong, sent, handled}
   #     server -> client   {:replaced, proof} (another connection took this identity;
-  #                        the client stops reconnecting; one that missed
-  #                        this and dials again is refused :replaced, known
+  #                        the client backs off and dials again as the same
+  #                        run, which is refused :replaced while the id is
+  #                        held, as is one that missed this; known
   #                        by `instance`, random for each run of a client:
   #                        {:refused, :replaced, proof}, believed only
   #                        under the server's proof)

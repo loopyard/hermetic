@@ -121,10 +121,10 @@ defmodule Hermetic.Watch do
     {:noreply, attach(%{state | pid: nil, mref: nil}, pid)}
   end
 
-  # The peer is gone: `:down`, unless it was `:replaced`, which a peer
-  # never comes back from and says last. Watched by name, the next
-  # process to take the name is watched; by pid, there is no next one,
-  # and the watch is over.
+  # The peer is gone: `:down`, unless the last word was `:replaced`,
+  # which says down already. Watched by name, the next process to take
+  # the name is watched; by pid, there is no next one, and the watch is
+  # over.
   def handle_info({:DOWN, mref, :process, _, _}, %{mref: mref} = state) do
     state = %{state | pid: nil, mref: nil}
     state = if state.last == :replaced, do: state, else: tell(state, :down)

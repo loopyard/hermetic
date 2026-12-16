@@ -12,6 +12,12 @@ The frames, the handshake and the revision are unchanged (#68, #69, #74). A peer
 - The writer sends small frames that wait behind one another in one write (#69): up to 64 frames of 16 KB or less, at most 64 KB in all. A big frame or a flush behind them is done in its turn, in order. Small casts from 50 callers went from 71-112k/s to 90-176k/s.
 - The plain-data check (`plain?/2`) walks maps by their iterator and tuples by index, without building lists of them (#74), about twice as fast. Its Lean law now proves it ends on every term by induction on the term, with no call-depth bound.
 - What can be seen: a message that is not plain data is `{:error, {:invalid, :not_plain}}` even when the peer is down (it was `:disconnected`); `[:hermetic, :call, :stop]` says `:ok` for every reply that came, and one its caller can't decode is then a `[:hermetic, :refused]` event with `what: :reply` and `reason: :undecodable`; a call that is not plain data, or can't be decoded, takes a handler's slot until its task finds so, so at `max_calls:` it is answered `{:remote, :busy}` rather than `:refused`; a cast that is refused is a `[:hermetic, :refused]` event when its turn in the inbox comes, not when it arrives.
+### A replaced client stands by; `max_calls` is per connection (no wire change)
+
+The bytes on the wire are unchanged, and so is the revision.
+
+- A client told `:replaced` no longer stops dialing for good (#44). It waits, as after any drop, and dials again as the same run; the listener turns it away while the newer connection holds its id, and it comes up by itself once the id is free. Two machines with one id settle as one up and one waiting, and a rolling deploy's old release no longer needs a restart to recover if the new one goes. Why this and not an exit or first-wins: `docs/spec.md` F6.
+- `max_calls:` is documented as a bound per connection (#66): a server peer killed outright has its handlers killed just after it, so a reconnect of the same id can briefly run its own beside them. The stress test now counts handlers per connection.
 
 ### Identity: a client names its server, and a server's certificate lasts 30 days (no wire change)
 
