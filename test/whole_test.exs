@@ -312,7 +312,8 @@ defmodule Hermetic.WholeTest do
     end
   end
 
-  # Sleeps as long as a {:slow_authenticate, ms} command said, once.
+  # Sleeps as long as a {:slow_authenticate, ms} command said, once: an
+  # authenticate that is slow, not a wait.
   defp slow_authenticate(tab) do
     case :ets.take(tab, :slow_authenticate) do
       [{:slow_authenticate, ms} | _] -> Process.sleep(ms)
@@ -702,6 +703,7 @@ defmodule Hermetic.WholeTest do
         end
 
       true ->
+        # Polling until a client is up again, or the deadline.
         Process.sleep(5)
         settle(state, live, deadline, tried)
     end

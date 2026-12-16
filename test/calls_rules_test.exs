@@ -1,4 +1,4 @@
-defmodule Hermetic.CallsTest do
+defmodule Hermetic.CallsRulesTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
