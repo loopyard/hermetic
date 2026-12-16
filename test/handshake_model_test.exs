@@ -547,11 +547,14 @@ defmodule Hermetic.HandshakeModelTest do
           real_server(%{}, secret: @secret, versions: [3])
         )
 
-      assert {{:error, {:refused, :no_common_version}},
-              {:refuse, {:refused, :no_common_version}, :no_common_version}} = results
+      # The server says the versions it speaks, so the client can say
+      # which end to upgrade; nothing proves that.
+      assert {{:error, {:no_common_version, [3], hint}},
+              {:refuse, {:refused, :no_common_version, <<3::32>>}, :no_common_version}} = results
 
+      assert hint =~ "this side speaks 1, 2, the server speaks 3. This side is the older"
       assert [{:hello, <<5::32>>, "demo", _, _, _}] = frames.client
-      assert [{:refused, :no_common_version}] = frames.server
+      assert [{:refused, :no_common_version, <<3::32>>}] = frames.server
     end
 
     test "a client with a list proves with the secret that verified the welcome" do

@@ -229,6 +229,7 @@ Hermetic.call(Coffee.HQ, {:charge, card, self()})     # {:error, {:invalid, :not
 | The other side has no clause for it | `{:error, :not_understood}` | No: it did not run, and won't |
 | The other side turned it down | `{:error, :refused}` | No |
 | The other side was running all the calls it takes | `{:error, {:remote, :busy}}` | Yes, if you take its word |
+| It ran, and its reply names an atom this side's code doesn't have | `{:error, :reply_not_understood}` | No: it ran |
 
 ### A cast is acknowledged, or handed back
 
@@ -340,6 +341,19 @@ Hermetic used to take a contract that listed every field's type and size and che
 ### An older peer doesn't have your newer message
 
 Add a clause on one side and deploy it first. The two still connect and everything they both have still works. A call the other side has no clause for returns `{:error, :not_understood}`; a cast it has no clause for is dropped there, and the sender isn't told. You find out when you send it, not when you connect. When that isn't good enough, raise the version and branch on `peer.version`. [docs/evolving.md](docs/evolving.md) shows both.
+
+The same goes for a new atom. The older side's code has never loaded `:refund`, so it can't even decode `{:refund, order}`. Each message travels as bytes of its own, so only that one fails: the call is `{:error, :not_understood}`, the cast is dropped, and every other call on the connection carries on. A reply naming an atom the caller has never loaded is `{:error, :reply_not_understood}`: it ran, and only its answer is lost. A hello is different, because nothing is up yet: a server that can't decode a client's hello refuses it, and the client logs a warning that says which end to upgrade. Put new values in a hello as strings.
+
+### A call can overtake a cast sent before it
+
+Casts are handled one at a time, in the order they were sent. Calls are not in that queue: each runs as soon as it arrives, in a process of its own. So this can read the old value:
+
+```elixir
+:ok = Hermetic.cast(hq, {:set_price, :latte, 450})
+{:ok, price} = Hermetic.call(hq, {:price, :latte})  # can still be the price from before
+```
+
+Everything one process sends leaves in order. A call can still run before a cast it followed has been handled. When a call must see the casts before it, wait for them first: `:ok = Hermetic.sync(hq)` returns once the other side has handled every cast sent so far.
 
 ### One connection has a speed limit
 

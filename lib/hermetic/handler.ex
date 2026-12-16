@@ -29,6 +29,14 @@ defmodule Hermetic.Handler do
   So an older side simply does not understand a newer side's new message,
   and says so.
 
+  The same holds for a message naming an atom this side's code has never
+  loaded, which can't be decoded here at all: a call is answered
+  `{:error, :not_understood}`, a cast is dropped, and each is a
+  `[:hermetic, :refused]` event with `reason: :undecodable`. Each message
+  travels as bytes of its own, so only that message fails and the
+  connection stays up. A reply this side can't decode is
+  `{:error, :reply_not_understood}` to its caller.
+
   That holds for the `FunctionClauseError` of `handle_call/2` or
   `handle_cast/2` itself. One raised by a function they call is a failure
   of the handler like any other: the caller gets `{:error, :raised}`.
@@ -53,6 +61,15 @@ defmodule Hermetic.Handler do
   run one at a time, in the order they were sent. Nothing is kept between
   one message and the next: a handler that needs to remember sends the
   message to a process of yours that does.
+
+  ## A call doesn't wait for the casts before it
+
+  Casts wait their turn; calls don't. A call starts as soon as it
+  arrives, so it can run before a cast that the same process sent just
+  before it has been handled, unlike two messages to one `GenServer`.
+  A caller that needs the call to see those casts calls
+  `Hermetic.sync/2` first: it returns once every cast sent so far has
+  been handled.
 
   ## The peer
 

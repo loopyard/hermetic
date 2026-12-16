@@ -119,7 +119,7 @@ The two sides must say the same `protocol:`. The server picks the highest versio
 | A client sees | When |
 |---|---|
 | `:wrong_protocol` | the listener's `protocol:` is another name |
-| `:no_common_version` | the two lists share no number |
+| `{:no_common_version, theirs, hint}`, and a warning in its log | the two lists share no number; `theirs` is the listener's list, and the warning says which end to upgrade |
 | `:handshake` | this client is on revision 4 or before, and the listener on 5 |
 | `:not_a_hello` | this client is on revision 5, and the listener on 4 or before |
 | `{:no_common_revision, theirs, hint}`, and a warning in its log | both ends are on revision 5 or later, and share none (see "After revision 5") |
@@ -156,9 +156,10 @@ Everything else is yours to check, in the guards and bodies of your clauses:
 | `{:error, :no_route}` | `{:error, :not_understood}` |
 | `{:error, :not_shared}` | gone; see above |
 | `{:error, {:invalid, reason}}` with a field's reason | `{:invalid, :not_plain}` or `{:invalid, :too_big}` |
-| `Hermetic.info/1`: `contract:`, `shared:` | `protocol:`, `version:` |
-| Telemetry metadata `:shared` | `:version` |
-| `[:hermetic, :refused]` reasons | `:not_plain`, `:not_understood`, `:no_handler` |
+| `Hermetic.info/1`: `contract:`, `shared:` | `protocol:`, `version:`, and `revision:`, the revision of the wire |
+| Telemetry metadata `:shared` | `:version` and `:revision` |
+| `[:hermetic, :refused]` reasons | `:not_plain`, `:undecodable`, `:not_understood`, `:no_handler`; `what:` may be `:reply` too |
+| `{:error, :interrupted}`, and the connection closed as `:not_a_term`, for a call, cast or reply naming an atom the receiver never loaded | `:not_understood` for a call, a dropped cast, `{:error, :reply_not_understood}` for a reply; the connection stays up (see 7) |
 | `Hermetic.Contract`, `Hermetic.Router`, `Hermetic.Codec.valid?/2` | deleted |
 
 ### 5. Changing the protocol later
@@ -178,9 +179,30 @@ Each side now tells the other the largest frame it reads, and a sender keeps to 
 
 So `{:invalid, :too_big}` can now come back from `call/3` too, and from a `cast/3` that is within `max_cast_bytes`.
 
+### 7. A new atom fails one message, not the connection
+
+A BEAM decodes only atoms it has already loaded. Before, a call, a cast or a reply that named an atom the other side's code had never loaded could not be decoded at all: the connection closed as `:not_a_term` (logged at debug), every call waiting on it was told `:interrupted`, and every cast not yet acknowledged was handed back. With two builds deployed at different times, a runner on the older build would reconnect in a loop. Now each message and each reply travels as bytes of its own inside its frame, and only that one fails:
+
+| The older side is sent | Was | Now |
+|---|---|---|
+| a call `{:refund, order}`, `:refund` never loaded there | the connection closed | the caller gets `{:error, :not_understood}`, as for a call with no clause |
+| a cast naming such an atom | the connection closed, casts handed back | dropped and acknowledged in its turn, a `[:hermetic, :refused]` event with reason `:undecodable` |
+| a reply naming such an atom | the connection closed, the caller told `:interrupted` | the caller gets `{:error, :reply_not_understood}`: the call ran, and only its answer is lost |
+| a hello naming such an atom | refused `:not_a_term`, the client retrying at debug | the same refusal; the client warns, once, that the server is the older |
+
+Nothing to change in the handlers. Code that matches on a call's result may want a clause for `{:error, :reply_not_understood}`, and a hello is safest with new values as strings: a hello is the one thing that can't fail alone, because nothing is up yet.
+
+### 8. A refusal no redial fixes is a warning
+
+A client refused for no version in common, another protocol, a proof or hello the server won't take, or a hello one side can't decode used to log each dial at debug. It now logs once, as a warning, which says what to do, and again only after it has been up. A listener with no version in common now says its own list, `{:refused, :no_common_version, versions}`, so the warning says which end is the older:
+
+```text
+hermetic: runner: could not connect: no version in common: this side speaks 1, the server speaks 2, 3. This side is the older: upgrade it, or the two will never connect.
+```
+
 ## After revision 5: the next change to the wire
 
-No build speaks a revision after 5 yet. When one does, it will speak 5 as well, and this is what an upgrade looks like then:
+No build speaks a revision after 5 yet. When one does, it will speak 5 as well, and this is what an upgrade looks like then. Each peer keeps the revision its connection picked (`revision:` in `Hermetic.info/1` and in telemetry), so `Hermetic.connections/2` shows which runners are still on the older one:
 
 1. Upgrade either end first. The upgraded end says it speaks 5 and 6, the other says 5, and they go on at 5.
 2. Upgrade the other end. Both say 5 and 6, and each connection made from then on is at 6.

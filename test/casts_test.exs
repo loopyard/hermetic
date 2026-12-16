@@ -81,11 +81,11 @@ defmodule Hermetic.CastsTest do
     s
   end
 
-  defp put(s, term), do: :ok = :gen_tcp.send(s, :erlang.term_to_binary(term))
+  defp put(s, term), do: :ok = :gen_tcp.send(s, Hermetic.Codec.frame(term))
 
   defp get(s, timeout \\ 2_000) do
     case :gen_tcp.recv(s, 0, timeout) do
-      {:ok, frame} -> :erlang.binary_to_term(frame)
+      {:ok, frame} -> Hermetic.Test.Wire.term(frame)
       {:error, reason} -> {:error, reason}
     end
   end

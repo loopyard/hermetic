@@ -407,6 +407,7 @@ defmodule Hermetic.Conformance.Core do
       version: 1,
       their_hello: %{},
       window: {1_000, 1_000_000},
+      revision: 5,
       max_frame_bytes: 1_048_576,
       id: :an_id,
       assigns: %{}

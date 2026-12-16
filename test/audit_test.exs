@@ -47,7 +47,7 @@ defmodule Hermetic.AuditTest do
 
   defp drain(s, acc) do
     case :gen_tcp.recv(s, 0, 500) do
-      {:ok, frame} -> drain(s, [:erlang.binary_to_term(frame) | acc])
+      {:ok, frame} -> drain(s, [Hermetic.Test.Wire.term(frame) | acc])
       {:error, _} -> Enum.reverse(acc)
     end
   end
@@ -121,7 +121,7 @@ defmodule Hermetic.AuditTest do
          {:ok, ready} <- :gen_tcp.recv(s, 0, 2_000),
          :ok <- :gen_tcp.send(c, ready) do
       frame = if rem(n, 2) == 1, do: :replaced, else: {:replaced, :crypto.strong_rand_bytes(32)}
-      :gen_tcp.send(c, :erlang.term_to_binary(frame))
+      :gen_tcp.send(c, Hermetic.Codec.frame(frame))
       send(test, {:injected, n})
     end
 
@@ -144,7 +144,7 @@ defmodule Hermetic.AuditTest do
          {:ok, _proof} <- :gen_tcp.recv(c, 0, 2_000) do
       for frame <- [{:refused, :replaced}, {:refused, :replaced, :crypto.strong_rand_bytes(32)}],
           rem(n, 2) == rem(if(tuple_size(frame) == 2, do: 1, else: 0), 2),
-          do: :gen_tcp.send(c, :erlang.term_to_binary(frame))
+          do: :gen_tcp.send(c, Hermetic.Codec.frame(frame))
 
       send(test, {:meddled, n})
     end

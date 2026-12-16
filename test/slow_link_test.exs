@@ -166,7 +166,7 @@ defmodule Hermetic.SlowLinkTest do
   defp frames(<<>>), do: []
 
   defp frames(<<n::32, frame::binary-size(n), rest::binary>>),
-    do: [:erlang.binary_to_term(frame) | frames(rest)]
+    do: [Hermetic.Test.Wire.term(frame) | frames(rest)]
 
   # Asked until it says so, each time a round trip to it.
   defp up(peer) do

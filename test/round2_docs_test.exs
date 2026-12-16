@@ -606,7 +606,7 @@ defmodule Hermetic.Round2DocsTest do
   defp fake(s, reasons) do
     receive do
       {:tcp, ^s, frame} ->
-        case :erlang.binary_to_term(frame) do
+        case Hermetic.Test.Wire.term(frame) do
           {:call, ref, _, _left} ->
             [reason | rest] = reasons
             :ok = Wire.send_term(s, {:fail, ref, reason})
@@ -629,6 +629,6 @@ defmodule Hermetic.Round2DocsTest do
   # Writes an envelope on the client's own socket, by hand.
   defp send_raw_over(client, envelope) do
     %{transport: t} = :sys.get_state(client)
-    :ok = Hermetic.Transport.send(t, :erlang.term_to_binary(envelope))
+    :ok = Hermetic.Transport.send(t, Hermetic.Codec.frame(envelope))
   end
 end

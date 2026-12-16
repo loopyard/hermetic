@@ -67,14 +67,14 @@ defmodule HermeticTest do
   defp raw(port, opts \\ []), do: Hermetic.Test.Wire.handshake(port, opts)
 
   defp ask(s, term) do
-    :ok = :gen_tcp.send(s, :erlang.term_to_binary(term))
+    :ok = :gen_tcp.send(s, Hermetic.Codec.frame(term))
     answer(s)
   end
 
   defp answer(s) do
     case :gen_tcp.recv(s, 0, 1_000) do
       {:ok, frame} ->
-        term = :erlang.binary_to_term(frame)
+        term = Hermetic.Test.Wire.term(frame)
         if Hermetic.Test.Wire.unasked?(term), do: answer(s), else: term
 
       error ->
@@ -375,7 +375,7 @@ defmodule HermeticTest do
       on_exit(fn -> :telemetry.detach(id) end)
 
       {_, port, _} = listen(versions: [2, 3])
-      assert {_, {:refused, :no_common_version}} = raw(port, versions: [1, 4])
+      assert {_, {:refused, :no_common_version, <<2::32, 3::32>>}} = raw(port, versions: [1, 4])
       assert_receive {:refused, :hello, :no_common_version}
       assert {_, {:refused, :wrong_protocol}} = raw(port, protocol: "other", versions: [2])
       assert_receive {:refused, :hello, :wrong_protocol}

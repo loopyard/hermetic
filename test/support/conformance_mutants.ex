@@ -203,7 +203,7 @@ defmodule Hermetic.Conformance.Mutants do
     defdelegate phase(core), to: Hermetic.Peer.Core
 
     def handle(%{arriving: true, status: :down} = core, {:armed, now}) do
-      {core, asks} = Hermetic.Peer.Core.handle(core, {:data, Hermetic.Codec.encode(:here), now})
+      {core, asks} = Hermetic.Peer.Core.handle(core, {:data, Hermetic.Codec.frame(:here), now})
       {core, up} = Hermetic.Peer.Core.handle(core, {:registered, :ok, now})
       {core, (asks -- [:register]) ++ up}
     end
@@ -230,7 +230,7 @@ defmodule Hermetic.Conformance.Mutants do
     def handle(%{status: :up, running: running} = core, {:answer, handler, frame, _} = event)
         when not is_map_key(running.handlers, handler) do
       {next, effects} = Hermetic.Peer.Core.handle(core, event)
-      {next, effects ++ [{:send, frame, Hermetic.Codec.encode(frame)}]}
+      {next, effects ++ [{:send, frame, Hermetic.Codec.frame(frame)}]}
     end
 
     def handle(core, event), do: Hermetic.Peer.Core.handle(core, event)

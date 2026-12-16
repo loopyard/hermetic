@@ -495,7 +495,7 @@ defmodule Hermetic.WireTest do
       port = deaf_server()
       blob = blob(1_500_000)
 
-      frame = byte_size(Hermetic.Codec.encode({:cast, 1, blob}))
+      frame = byte_size(Hermetic.Codec.frame({:cast, 1, blob}))
 
       c =
         connect(port,
