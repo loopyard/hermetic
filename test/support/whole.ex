@@ -166,6 +166,13 @@ defmodule Hermetic.Test.Whole.Ledger do
         {:error, reason} when reason in @never_sent and ran? ->
           "#{what} said #{inspect(reason)} (never sent / not run) but its handler ran (C3)"
 
+        # The other side's max_calls were running: answered, and not run.
+        {:error, {:remote, :busy}} when ran? ->
+          "#{what} said {:remote, :busy} (not run, on the other side's word) but its handler ran (C3)"
+
+        {:error, {:remote, :busy}} ->
+          nil
+
         {:error, reason} when reason in [:raised, :bad_reply] and not ran? ->
           "#{what} said #{inspect(reason)} (it ran, and failed) but its handler never ran"
 
