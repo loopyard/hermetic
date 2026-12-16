@@ -37,8 +37,11 @@ defmodule Hermetic.Telemetry do
       (both native time units). Metadata: `:name`, `:role`, `:id`,
       `:version`, `:message` (its name: the atom it is, or the atom its
       tuple starts with, or nil), `:telemetry_span_context`, and on stop
-      `:result` (`:ok`, or the error the caller was given; `:caller_gone`
-      when the caller went before it). A call refused before it is sent
+      `:result` (`:ok` when a reply came, or the error the caller was
+      given; `:caller_gone` when the caller went before it). The caller
+      decodes the reply after this; one it can't decode is a
+      `[:hermetic, :refused]` event with `what: :reply`, and is
+      `{:error, :reply_not_understood}` to it. A call refused before it is sent
       (`:busy`, `:disconnected`, invalid) has no events.
       There is no `:exception`: a call does not raise.
     * `[:hermetic, :cast, :unacknowledged]`: a connection ended with casts

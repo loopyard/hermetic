@@ -695,13 +695,19 @@ defmodule Hermetic.WireDocTest do
     {client, _} = up(:client)
 
     {client, effects} =
-      Core.handle(client, {:request, caller(), {:call, {:echo, "hi"}, 5_000}, 0})
+      Core.handle(client, {:request, caller(), {:call, Codec.encode({:echo, "hi"}), 5_000}, 0})
 
-    assert [{{:call, 0, {:echo, "hi"}, 5_000}, call}] = sent(effects)
+    # The message is handed over as its bytes (`Hermetic.call/3` encodes
+    # it), and goes in the frame as they are.
+    assert [{{:call, 0, message, 5_000}, call}] = sent(effects)
+    assert message == Codec.encode({:echo, "hi"})
     assert hex(call) == on_page["frame.call"]
 
-    {_client, effects} = Core.handle(client, {:request, caller(), {:cast, {:note, 7}, 1_000}, 0})
-    assert [{{:cast, 1, {:note, 7}}, cast}] = sent(effects)
+    {_client, effects} =
+      Core.handle(client, {:request, caller(), {:cast, Codec.encode({:note, 7}), 1_000}, 0})
+
+    assert [{{:cast, 1, message}, cast}] = sent(effects)
+    assert message == Codec.encode({:note, 7})
     assert hex(cast) == on_page["frame.cast"]
 
     # What the page says of their sizes.
@@ -711,11 +717,14 @@ defmodule Hermetic.WireDocTest do
     {server, _} = up(:server)
     {server, effects} = Core.handle(server, {:data, call, 0})
 
-    assert [{:start_handler, _, 0, :echo, {:echo, "hi"}}] =
+    # Handed on as the bytes they came as, to decode where they are run.
+    assert [{:start_handler, _, 0, :echo, message}] =
              for({:start_handler, _, _, _, _} = e <- effects, do: e)
 
+    assert message == Codec.encode({:echo, "hi"})
+
     {_server, effects} = Core.handle(server, {:data, cast, 0})
-    assert {:inbox, {:cast, 1, {:note, 7}}} in effects
+    assert {:inbox, {:cast, 1, Codec.encode({:note, 7})}} in effects
   end
 
   test "every frame on the page is one the core sends, and one it takes without closing" do
@@ -729,7 +738,7 @@ defmodule Hermetic.WireDocTest do
     made = [{:here, sent(effects)}]
 
     {client, effects} =
-      Core.handle(client, {:request, caller(), {:call, {:echo, "hi"}, 5_000}, 0})
+      Core.handle(client, {:request, caller(), {:call, Codec.encode({:echo, "hi"}), 5_000}, 0})
 
     made = [{:call, sent(effects)} | made]
     {_, effects} = Core.handle(client, {:call_timeout, 0})
@@ -744,7 +753,8 @@ defmodule Hermetic.WireDocTest do
     made = [{:pong, sent(effects)} | made]
     {server, _} = Core.handle(server, data({:call, 0, {:echo, "hi"}, 5_000}))
     {server, busy} = Core.handle(server, data({:call, 1, {:echo, "hi"}, 5_000}))
-    {server, refused} = Core.handle(server, data({:call, 2, {:echo, self()}, 5_000}))
+    # A number said before is refused.
+    {server, refused} = Core.handle(server, data({:call, 0, {:echo, "hi"}, 5_000}))
     {_server, timeout} = Core.handle(server, {:handler_timeout, 0})
 
     {_, no_handler} =
@@ -817,7 +827,10 @@ defmodule Hermetic.WireDocTest do
 
   defp take(:client, {kind, 0, _} = envelope) when kind in [:reply, :fail] do
     {client, _} = up(:client)
-    {client, _} = Core.handle(client, {:request, caller(), {:call, {:echo, "hi"}, 5_000}, 0})
+
+    {client, _} =
+      Core.handle(client, {:request, caller(), {:call, Codec.encode({:echo, "hi"}), 5_000}, 0})
+
     {_, effects} = Core.handle(client, data(envelope))
     assert [{:reply, _, _}] = for({:reply, _, _} = e <- effects, do: e)
     effects

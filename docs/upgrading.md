@@ -1,6 +1,20 @@
 # Upgrading
 
-For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part is what changed since revision 5 without changing the wire; then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first parts are what changed since revision 5 without changing the wire; then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+
+## Big messages cost their own process (no wire change)
+
+The wire is unchanged: upgrade either end first ([#68](https://github.com/loopyard/hermetic/issues/68), [#69](https://github.com/loopyard/hermetic/issues/69), [#74](https://github.com/loopyard/hermetic/issues/74)). Nothing to change in your code. What moved: a message is checked and encoded in the process that calls `Hermetic.call/3` or `cast/3`, a call's message is decoded in its handler's process and its reply encoded there, a cast is decoded in the inbox, and a reply in its caller. The connection's process only frames bytes and keeps its limits, so one big message no longer holds up every other call on the connection, nor its heartbeats.
+
+| Before | Now |
+|---|---|
+| `Hermetic.call(down_peer, %{pid: self()})` was `{:error, :disconnected}` | `{:error, {:invalid, :not_plain}}`: the message is checked before the peer is asked |
+| A reply the caller can't decode was `result: :reply_not_understood` in `[:hermetic, :call, :stop]` | `result: :ok` there (a reply came); the caller then gets `{:error, :reply_not_understood}` and the connection a `[:hermetic, :refused]` event with `what: :reply`, as before |
+| A call that was not plain data, or did not decode, was answered at once and took no handler slot | It takes a slot until its handler's process finds so, and is answered `:refused` or `:not_understood` then; at `max_calls:` it is answered busy, like any call |
+| A refused cast was a `[:hermetic, :refused]` event as it arrived | The event comes when the cast's turn in the inbox comes |
+| Each small frame was its own write | Small frames waiting behind one another go in one write |
+
+If you call the connection's process with `GenServer.call/3` yourself rather than through `Hermetic`, don't: a call or cast handed to it as a term, not as the bytes `Hermetic` makes, is answered `{:error, {:invalid, :not_plain}}` and never sent.
 
 ## Identity: clients name their server, server certificates last 30 days (no wire change)
 

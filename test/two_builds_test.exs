@@ -162,7 +162,12 @@ defmodule Hermetic.TwoBuildsTest do
     assert_receive {:hermetic, ^ref, :up}, 5_000
 
     # It ran there; only its answer is lost here. The connection stays.
+    # The caller decodes its reply, and says back to the connection that
+    # it could not: a refusal, as one decoded there would have been.
+    events = attach([[:hermetic, :refused]])
+    on_exit(fn -> :telemetry.detach(events) end)
     assert {:error, :reply_not_understood} = Hermetic.call(client, :give)
+    assert_receive {:event, [:hermetic, :refused], %{what: :reply, reason: :undecodable}}, 2_000
     assert {:ok, {:known, 1}} = Hermetic.call(client, {:known, 1})
     assert {:ok, %{status: :up, connections: 1, revision: 5}} = Hermetic.info(client)
 

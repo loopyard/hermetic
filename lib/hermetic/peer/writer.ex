@@ -11,6 +11,12 @@ defmodule Hermetic.Peer.Writer do
   # still cut off. The bytes are those `packet: 4` would have written.
   # Over a link that carries whole frames, a frame is one write.
   #
+  # Small frames that wait behind one another (replies, acks and casts
+  # under load) go in one write over a link that streams: at most
+  # @batch_frames of them, of at most @small bytes each and @slice bytes
+  # in all. Only those that come next, in order, are taken: a big frame
+  # or a flush behind them ends the batch and is done in its turn.
+  #
   # It says how far it has got (`{:written, self(), bytes}`, bytes of
   # frames, not of lengths) every @report_bytes and whenever it runs out.
   # A write that fails (the socket closed, or `send_timeout:` passed, which
@@ -24,6 +30,9 @@ defmodule Hermetic.Peer.Writer do
   @slice 65_536
   # How often it says how far it has got while it has more to write.
   @report_bytes 65_536
+  # Frames written together, and how big each may be to join.
+  @small 16_384
+  @batch_frames 64
 
   @doc false
   @spec child_spec({Transport.t(), pid(), boolean(), timeout()}) :: Supervisor.child_spec()
@@ -53,6 +62,9 @@ defmodule Hermetic.Peer.Writer do
   def init({t, owner, stream?}), do: {:ok, %{t: t, owner: owner, stream?: stream?, done: 0}}
 
   @impl true
+  def handle_cast({:write, bytes}, %{stream?: true} = state) when byte_size(bytes) <= @small,
+    do: batch(state, [[Frames.header(byte_size(bytes)), bytes]], byte_size(bytes), 1)
+
   def handle_cast({:write, bytes}, state) do
     case write_frame(state, bytes) do
       {:ok, state} ->
@@ -75,6 +87,41 @@ defmodule Hermetic.Peer.Writer do
     state = report(state)
     send(state.owner, {:flushed, self(), ref})
     {:noreply, state}
+  end
+
+  # More small frames, if they are next in the mailbox; then one write of
+  # them all (`acc` is newest first). Whatever else is next is handled as
+  # it would have been, after the write.
+  defp batch(state, acc, n, k) when k < @batch_frames and n < @slice do
+    receive do
+      {:"$gen_cast", {:write, bytes}} when byte_size(bytes) <= @small ->
+        batch(
+          state,
+          [[Frames.header(byte_size(bytes)), bytes] | acc],
+          n + byte_size(bytes),
+          k + 1
+        )
+
+      {:"$gen_cast", next} ->
+        with {:noreply, state, _} <- write_batch(state, acc, n), do: handle_cast(next, state)
+    after
+      0 -> write_batch(state, acc, n)
+    end
+  end
+
+  defp batch(state, acc, n, _k), do: write_batch(state, acc, n)
+
+  defp write_batch(state, acc, n) do
+    case Transport.send(state.t, :lists.reverse(acc)) do
+      :ok ->
+        state = %{state | done: state.done + n}
+        state = if state.done >= @report_bytes, do: report(state), else: state
+        {:noreply, state, 0}
+
+      {:error, reason} ->
+        send(state.owner, {:hermetic_send_failed, state.t, reason})
+        {:stop, :normal, state}
+    end
   end
 
   @impl true

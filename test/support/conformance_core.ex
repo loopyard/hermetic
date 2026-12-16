@@ -296,7 +296,7 @@ defmodule Hermetic.Conformance.Core do
       end
 
     time = if before["expired"][c], do: @later + 1, else: 0
-    {acc, _} = step(acc, p, {:request, {c, :tag}, {:call, {ask(p), n(c)}, by}, time}, c)
+    {acc, _} = step(acc, p, {:request, {c, :tag}, {:call, bytes({ask(p), n(c)}), by}, time}, c)
     {:ok, acc}
   end
 
@@ -324,7 +324,9 @@ defmodule Hermetic.Conformance.Core do
 
         acc =
           Enum.reduce(effects, acc, fn
-            {:start_handler, handler, _ref, _name, {_ask, n}}, acc ->
+            {:start_handler, handler, _ref, _name, bytes}, acc ->
+              {_ask, n} = :erlang.binary_to_term(bytes)
+
               %{acc | handlers: Map.put(acc.handlers, "c#{n}", {p, handler})}
 
             _, acc ->
@@ -347,7 +349,7 @@ defmodule Hermetic.Conformance.Core do
     handler(acc, c, fn handler ->
       case before["hRes"][c] do
         "reply" ->
-          {:answer, handler, {:reply, ref, {:ok, n(c)}}, nil}
+          {:answer, handler, {:reply, ref, bytes({:ok, n(c)})}, nil}
 
         "raised" ->
           complaint = {:call, :ask, :raised, {:error, %RuntimeError{message: "no"}, []}}
@@ -452,9 +454,19 @@ defmodule Hermetic.Conformance.Core do
   defp frame(:ready, _about), do: %{"t" => "ready"}
   defp frame(:here, _about), do: %{"t" => "here"}
   defp frame({:replaced, _proof}, _about), do: %{"t" => "replaced"}
-  defp frame({:call, ref, {_ask, n}, _left}, _about), do: frame("call", ref, "c#{n}", "none")
+
+  defp frame({:call, ref, bytes, _left}, _about) do
+    {_ask, n} = :erlang.binary_to_term(bytes)
+    frame("call", ref, "c#{n}", "none")
+  end
+
   defp frame({:cancel, ref}, about), do: frame("cancel", ref, about, "none")
-  defp frame({:reply, ref, {:ok, n}}, _about), do: frame("ans", ref, "c#{n}", "reply")
+
+  defp frame({:reply, ref, bytes}, _about) do
+    {:ok, n} = :erlang.binary_to_term(bytes)
+    frame("ans", ref, "c#{n}", "reply")
+  end
+
   defp frame({:fail, ref, why}, about), do: frame("ans", ref, about, Atom.to_string(why))
   defp frame(t, ref, g, why), do: %{"t" => t, "ref" => ref, "g" => g, "why" => why}
 
@@ -471,7 +483,8 @@ defmodule Hermetic.Conformance.Core do
     code =
       for {c, answer, about} <- acc.replies do
         case answer do
-          {:ok, {:ok, n}} -> {c, :ok, "c#{n}"}
+          # A reply goes to its caller as its bytes.
+          {:reply, bytes} -> {c, :ok, "c#{elem(:erlang.binary_to_term(bytes), 1)}"}
           # The model has one busy: the code tells the other side's apart
           # from its own, which is what a caller is given, not the wire.
           {:error, {:remote, :busy}} -> {c, {:error, :busy}, about || c}
@@ -481,6 +494,10 @@ defmodule Hermetic.Conformance.Core do
 
     same("the callers answered", Enum.sort(model), Enum.sort(code), acc)
   end
+
+  # A message or reply as the bytes it is handed over and sent as
+  # (`Hermetic.Codec.say/1`).
+  defp bytes(term), do: :erlang.term_to_binary(term)
 
   defp answer("reply"), do: :ok
   defp answer("timeout_unsent"), do: {:error, :timeout}

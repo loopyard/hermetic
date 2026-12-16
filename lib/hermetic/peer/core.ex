@@ -16,8 +16,10 @@ defmodule Hermetic.Peer.Core do
   # It decides by the rules that were already data: `Hermetic.Calls` (the
   # calls this side waits on), `Hermetic.Running` (the calls it answers),
   # `Hermetic.Casts` (casts, each way), `Hermetic.Outbox` (what the writer
-  # holds) and `Hermetic.Backoff`; and it asks `Hermetic.Codec` what may be
-  # said: plain data, nothing else.
+  # holds) and `Hermetic.Backoff`. It never decodes a message or a reply,
+  # nor checks or encodes one: those are done where the message is (the
+  # caller, the handler's process, the inbox), and this frames bytes and
+  # holds them to every limit.
   #
   # ## Events
   #
@@ -56,7 +58,9 @@ defmodule Hermetic.Peer.Core do
   #   * `{:watch, from, pid}`: `Hermetic.watch/1`, for the process
   #     (`Hermetic.Watch`) that watches on a caller's behalf.
   #   * `{:request, from, request, now}`: a call, a cast or a sync
-  #     (`{:call, message, by}`, `{:cast, message, by}`, `{:sync, by}`).
+  #     (`{:call, bytes, by}`, `{:cast, bytes, by}`, `{:sync, by}`). A
+  #     message comes as its bytes, checked and encoded by its caller
+  #     (`Hermetic.Codec.say/1`); the connection frames them.
   #   * `{:data, bytes, now}`: a frame, as it came.
   #   * `{:progress, now}`: bytes of a frame not yet whole came: the link
   #     is moving, though no frame has ended on it.
@@ -66,6 +70,7 @@ defmodule Hermetic.Peer.Core do
   #   * `{:answer, handler, frame, complaint}`, `{:handler_down, handler}`:
   #     a handler of the other side's call ended.
   #   * `{:handled, seq, complaint}`, `{:inbox_exit, reason}`: the inbox.
+  #   * `{:refused, :reply, reason}`: a caller could not decode its reply.
   #   * `{:gone, tag}`: a process monitored under `tag` is gone.
   #
   # ## Effects
@@ -73,9 +78,10 @@ defmodule Hermetic.Peer.Core do
   # `{:send, envelope, bytes}`, `:outbox_over`, `{:reply, from, answer}`,
   # `{:start_timer, tag, ms}`, `{:cancel_timer, tag}`,
   # `{:monitor, tag, pid}`, `{:demonitor, tag}`,
-  # `{:start_handler, handler, ref, name, message}`,
-  # `{:kill_handler, handler}`, `{:inbox, {:cast, seq, message} | {:skip,
-  # seq}}`, `{:tell, pids, what}`, `:dial`, `{:handshake, link}`, `:arm`,
+  # `{:start_handler, handler, ref, name, bytes}`,
+  # `{:kill_handler, handler}`, `{:inbox, {:cast, seq, bytes} | {:skip,
+  # seq}}` (a message as the bytes it came as, decoded and checked by the
+  # process it is handed to), `{:tell, pids, what}`, `:dial`, `{:handshake, link}`, `:arm`,
   # `:open` (start the inbox and the writer), `:close`, `:kill_inbox`,
   # `:kill_writer`, `{:read_next, big?}`, `{:verify_replaced, mac}`,
   # `:prove_replaced`, `:register` (ask the listener for this connection's
@@ -596,48 +602,49 @@ defmodule Hermetic.Peer.Core do
   # peer's mailbox past it (behind a write to a peer that had stopped
   # reading) is not sent: its caller has been told :timeout and gone, and
   # the other side would run a call no one is waiting on.
-  defp on({:request, {caller, _tag} = from, {:call, message, by}, now}, core) do
+  #
+  # The message comes as its bytes (`Hermetic.Codec.say/1`), checked
+  # and encoded by its caller: this only frames them, and every limit is
+  # held to the frame it makes of them.
+  defp on({:request, {caller, _tag} = from, {:call, bytes, by}, now}, core)
+       when is_binary(bytes) do
     left = if by == :infinity, do: :infinity, else: by - now
 
-    case Codec.message(message) do
-      # Nothing left is late too (as for a sync): a call is never sent
-      # with no time for its handler to run in.
-      {:ok, _name} when left != :infinity and left <= 0 ->
-        reply(core, from, {:error, :timeout})
+    # Nothing left is late too (as for a sync): a call is never sent
+    # with no time for its handler to run in.
+    if left != :infinity and left <= 0 do
+      reply(core, from, {:error, :timeout})
+    else
+      # It carries what is left of its caller's time (nil: forever), so
+      # the other side stops its handler when no one waits any more.
+      with {:ok, ref} <- Calls.next(core.calls),
+           envelope = {:call, ref, bytes, if(left != :infinity, do: left)},
+           frame = Codec.encode(envelope),
+           :ok <- fits(core, byte_size(frame)),
+           true <- Outbox.room?(core.outbox, byte_size(frame)) do
+        core = push(core, envelope, frame)
+        timed? = left != :infinity
+        name = Codec.named(bytes)
 
-      {:ok, name} ->
-        # It carries what is left of its caller's time (nil: forever), so
-        # the other side stops its handler when no one waits any more.
-        with {:ok, ref} <- Calls.next(core.calls),
-             envelope = {:call, ref, message, if(left != :infinity, do: left)},
-             frame = Codec.frame(envelope),
-             :ok <- fits(core, byte_size(frame)),
-             true <- Outbox.room?(core.outbox, byte_size(frame)) do
-          core = push(core, envelope, frame)
-          timed? = left != :infinity
+        core =
+          if timed?, do: emit(core, {:start_timer, {:call_timeout, ref}, left}), else: core
 
-          core =
-            if timed?, do: emit(core, {:start_timer, {:call_timeout, ref}, left}), else: core
-
-          # A caller that goes before its answer comes (one waiting
-          # forever, say) is forgotten then, not when the connection ends.
-          who = {:call, ref}
-          core = emit(core, {:monitor, who, caller})
-          kept = {from, name, timed?, now}
-          core = %{core | calls: Calls.asked(core.calls, ref, who, kept)}
-          telemetry(core, :call_start, [name, ref, now])
-        else
-          # Bigger than any frame the other side reads: it could never
-          # be sent.
-          {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
-          # `max_waiting:` calls wait for answers already, or the writer
-          # holds `max_send_queue:` bytes not yet written: not sent.
-          {:error, :busy} -> busy(core, from, :call, :max_waiting)
-          false -> busy(core, from, :call, :max_send_queue_bytes)
-        end
-
-      {:error, reason} ->
-        reply(core, from, {:error, {:invalid, reason}})
+        # A caller that goes before its answer comes (one waiting
+        # forever, say) is forgotten then, not when the connection ends.
+        who = {:call, ref}
+        core = emit(core, {:monitor, who, caller})
+        kept = {from, name, timed?, now}
+        core = %{core | calls: Calls.asked(core.calls, ref, who, kept)}
+        telemetry(core, :call_start, [name, ref, now])
+      else
+        # Bigger than any frame the other side reads: it could never
+        # be sent.
+        {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
+        # `max_waiting:` calls wait for answers already, or the writer
+        # holds `max_send_queue:` bytes not yet written: not sent.
+        {:error, :busy} -> busy(core, from, :call, :max_waiting)
+        false -> busy(core, from, :call, :max_send_queue_bytes)
+      end
     end
   end
 
@@ -671,44 +678,45 @@ defmodule Hermetic.Peer.Core do
   # it is late (as a call or a sync is). Its caller waits a second past it
   # (Hermetic.cast/2), so one taken just before is answered :ok in time,
   # and one refused is never sent: told either way, once.
-  defp on({:request, from, {:cast, message, by}, now}, core) do
-    late = by <= now
-
-    case Codec.message(message) do
-      {:ok, _} when late ->
-        reply(core, from, {:error, :timeout})
-
-      # Encoded first: what counts against the window is its size on the
+  #
+  # The message comes as its bytes (`Hermetic.Codec.say/1`), as a call's
+  # does.
+  defp on({:request, from, {:cast, bytes, by}, now}, core) when is_binary(bytes) do
+    if by <= now do
+      reply(core, from, {:error, :timeout})
+    else
+      # Framed first: what counts against the window is its size on the
       # wire, the bytes the other side will count as they come. Numbered
       # as Casts.next/2 would number it.
-      {:ok, _} ->
-        envelope = {:cast, core.sending.next + 1, message}
-        frame = Codec.frame(envelope)
-        size = byte_size(frame)
+      envelope = {:cast, core.sending.next + 1, bytes}
+      frame = Codec.encode(envelope)
+      size = byte_size(frame)
 
-        # What is kept until it is acknowledged is its frame, not the
-        # message: one copy, shared with the writer while it is queued,
-        # and as small as the message gets. A hand-back reads it again.
-        with :ok <- fits(core, size),
-             {:ok, seq} <- Casts.next(core.sending, size),
-             true <- Outbox.room?(core.outbox, size) do
-          core = push(core, envelope, frame)
-          reply(%{core | sending: Casts.sent(core.sending, seq, frame, size)}, from, :ok)
-        else
-          # A whole window sent and not yet handled, in casts or in bytes,
-          # or the writer holds `max_send_queue:` bytes not yet written:
-          # nothing more is sent until the other side catches up.
-          {:error, :busy} -> busy(core, from, :cast, :cast_window)
-          false -> busy(core, from, :cast, :max_send_queue_bytes)
-          # Bigger than the whole byte window, or than any frame the
-          # other side reads: it could never be sent.
-          {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
-        end
-
-      {:error, reason} ->
-        reply(core, from, {:error, {:invalid, reason}})
+      # What is kept until it is acknowledged is its frame, not the
+      # message: one copy, shared with the writer while it is queued,
+      # and as small as the message gets. A hand-back reads it again.
+      with :ok <- fits(core, size),
+           {:ok, seq} <- Casts.next(core.sending, size),
+           true <- Outbox.room?(core.outbox, size) do
+        core = push(core, envelope, frame)
+        reply(%{core | sending: Casts.sent(core.sending, seq, frame, size)}, from, :ok)
+      else
+        # A whole window sent and not yet handled, in casts or in bytes,
+        # or the writer holds `max_send_queue:` bytes not yet written:
+        # nothing more is sent until the other side catches up.
+        {:error, :busy} -> busy(core, from, :cast, :cast_window)
+        false -> busy(core, from, :cast, :max_send_queue_bytes)
+        # Bigger than the whole byte window, or than any frame the
+        # other side reads: it could never be sent.
+        {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
+      end
     end
   end
+
+  # A request this does not know (a message that is not bytes, from
+  # code that did not go through `Hermetic`): nothing is sent.
+  defp on({:request, from, _request, _now}, core),
+    do: reply(core, from, {:error, {:invalid, :not_plain}})
 
   # ---- timers ----
 
@@ -823,6 +831,10 @@ defmodule Hermetic.Peer.Core do
   end
 
   defp on({:handled, _seq, _complaint}, core), do: core
+
+  # A caller could not decode the reply it was given (an atom its code
+  # has never loaded): refused, as one decoded here would have been.
+  defp on({:refused, :reply, reason}, core), do: refused(core, :reply, reason)
 
   defp on({:answer, handler, frame, complaint}, core) do
     case Running.finish(core.running, handler) do
@@ -962,10 +974,12 @@ defmodule Hermetic.Peer.Core do
   # `call_timeout:`. A number said before is never run again
   # (Hermetic.Running): a real peer's only grow.
   #
-  # Its message is bytes of its own (`Hermetic.Codec.frame/1`): one this
-  # side can't decode (an atom it has never loaded, from a newer build of
-  # the other side) is not understood, as one no clause matches is, and
-  # the connection stays up.
+  # Its message is bytes of its own (`Hermetic.Codec.frame/1`), and is
+  # handed to its handler's process as they are: decoded and checked
+  # there, not here. One that is not plain data is refused there, and one
+  # this side can't decode (an atom it has never loaded, from a newer
+  # build of the other side) is not understood, as one no clause matches
+  # is; the connection stays up.
   defp arrived({:call, ref, bytes, left}, core, size)
        when is_integer(ref) and is_binary(bytes) and
               (left == nil or (is_integer(left) and left >= 0)) do
@@ -978,30 +992,21 @@ defmodule Hermetic.Peer.Core do
       {:ok, running} ->
         core = %{core | running: running}
 
-        case Codec.payload(bytes) do
-          {:ok, name, message} when core.handler != nil ->
-            cond do
-              Running.full?(core.running) ->
-                {:ok, turned_away_busy(core, ref, :max_calls)}
-
-              # The calls running hold their messages: what they came as
-              # is held to `max_call_bytes:`, as casts are to theirs.
-              core.running_bytes + size > core.limits.max_call_bytes ->
-                {:ok, turned_away_busy(core, ref, :max_call_bytes)}
-
-              true ->
-                {:ok, run(core, ref, name, message, left, size)}
-            end
-
+        cond do
           # No handler on this side: nothing here understands a call.
-          {:ok, _name, _message} ->
+          core.handler == nil ->
             {:ok, refused(send_frame(core, {:fail, ref, :not_understood}), :call, :no_handler)}
 
-          {:error, :not_understood} ->
-            {:ok, refused(send_frame(core, {:fail, ref, :not_understood}), :call, :undecodable)}
+          Running.full?(core.running) ->
+            {:ok, turned_away_busy(core, ref, :max_calls)}
 
-          {:error, reason} ->
-            {:ok, refused(send_frame(core, {:fail, ref, :refused}), :call, reason)}
+          # The calls running hold their messages: what they came as
+          # is held to `max_call_bytes:`, as casts are to theirs.
+          core.running_bytes + size > core.limits.max_call_bytes ->
+            {:ok, turned_away_busy(core, ref, :max_call_bytes)}
+
+          true ->
+            {:ok, run(core, ref, Codec.named(bytes), bytes, left, size)}
         end
 
       {:error, :again} ->
@@ -1032,7 +1037,8 @@ defmodule Hermetic.Peer.Core do
   # peer park a gigabyte here. One this side won't handle (not plain
   # data, or with no handler) still takes its number, its bytes and
   # its turn in the inbox, so what is acknowledged stays in order. So
-  # does one whose message this side can't decode.
+  # does one whose message this side can't decode. Its bytes go to the
+  # inbox as they came, and are decoded and checked there.
   defp arrived({:cast, seq, bytes}, core, size) when is_binary(bytes) do
     case Casts.arrived(core.receiving, seq, size) do
       {:ok, receiving} ->
@@ -1040,19 +1046,9 @@ defmodule Hermetic.Peer.Core do
         # The inbox has nothing before it: it is handled from now.
         core = if receiving.handled + 1 == seq, do: start_clock(core, seq), else: core
 
-        case Codec.payload(bytes) do
-          {:ok, _name, message} when core.handler != nil ->
-            {:ok, emit(core, {:inbox, {:cast, seq, message}})}
-
-          {:ok, _name, _message} ->
-            {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, :no_handler)}
-
-          {:error, :not_understood} ->
-            {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, :undecodable)}
-
-          {:error, reason} ->
-            {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, reason)}
-        end
+        if core.handler != nil,
+          do: {:ok, emit(core, {:inbox, {:cast, seq, bytes}})},
+          else: {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, :no_handler)}
 
       {:error, :overloaded} ->
         {:close, :overloaded,
@@ -1073,9 +1069,11 @@ defmodule Hermetic.Peer.Core do
     end
   end
 
-  # A reply is bytes of its own, as a call's message is. One this side
-  # can't decode is told to its caller as :reply_not_understood: the call
-  # was answered, so it ran, and only its answer is lost.
+  # A reply is bytes of its own, as a call's message is, and goes to its
+  # caller as they came (`{:reply, bytes}`): the caller decodes and checks
+  # it. One it can't decode is :reply_not_understood there (the call was
+  # answered, so it ran, and only its answer is lost), and is said back
+  # to the connection as a refusal (`{:refused, :reply, reason}`).
   defp arrived({:reply, _ref, reply}, core, _size) when not is_binary(reply),
     do: {:close, :not_an_envelope, core}
 
@@ -1086,11 +1084,7 @@ defmodule Hermetic.Peer.Core do
         answer =
           case kind do
             :reply ->
-              case Codec.payload(reply) do
-                {:ok, _name, reply} -> {:ok, reply}
-                {:error, :not_understood} -> {:error, :reply_not_understood}
-                {:error, :not_plain} -> {:error, :bad_reply}
-              end
+              {:reply, reply}
 
             # Only the reasons Hermetic gives: the other side can't make a
             # call look like it timed out or never left.
@@ -1111,17 +1105,14 @@ defmodule Hermetic.Peer.Core do
 
         core = %{core | calls: calls}
         core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
-
-        core =
-          if answer === {:error, :reply_not_understood},
-            do: refused(core, :reply, :undecodable),
-            else: core
+        # A reply that came is :ok here, whatever its caller makes of it.
+        result = if kind == :reply, do: {:ok, nil}, else: answer
 
         {:ok,
          core
          |> emit({:demonitor, who})
          |> reply(from, answer)
-         |> telemetry(:call, [name, ref, started, answer])}
+         |> telemetry(:call, [name, ref, started, result])}
 
       {nil, _} ->
         # Answered after it timed out here.
@@ -1471,6 +1462,11 @@ defmodule Hermetic.Peer.Core do
   defp complain(core, {what, _name, :not_understood, _detail}),
     do: refused(core, what, :not_understood)
 
+  # What came could not be decoded, or was not plain data, where it was
+  # decoded (`Hermetic.Codec.payload/1`, in the handler's process or the
+  # inbox): refused, as the other side's doing.
+  defp complain(core, {what, _name, :refused, reason}), do: refused(core, what, reason)
+
   defp complain(core, {what, name, why, detail}) do
     core =
       if core.failures == 0 do
@@ -1593,7 +1589,7 @@ defmodule Hermetic.Peer.Core do
   defp sender(core, {count, bytes}),
     do: Casts.sender(min(count, core.limits.max_casts), min(bytes, core.limits.max_cast_bytes))
 
-  defp send_frame(core, envelope), do: push(core, envelope, Codec.frame(envelope))
+  defp send_frame(core, envelope), do: push(core, envelope, Codec.encode(envelope))
 
   # Whether a frame of `size` bytes is one the other side reads: it said
   # its largest in the handshake.
@@ -1606,8 +1602,8 @@ defmodule Hermetic.Peer.Core do
   # caller reads would close the connection there: the caller is told the
   # reply was a bad one instead, and this side's log says why, once a
   # connection.
-  defp answer(core, {:reply, ref, _reply} = envelope) do
-    frame = Codec.frame(envelope)
+  defp answer(core, {:reply, ref, bytes} = envelope) when is_binary(bytes) do
+    frame = Codec.encode(envelope)
 
     case fits(core, byte_size(frame)) do
       :ok ->
@@ -1634,7 +1630,7 @@ defmodule Hermetic.Peer.Core do
     end
   end
 
-  defp answer(core, envelope), do: send_frame(core, envelope)
+  defp answer(core, {:fail, _ref, _reason} = envelope), do: send_frame(core, envelope)
 
   # Handed to the writer, in the order made: what is on the wire is in the
   # order the peer made it (casts are numbered, and a heartbeat counts

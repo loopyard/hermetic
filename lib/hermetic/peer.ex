@@ -52,7 +52,10 @@ defmodule Hermetic.Peer do
   #
   # Every frame is checked (`Hermetic.Codec`). A frame that is not a term,
   # or not an envelope, ends the connection: a peer that sends one is broken
-  # or hostile. A call that is not plain data is answered
+  # or hostile. A message or a reply is decoded and checked not here but
+  # where it is used (a call's handler task, the inbox, the caller), so
+  # this process frames bytes and keeps the books, and a big message holds
+  # up no other. A call that is not plain data is answered
   # `{:fail, ref, :refused}`, and one no clause of this side's handler
   # matches, or whose bytes don't decode here (an atom this side never
   # loaded), `{:fail, ref, :not_understood}` (`Hermetic.Handler`); a cast
@@ -355,6 +358,13 @@ defmodule Hermetic.Peer do
     state
   end
 
+  # A reply's bytes go to its caller to decode, with who to tell if it
+  # can't (`Hermetic.call/3`).
+  defp effect({:reply, from, {:reply, bytes}}, state) do
+    GenServer.reply(from, {:reply, bytes, self()})
+    state
+  end
+
   defp effect({:reply, from, answer}, state) do
     GenServer.reply(from, answer)
     state
@@ -390,8 +400,8 @@ defmodule Hermetic.Peer do
     end
   end
 
-  defp effect({:start_handler, handler, ref, name, message}, state) do
-    task = answer(state, ref, name, message)
+  defp effect({:start_handler, handler, ref, name, bytes}, state) do
+    task = answer(state, ref, name, bytes)
 
     %{
       state
@@ -410,10 +420,10 @@ defmodule Hermetic.Peer do
     state
   end
 
-  defp effect({:inbox, {:cast, seq, message}}, state) do
+  defp effect({:inbox, {:cast, seq, bytes}}, state) do
     meta = Hermetic.Telemetry.handler_meta(state.core)
-    name = Codec.name(message)
-    Inbox.cast(state.inbox, seq, name, message, peer(state), meta)
+    name = Codec.named(bytes)
+    Inbox.cast(state.inbox, seq, name, bytes, peer(state), meta)
     %{state | casting: :queue.in({seq, name}, state.casting)}
   end
 
@@ -1016,6 +1026,10 @@ defmodule Hermetic.Peer do
 
   defp info({:handled, _inbox, _seq, _complaint}, state), do: {:noreply, state}
 
+  # A caller of this peer's could not decode its reply (`Hermetic.call/3`).
+  defp info({:hermetic_refused, :reply, reason}, state),
+    do: done(step(state, {:refused, :reply, reason}))
+
   # A handler's answer, as its task gives it back.
   defp info({ref, {frame, complaint}}, state) when is_map_key(state.handlers, ref),
     do: done(answered(state, ref, frame, complaint))
@@ -1148,9 +1162,11 @@ defmodule Hermetic.Peer do
     end
   end
 
-  # Answer one call in a task of its own; what it gives back is the frame
-  # to send, and what went wrong, if anything.
-  defp answer(state, ref, name, message) do
+  # Answer one call in a task of its own: its message is decoded and
+  # checked here, and its reply checked and encoded, not in the peer.
+  # What it gives back is the envelope to send (a reply as its bytes),
+  # and what went wrong, if anything.
+  defp answer(state, ref, name, bytes) do
     handler = state.core.handler
     peer = peer(state)
     meta = Hermetic.Telemetry.handler_meta(state.core)
@@ -1161,34 +1177,44 @@ defmodule Hermetic.Peer do
     Task.Supervisor.async_nolink(
       state.tasks,
       fn ->
-        try do
-          result =
-            Hermetic.Telemetry.handler(meta, :call, name, fn ->
-              Handler.run(handler, :handle_call, message, peer)
-            end)
+        case Codec.payload(bytes) do
+          {:ok, _name, message} ->
+            run(handler, ref, name, message, peer, meta)
 
-          case result do
-            # No clause of handle_call/2 matched it: said as its own
-            # reason, so its caller knows it was not run.
-            :not_understood ->
-              {{:fail, ref, :not_understood}, {:call, name, :not_understood, nil}}
+          # Bytes this side can't decode (an atom its code has never
+          # loaded): not understood, as one no clause matches is.
+          {:error, :not_understood} ->
+            {{:fail, ref, :not_understood}, {:call, name, :refused, :undecodable}}
 
-            {:ok, reply} ->
-              case Codec.message(reply) do
-                {:ok, _} ->
-                  {{:reply, ref, reply}, nil}
-
-                {:error, reason} ->
-                  {{:fail, ref, :bad_reply}, {:call, name, :bad_reply, reason}}
-              end
-          end
-        catch
-          kind, reason ->
-            {{:fail, ref, :raised}, {:call, name, :raised, {kind, reason, __STACKTRACE__}}}
+          {:error, :not_plain} ->
+            {{:fail, ref, :refused}, {:call, name, :refused, :not_plain}}
         end
       end,
       shutdown: :brutal_kill
     )
+  end
+
+  defp run(handler, ref, name, message, peer, meta) do
+    result =
+      Hermetic.Telemetry.handler(meta, :call, name, fn ->
+        Handler.run(handler, :handle_call, message, peer)
+      end)
+
+    case result do
+      # No clause of handle_call/2 matched it: said as its own
+      # reason, so its caller knows it was not run.
+      :not_understood ->
+        {{:fail, ref, :not_understood}, {:call, name, :not_understood, nil}}
+
+      {:ok, reply} ->
+        case Codec.say(reply) do
+          {:ok, bytes} -> {{:reply, ref, bytes}, nil}
+          {:error, reason} -> {{:fail, ref, :bad_reply}, {:call, name, :bad_reply, reason}}
+        end
+    end
+  catch
+    kind, reason ->
+      {{:fail, ref, :raised}, {:call, name, :raised, {kind, reason, __STACKTRACE__}}}
   end
 
   # A task under this peer's supervisor (the connector, the handshake),
