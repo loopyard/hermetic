@@ -56,7 +56,7 @@ What Hermetic protects against, what it doesn't, and why.
 
 **Prove anything in the handshake when there is no secret.** With `identity:` alone, the handshake's proofs are empty and accepted as such: what proves each end is TLS, with a certificate required from both and each checked for its role, and the server's also for the name the client means (`server:`). The model checks that this holds, and that it stops holding if the listener doesn't demand a client certificate, a client accepts a certificate issued for the other role, or a client accepts a server certificate issued to any name; each is tested against the code (`test/handshake_model_test.exs`).
 
-**Log every refusal.** Only the first call or cast refused on a connection is logged, as a warning, and only the first of your handlers on it to raise or give a reply that is not plain data, as an error. The rest, and every refused hello, are `:telemetry` events: watch those for a peer that keeps trying.
+**Log every refusal.** Only the first call, cast or reply refused on a connection is logged, as a warning, and only the first of your handlers on it to raise or give a reply that is not plain data, as an error. The rest, and every refused hello, are `:telemetry` events: watch those for a peer that keeps trying.
 
 ## Where it runs for us
 

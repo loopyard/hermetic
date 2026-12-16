@@ -185,6 +185,41 @@ defmodule Hermetic.CodecTest do
     end
   end
 
+  describe "frame/1 and payload/1" do
+    property "a message goes as bytes of its own, and comes back as it was, with its name" do
+      check all(term <- Generators.plain(), max_runs: 300) do
+        for envelope <- [{:call, 7, term, nil}, {:reply, 7, term}, {:cast, 1, term}] do
+          {:ok, sent} = envelope |> Codec.frame() |> Codec.decode()
+          bytes = elem(sent, 2)
+          assert is_binary(bytes)
+          assert {:ok, Codec.name(term), term} == Codec.payload(bytes)
+        end
+      end
+    end
+
+    test "any other envelope is framed as it is" do
+      for envelope <- [:here, {:ack, 3}, {:fail, 1, :busy}, {:ping, 1, 2}],
+          do: assert(Codec.frame(envelope) == Codec.encode(envelope))
+    end
+
+    test "an atom this side never loaded is not understood, and is not made" do
+      name = "hermetic_codec_never_#{System.unique_integer([:positive])}"
+      bytes = <<131, 104, 2, 119, byte_size(name), name::binary, 97, 1>>
+      assert {:error, :not_understood} = Codec.payload(bytes)
+      # Bytes that are no term at all are the same to a receiver.
+      assert {:error, :not_understood} = Codec.payload(<<1, 2, 3>>)
+      assert_raise ArgumentError, fn -> String.to_existing_atom(name) end
+    end
+
+    test "what is not plain, or compressed, is refused as not plain" do
+      assert {:error, :not_plain} = Codec.payload(Codec.encode({:note, self()}))
+      assert {:error, :not_plain} = Codec.payload(Codec.encode(Generators.deep(:leaf, 17)))
+      big = :erlang.term_to_binary(String.duplicate("x", 10_000), compressed: 9)
+      assert <<131, 80, _::binary>> = big
+      assert {:error, :not_plain} = Codec.payload(big)
+    end
+  end
+
   # Terms of every shape, kept small so the property runs in milliseconds.
   defp small_term, do: StreamData.term() |> StreamData.scale(&min(&1, 8))
 end

@@ -1248,6 +1248,7 @@ defmodule Hermetic.HandshakeTest do
             for frame <- frames do
               case answer(port, frame) do
                 {:ok, {:refused, reason}} -> reason
+                {:ok, {:refused, :no_common_version, _versions}} -> :no_common_version
                 {:closed, _} -> :closed
                 other -> flunk("#{inspect(frame)} got #{inspect(other)}")
               end

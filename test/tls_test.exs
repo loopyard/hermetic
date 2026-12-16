@@ -625,6 +625,6 @@ defmodule Hermetic.TlsTest do
   # transport is in its state; no public function gives it.
   defp send_raw_over(client, envelope) do
     %{transport: t} = :sys.get_state(client)
-    :ok = Transport.send(t, :erlang.term_to_binary(envelope))
+    :ok = Transport.send(t, Hermetic.Codec.frame(envelope))
   end
 end

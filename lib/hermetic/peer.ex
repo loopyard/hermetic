@@ -39,6 +39,8 @@ defmodule Hermetic.Peer do
   #                        {:cancel, ref}  (its caller stopped waiting)
   #                        {:reply, ref, reply} | {:fail, ref, reason}
   #                        {:cast, seq, message}
+  #                        (a message and a reply each as the bytes of
+  #                        its own term: Hermetic.Codec.frame/1)
   #                        {:ack, seq}
   #                        {:ping | :pong, sent, handled}
   #     server -> client   {:replaced, proof} (another connection took this identity;
@@ -52,8 +54,9 @@ defmodule Hermetic.Peer do
   # or not an envelope, ends the connection: a peer that sends one is broken
   # or hostile. A call that is not plain data is answered
   # `{:fail, ref, :refused}`, and one no clause of this side's handler
-  # matches `{:fail, ref, :not_understood}` (`Hermetic.Handler`); a cast
-  # that is either is dropped. Only the
+  # matches, or whose bytes don't decode here (an atom this side never
+  # loaded), `{:fail, ref, :not_understood}` (`Hermetic.Handler`); a cast
+  # that is any of these is dropped, and the connection stays up. Only the
   # first refusal on a connection is logged, and only the first of this
   # side's handlers to fail on it; the rest are `:telemetry` events
   # (`Hermetic.Telemetry`): the other side decides how many there are.

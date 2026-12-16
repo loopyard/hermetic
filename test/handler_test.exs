@@ -8,6 +8,25 @@ defmodule Hermetic.HandlerTest.CastsOnly do
     do: send(peer.assigns.test, {:note, text})
 end
 
+defmodule Hermetic.HandlerTest.Prices do
+  @moduledoc false
+  # The README's "A call can overtake a cast sent before it": a cast
+  # that waits for the test to let it finish, and a call that reads.
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_cast({:set_price, item, cents}, peer) do
+    send(peer.assigns.test, {:setting, self()})
+
+    receive do
+      :go -> Agent.update(peer.assigns.prices, &Map.put(&1, item, cents))
+    end
+  end
+
+  @impl true
+  def handle_call({:price, item}, peer), do: Agent.get(peer.assigns.prices, & &1[item])
+end
+
 defmodule Hermetic.HandlerTest.Crashing do
   @moduledoc false
   # A server's handler that ends its own process in ways no try/catch sees.
@@ -812,6 +831,31 @@ defmodule Hermetic.HandlerTest do
       assert us < 1_000_000, "the stop took #{div(us, 1000)} ms"
       refute Process.alive?(handler)
       assert {:error, :interrupted} = Task.await(caller)
+    end
+  end
+
+  describe "order (#73)" do
+    test "a call can overtake a cast sent before it; after sync/2 it can't", %{name: name} do
+      test = self()
+      {:ok, prices} = Agent.start_link(fn -> %{latte: 400} end)
+
+      listener =
+        listen(name,
+          handler: Hermetic.HandlerTest.Prices,
+          authenticate: fn _hello -> {:ok, "c", %{test: test, prices: prices}} end
+        )
+
+      client = connect(listener, name)
+
+      # As the README has it: the cast is being handled, and the call
+      # that followed it reads the price from before.
+      :ok = Hermetic.cast(client, {:set_price, :latte, 450})
+      assert_receive {:setting, handler}, 5_000
+      assert {:ok, 400} = Hermetic.call(client, {:price, :latte})
+
+      send(handler, :go)
+      :ok = Hermetic.sync(client)
+      assert {:ok, 450} = Hermetic.call(client, {:price, :latte})
     end
   end
 end

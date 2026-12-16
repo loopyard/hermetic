@@ -19,13 +19,16 @@ gives it as `:version`. With no `versions:` a side speaks `[1]`.
 | the two sides | what happens |
 |---|---|
 | list a version in common | they connect, at the highest one in common |
-| list none in common | the listener refuses the client: `:no_common_version` |
+| list none in common | the listener refuses the client, `:no_common_version`, and says its own list; the client's log says, once and as a warning, which end is the older |
 | give different names | the listener refuses the client: `:wrong_protocol` |
 | speak no handshake revision of Hermetic itself in common | refused: `:handshake`, and the client's log says, once and as a warning, which end is the older and has to be upgraded. Each side says the revisions it speaks and the two use the highest in common, so this happens only between builds too far apart to share one |
 
 A refused client's watch stays `:down` and it keeps dialing at its
 backoff. The reason is in the listener's `[:hermetic, :refused]`
-telemetry event, and in the client's log at debug level.
+telemetry event, and in `Hermetic.info/1`'s `dial_error:` on the
+client. A refusal no redial will fix (every row of the table but the
+first) is a warning in the client's log, once, until it has been up
+again.
 
 The handshake's proofs cover the name, both lists and the pick. Someone
 on the path who edits a list, to talk two sides down to a version they
@@ -50,8 +53,11 @@ def handle_call({:refund, card, cents}, _peer) when is_binary(card) and cents in
 ```
 
 A side built before it has no clause that matches, and answers the call
-`{:error, :not_understood}`. Its handler did not run. So new code can
-try the new message and fall back:
+`{:error, :not_understood}`. Its handler did not run. That holds even
+when the older side's code has never loaded the atom `:refund`, so it
+can't decode the message at all: each message travels as bytes of its
+own, and only that one fails. So new code can try the new message and
+fall back:
 
 ```elixir
 case Hermetic.call(Payments.HQ, {:refund, card, cents}) do
@@ -64,6 +70,16 @@ end
 A cast is different: one the other side has no clause for is dropped
 there, and the sender hears nothing. Use a call when you need to know,
 or a version.
+
+A new atom in a reply works the same way the other way round: a caller
+whose code has never loaded it gets `{:error, :reply_not_understood}`.
+The call ran; only its answer is lost. So a server should send a new
+atom in a reply only to clients on a version that knows it.
+
+A hello is the exception. It is read before the connection is up, so
+one the server can't decode is refused, and that client can't connect
+at all until one end changes (it warns, once, saying which). Put new
+values in a hello as strings.
 
 To remove a message, delete its clause once nothing sends it. A side
 that still does gets `:not_understood`.
@@ -107,8 +123,10 @@ it, and it does not change until they connect again.
 Once every peer lists 2, take 1 out of `versions:` and delete its
 clauses. A peer still on `[1]` is then refused with
 `:no_common_version`, and nothing else gets through to it: no call, no
-cast, no message saying it is out of date. Decide how such a machine
-finds out before you drop the version. The listener's `[:hermetic,
+cast, no message of the application's saying it is out of date. Its
+log says, once and as a warning, which versions each end speaks and
+that it is the older. Decide how else such a machine finds out before
+you drop the version. The listener's `[:hermetic,
 :refused]` events say who is still trying.
 
 A side may list at most 32 versions.

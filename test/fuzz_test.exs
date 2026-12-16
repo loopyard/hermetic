@@ -100,7 +100,7 @@ defmodule Hermetic.FuzzTest do
   defp drain(s) do
     case :gen_tcp.recv(s, 0, 30) do
       {:ok, frame} ->
-        assert allowed?(:erlang.binary_to_term(frame)), "unexpected frame from server"
+        assert allowed?(Hermetic.Test.Wire.term(frame)), "unexpected frame from server"
         drain(s)
 
       {:error, :timeout} ->
@@ -177,6 +177,13 @@ defmodule Hermetic.FuzzTest do
       tuple({constant(:call), integer(), tuple({constant(:me)})}),
       tuple({constant(:call), integer(), any_term()}),
       tuple({constant(:call), integer(), any_term(), one_of([constant(nil), integer()])}),
+      # This revision's shape: the message its own encoded bytes. Some of
+      # these reach the handler, as anything a client sends may.
+      tuple(
+        {constant(:call), integer(0..1_000), map(any_term(), &:erlang.term_to_binary/1),
+         one_of([constant(nil), integer(1..5_000)])}
+      ),
+      tuple({constant(:cast), constant(1), map(any_term(), &:erlang.term_to_binary/1)}),
       tuple({constant(:cancel), any_term()}),
       constant(:here),
       tuple({constant(:cast), any_term()}),
@@ -205,17 +212,30 @@ defmodule Hermetic.FuzzTest do
 
   defp frame do
     frequency([
-      {6, map(envelope(), &:erlang.term_to_binary/1)},
+      {6, map(envelope(), &Hermetic.Codec.frame/1)},
       {2, map(envelope(), &mutate/1)},
+      # A call, a cast or a reply whose own bytes are anything, an atom
+      # no one has made included: refused alone, the connection kept.
+      {1, map(raw_payload(), &:erlang.term_to_binary/1)},
       {1, new_atom()},
       {1, binary(max_length: 200)},
       {1, map(envelope(), &:erlang.term_to_binary(&1, compressed: 6))}
     ])
   end
 
+  defp raw_payload do
+    payload = one_of([binary(max_length: 60), new_atom()])
+
+    one_of([
+      tuple({constant(:call), integer(0..1_000), payload, constant(nil)}),
+      tuple({constant(:cast), constant(1), payload}),
+      tuple({constant(:reply), integer(0..1_000), payload})
+    ])
+  end
+
   # A valid frame with some bytes flipped or cut short.
   defp mutate(term) do
-    bytes = :erlang.term_to_binary(term)
+    bytes = Hermetic.Codec.frame(term)
 
     case :rand.uniform(3) do
       1 -> binary_part(bytes, 0, :rand.uniform(byte_size(bytes)))
@@ -401,11 +421,13 @@ defmodule Hermetic.FuzzTest do
     end
   end
 
+  # Handlers run in their own processes, after the frame is read: the
+  # first may come a moment after the fuzzer is done, on a slow machine.
   defp reached(acc) do
     receive do
       {:reached, message} -> reached([message | acc])
     after
-      0 -> acc
+      if(acc == [], do: 5_000, else: 0) -> acc
     end
   end
 

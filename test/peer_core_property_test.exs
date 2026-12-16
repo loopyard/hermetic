@@ -45,6 +45,7 @@ defmodule Hermetic.PeerCorePropertyTest do
     version: 1,
     their_hello: %{},
     window: {4, 400},
+    revision: 5,
     max_frame_bytes: 1_048_576,
     id: :shop,
     assigns: %{}
@@ -185,7 +186,7 @@ defmodule Hermetic.PeerCorePropertyTest do
         do: Enum.at([{:call, 0, {:grant, "h"}, nil}, {:ping, 0, 0}, {:here}, :hello], rem(b, 4)),
         else: :here
 
-    {:plain, {:data, Codec.encode(envelope), peer.now}}
+    {:plain, {:data, Codec.frame(envelope), peer.now}}
   end
 
   defp event({:frame, a, b}, core, %{link: true} = peer) do
@@ -248,7 +249,7 @@ defmodule Hermetic.PeerCorePropertyTest do
           {:ping, rem(b, 4), rem(b, sent + 2)}
       end
 
-    bytes = if rem(a, 40) == 38 and rem(b, 7) == 6, do: <<1, 2, 3>>, else: Codec.encode(envelope)
+    bytes = if rem(a, 40) == 38 and rem(b, 7) == 6, do: <<1, 2, 3>>, else: Codec.frame(envelope)
     {:plain, {:data, bytes, peer.now}}
   end
 
@@ -413,7 +414,7 @@ defmodule Hermetic.PeerCorePropertyTest do
         assert before.status == :up, "sent on a connection that was not up, at #{inspect(event)}"
     end
 
-    assert bytes == Codec.encode(envelope)
+    assert bytes == Codec.frame(envelope)
     peer
   end
 
