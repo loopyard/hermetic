@@ -740,20 +740,36 @@ defmodule Hermetic.Round3StressTest do
   # Handlers across reconnects
   # =====================================================================
 
-  # Counts hang handlers alive at once: the most ever, by monitor.
+  # Counts hang handlers alive at once, per connection: the most ever, by
+  # monitor. max_calls bounds one connection's handlers (docs/spec.md L2):
+  # a server peer killed outright has its handlers killed just after it,
+  # by its own supervisor, and a reconnect of the same id in that moment
+  # may already run its own.
   defp collector do
-    spawn_link(fn -> collect(MapSet.new(), 0, 0) end)
+    spawn_link(fn -> collect(%{}, 0, 0) end)
   end
 
   defp collect(alive, peak, started) do
     receive do
       {:hanging, pid} ->
-        Process.monitor(pid)
-        alive = MapSet.put(alive, pid)
-        collect(alive, max(peak, MapSet.size(alive)), started + 1)
+        ref = Process.monitor(pid)
+
+        # A handler is a task its server peer started: that peer is its
+        # first caller. One already gone held no slot worth counting.
+        case Process.info(pid, :dictionary) do
+          {:dictionary, dict} ->
+            [peer | _] = Keyword.fetch!(dict, :"$callers")
+            alive = Map.put(alive, pid, peer)
+            here = Enum.count(alive, fn {_, p} -> p == peer end)
+            collect(alive, max(peak, here), started + 1)
+
+          nil ->
+            Process.demonitor(ref, [:flush])
+            collect(alive, peak, started + 1)
+        end
 
       {:DOWN, _, :process, pid, _} ->
-        collect(MapSet.delete(alive, pid), peak, started)
+        collect(Map.delete(alive, pid), peak, started)
 
       {:report, to} ->
         send(to, {:report, peak, started})
@@ -763,6 +779,7 @@ defmodule Hermetic.Round3StressTest do
 
   describe "peer: calls in flight across reconnect churn" do
     test "answers reach only their own caller, and never more than max_calls handlers run" do
+      # On one connection: see collector/0.
       count = collector()
       at = address()
 
@@ -842,7 +859,7 @@ defmodule Hermetic.Round3StressTest do
       # spends more time waiting, and fewer calls get through.
       assert started > 0, "no hang handler started; the churn exercised nothing"
       assert wrong == [], "answers to other calls: #{inspect(Enum.take(wrong, 3))}"
-      assert peak <= 5, "#{peak} handlers ran at once for max_calls: 5"
+      assert peak <= 5, "#{peak} handlers ran at once on one connection for max_calls: 5"
     end
 
     # Scenario: client identity "x" has max_calls handlers running on its

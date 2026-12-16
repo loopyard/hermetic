@@ -25,8 +25,14 @@ defmodule Hermetic.Client do
   runs. `Hermetic.watch/1` says when it is up and when it is down, and
   a watch by `name:` goes on across the client's restarts.
 
-  A client told `:replaced` (another connection took its id) dials no
-  more: it keeps running, down, until it is restarted.
+  A client told `:replaced` (a newer connection took its id) neither
+  stops nor fights back: it waits, as after any drop, and dials again.
+  The listener turns it away for as long as the newer one holds the id
+  (and briefly after), so it stands by, and comes back up on its own once
+  the id is free. Two machines started with one id so settle with one
+  connected and one waiting, and the old release in a rolling deploy
+  waits quietly until it is stopped. `Hermetic.watch/1` says `:replaced`,
+  then `:up` if it comes back.
 
   ## Options
 

@@ -268,7 +268,7 @@ defmodule Hermetic.Round5Test do
 
       assert_receive {:hermetic, ^c_ref, :replaced},
                      500,
-                     "the client stopped for good (status :replaced) and its watcher heard nothing"
+                     "the client was turned away as replaced and its watcher heard nothing"
     end
 
     test "a replaced server peer goes down as :replaced, never as its reaped inbox" do
@@ -296,7 +296,13 @@ defmodule Hermetic.Round5Test do
 
       peers =
         for _ <- 1..40 do
-          {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
+          # A client replaced waits before it dials again (only to be
+          # turned away): long enough here that none does during the test.
+          {:ok, c} =
+            Hermetic.Peer.start_link(
+              client(transport: :memory, address: at, backoff_ms: {60_000, 60_000})
+            )
+
           assert eventually(fn -> up?(c) end)
           c
         end

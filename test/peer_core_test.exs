@@ -171,15 +171,30 @@ defmodule Hermetic.PeerCoreTest do
       assert length(Enum.uniq(firsts)) > 10
     end
 
-    test "a client turned away as replaced stops dialing, and its watchers hear" do
+    test "a client turned away as replaced waits, its watchers hear, and it dials again" do
       {core, _} = go(new(:client), [:start, {:watch, {:w, :tag}, :w}])
       {core, effects} = Core.handle(core, {:not_connected, {:refused, :replaced}})
 
-      assert [{:tell, [:w], :replaced}, {:telemetry, :connection, _, [:replaced, :replaced]}] =
-               effects
+      assert [
+               {:start_timer, :connect, _},
+               {:tell, [:w], :replaced},
+               {:telemetry, :connection, _, [:replaced, :replaced]}
+             ] = effects
 
       assert Core.phase(core) == :replaced
-      assert {^core, []} = Core.handle(core, :connect)
+      assert {core, [:dial]} = Core.handle(core, :connect)
+
+      # Turned away again: it waits again, and its watchers are not told twice.
+      {core, effects} = Core.handle(core, {:not_connected, {:refused, :replaced}})
+      assert [{:start_timer, :connect, _}] = effects
+      assert Core.phase(core) == :replaced
+
+      # Let in (the run that replaced it has gone): it is up, and says so.
+      {core, _} = Core.handle(core, :connect)
+      {core, _} = Core.handle(core, {:connected, @done})
+      {core, effects} = Core.handle(core, {:armed, 0})
+      assert Core.phase(core) == :up
+      assert {:tell, [:w], :up} in effects
     end
 
     test "a server waits for its socket, shakes hands, and is up when its client has said :here" do
@@ -986,16 +1001,17 @@ defmodule Hermetic.PeerCoreTest do
       assert {^client, []} = Core.handle(client, {:replaced_verified, true})
     end
 
-    test "a client believes it only under the server's proof, and then dials no more" do
+    test "a client believes it only under the server's proof, and then waits to dial again" do
       {core, effects} = Core.handle(up(:client), data({:replaced, "mac"}))
       # Nothing more is read until the peer has checked the proof.
       assert effects == [{:verify_replaced, "mac"}]
 
       {proven, effects} = Core.handle(core, {:replaced_verified, true})
-      assert {:telemetry, :connection, _, [:replaced, :replaced]} = List.last(effects)
-      assert {:tell, [], :replaced} = Enum.at(effects, -2)
+      assert {:start_timer, :connect, _} = List.last(effects)
+      assert {:telemetry, :connection, _, [:replaced, :replaced]} = Enum.at(effects, -2)
+      assert {:tell, [], :replaced} = Enum.at(effects, -3)
       assert Core.phase(proven) == :replaced
-      assert {^proven, []} = Core.handle(proven, :connect)
+      assert {_, [:dial]} = Core.handle(proven, :connect)
 
       {bare, effects} = Core.handle(core, {:replaced_verified, false})
       assert ended(effects) == [down: :not_an_envelope]
@@ -1272,12 +1288,13 @@ defmodule Hermetic.PeerCoreTest do
       end
     end
 
-    test "a client told :replaced while it dials stops its connector, and never comes up" do
+    test "a client told :replaced while it dials stops its connector, and does not come up on it" do
       {core, _} = go(new(:client), [:start, {:watch, {:w, :tag}, :w}])
       {core, effects} = Core.handle(core, :replaced)
 
       assert [
                :kill_connector,
+               {:start_timer, :connect, _},
                {:tell, [:w], :replaced},
                {:telemetry, :connection, _, [:replaced, :replaced]}
              ] = effects
@@ -1290,16 +1307,17 @@ defmodule Hermetic.PeerCoreTest do
       assert effects == [:close]
       assert {core, []} = Core.handle(core, {:armed, 0})
       assert Core.phase(core) == :replaced
-      assert {^core, []} = Core.handle(core, :connect)
       assert {^core, []} = Core.handle(core, {:not_connected, :closed})
+      # Its wait over, it dials again.
+      assert {_, [:dial]} = Core.handle(core, :connect)
     end
 
-    test "a client told :replaced while it waits to dial again dials no more" do
+    test "a client told :replaced while it waits to dial again waits, then dials" do
       {core, _} = go(new(:client), [:start, {:not_connected, :econnrefused}])
       {core, effects} = Core.handle(core, :replaced)
       refute :kill_connector in effects
-      assert {^core, []} = Core.handle(core, :connect)
       assert Core.phase(core) == :replaced
+      assert {_, [:dial]} = Core.handle(core, :connect)
     end
   end
 

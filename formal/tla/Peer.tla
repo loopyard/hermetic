@@ -347,7 +347,10 @@ Replaced(p) ==
   /\ UNCHANGED <<cEp, alive, hOwner, hRef, hRes, target, expired, sentEp, started, dead>>
 
 \* The client reads {:replaced, proof} on the connection it is on, and
-\* believes it: it Ends, and dials no more.
+\* believes it: it Ends. (The code then waits and dials again as the same
+\* run, which the listener turns away while the id is held; the model
+\* stops here, since only the controls that must fail NeverReplaced
+\* reach this step.)
 ClientReplaced ==
   /\ st[Client] = "up"
   /\ net[cEp]["toC"] # <<>> /\ Head(net[cEp]["toC"]).t = "replaced"
@@ -785,10 +788,11 @@ CancelOwn ==
          /\ ((p = Client => cEp = e) => \A c \in RunningAs(p, f.ref) : c = f.g)
 
 \* The model's connections are all one run of one client, so nothing can
-\* supersede it: it is never told :replaced. (Told so, a client stops for
-\* good.) With the id taken before :ready (HereFirst = FALSE), a
-\* handshake the client gave up on evicts the connection it is on; and
-\* without Overtake, so does a :here read late.
+\* supersede it: it is never told :replaced. (Told so, a client drops a
+\* connection that worked, and stands by until the id is free.) With the
+\* id taken before :ready (HereFirst = FALSE), a handshake the client gave
+\* up on evicts the connection it is on; and without Overtake, so does a
+\* :here read late.
 NeverReplaced == st[Client] # "replaced"
 
 \* One connection holds the id: every server peer that is up and is not

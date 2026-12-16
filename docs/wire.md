@@ -619,12 +619,14 @@ counts as hearing from the other side; nothing heard for `dead_after_ms`
 (45 s), checked at each heartbeat, closes the connection. A peer in
 another language that answers every ping stays up.
 
-### `:replaced` ends a client for good, under proof
+### `:replaced` sends a client away, under proof
 
 When a newer connection says `:here` under the same id, the server
 sends the old one `{:replaced, proof}`, then reads and drops whatever
-comes for `linger` (1 s), and closes. A client whose proof holds stops
-and never dials again. One whose proof doesn't hold closes the
+comes for `linger` (1 s), and closes. A client whose proof holds is
+`:replaced`: it waits, as after any drop, and dials again with the same
+`instance`, which the server refuses with `{:refused, :replaced, proof}`
+while the id is held. One whose proof doesn't hold closes the
 connection and dials again. A server that is sent `{:replaced, _}`
 closes the connection as `:not_an_envelope`.
 

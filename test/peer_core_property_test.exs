@@ -403,7 +403,7 @@ defmodule Hermetic.PeerCorePropertyTest do
     case {envelope, event} do
       # A client's first frame, as it comes up.
       {:here, {:armed, _}} ->
-        assert before.role == :client and before.status == :down
+        assert before.role == :client and before.status in [:down, :replaced]
 
       # A server turned away as it arrived, or replaced while up.
       {{:replaced, _}, {:replaced_proof, _}} ->
@@ -623,9 +623,14 @@ defmodule Hermetic.PeerCorePropertyTest do
       refute peer.inbox or peer.writer, "arriving with an inbox or a writer, #{at}"
     end
 
-    # Replaced is final for a client: nothing of a dial is left.
-    if core.status == :replaced,
-      do: refute(peer.dialing or core.dialing, "replaced, and still dialing, #{at}")
+    # A client replaced is never inert: it dials, has a link coming up, or
+    # waits to dial.
+    if Core.phase(core) == :replaced,
+      do:
+        assert(
+          core.dialing or core.link or :connect in peer.timers,
+          "replaced, and never dialing again, #{at}"
+        )
 
     running = for {handler, _} <- Running.handlers(core.running), do: handler
     assert length(running) <= core.running.limit, "more than max_calls run, #{at}"

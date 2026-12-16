@@ -746,7 +746,7 @@ defmodule Hermetic.WireTest do
       refute_received {:telemetry, [:hermetic, :call, :stop], _, %{message: :quick}}
     end
 
-    test "a client told :replaced while it dials stops dialing: its connector goes, and it never comes up" do
+    test "a client told :replaced while it dials gives that dial up, and later dials again" do
       # A server that takes the connection and says nothing.
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listen)
@@ -766,9 +766,9 @@ defmodule Hermetic.WireTest do
       assert_receive {:DOWN, ^ref, :process, ^connector, _}, 2_000
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
       assert {:ok, %{status: :replaced}} = Hermetic.info(c)
-      assert :sys.get_state(c).connector == nil
-      # Nothing dials again.
-      assert {:error, :timeout} = :gen_tcp.accept(listen, 300)
+      # It waits, and dials again: a new connection, not the old one.
+      assert {:ok, s2} = :gen_tcp.accept(listen, 5_000)
+      assert {:ok, {:hello, _, _, _, _, _}} = Wire.recv_term(s2, 2_000)
     end
 
     test "a cast handler past cast_timeout ends the connection as :stuck, and the sender gets its casts back" do
