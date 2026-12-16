@@ -1,0 +1,139 @@
+defmodule Hermetic.DocsTest do
+  @moduledoc """
+  The samples in the README, the `Hermetic` moduledoc and docs/guide.md
+  start as they are written there: each test starts the same child spec,
+  with a handler shaped like the one the sample names.
+  """
+  use ExUnit.Case, async: true
+  import ExUnit.CaptureLog
+
+  @secret :crypto.strong_rand_bytes(32)
+
+  defmodule Coffee.Shop do
+    @moduledoc false
+    # The README's shop: headquarters tells it prices.
+    @behaviour Hermetic.Handler
+
+    @impl true
+    def handle_cast({:price, item, cents}, _peer) when is_binary(item) and cents in 0..10_000,
+      do: :ok
+  end
+
+  defmodule Mothership.Handler do
+    @moduledoc false
+    # docs/guide.md's mothership.
+    @behaviour Hermetic.Handler
+
+    @impl true
+    def handle_call({:grant, key}, _peer) when is_binary(key), do: :refused
+    def handle_call({:refresh, keys}, _peer) when is_list(keys), do: {:grants, []}
+  end
+
+  defmodule Relay.Handler do
+    @moduledoc false
+    # Not in the guide; the guide's client child spec names one.
+    @behaviour Hermetic.Handler
+
+    @impl true
+    def handle_cast({:revoke, key}, _peer) when is_binary(key), do: :ok
+  end
+
+  # Starts `module` linked to nothing, with its log kept out of the
+  # output; stops it again if it started.
+  defp start_quietly(module, opts) do
+    {result, _log} = with_log(fn -> start_unlinked(module, opts) end)
+
+    case result do
+      {:ok, pid} ->
+        GenServer.stop(pid)
+        :started
+
+      other ->
+        other
+    end
+  end
+
+  # A listener is a supervisor (Hermetic.Listener), started linked to
+  # nothing as GenServer.start/2 starts a peer.
+  defp start_unlinked(Hermetic.Listener, opts), do: Hermetic.Test.Listening.start(opts)
+  defp start_unlinked(module, opts), do: GenServer.start(module, opts)
+
+  defp why({:error, {%{__exception__: true} = e, _}}), do: Exception.message(e)
+  defp why(other), do: inspect(other)
+
+  describe "a sample starts as written" do
+    # README: the shop dials headquarters over TLS, checking its
+    # certificate against a CA, with a secret.
+    test "README: the shop dials headquarters as written" do
+      result =
+        start_quietly(Hermetic.Peer,
+          protocol: "coffee",
+          handler: Coffee.Shop,
+          host: "hq.example",
+          port: 4100,
+          transport: :tls,
+          socket: [cacertfile: "ca.pem"],
+          secret: @secret,
+          hello: %{shop: "Main Street"}
+        )
+
+      assert result == :started, "README's connect is refused: #{why(result)}"
+    end
+
+    # The Hermetic moduledoc: the README's coffee shops, the same protocol
+    # and the same client, with no transport: (so TLS) and a secret.
+    test "Hermetic moduledoc: the client dials as written" do
+      result =
+        start_quietly(Hermetic.Peer,
+          protocol: "coffee",
+          handler: Coffee.Shop,
+          host: "hq.example",
+          port: 4100,
+          secret: @secret,
+          hello: %{shop: "Main Street"}
+        )
+
+      assert result == :started, "the moduledoc's connect raises: #{why(result)}"
+    end
+
+    # docs/guide.md: the relay dials the mothership over plain TCP to a
+    # name off loopback, saying the network encrypts it.
+    test "guide: the relay's child spec starts as written" do
+      result =
+        start_quietly(Hermetic.Peer,
+          protocol: "relay",
+          handler: Relay.Handler,
+          host: "mothership.internal",
+          port: 4900,
+          transport: :tcp,
+          anyone: true,
+          network_encrypts: true,
+          secret: @secret,
+          hello: %{node: "machine-1", region: "sjc"}
+        )
+
+      refute match?({:error, {%ArgumentError{message: "plain TCP" <> _}, _}}, result),
+             "guide.md's dialing child spec is refused as plaintext"
+    end
+
+    # docs/guide.md: the mothership listens over plain TCP on a name off
+    # loopback, saying the network encrypts it.
+    test "guide: the mothership's listener starts as written" do
+      result =
+        start_quietly(Hermetic.Listener,
+          protocol: "relay",
+          handler: Mothership.Handler,
+          port: 0,
+          ip: "fly-local-6pn",
+          transport: :tcp,
+          anyone: true,
+          network_encrypts: true,
+          secret: @secret,
+          authenticate: fn hello -> {:ok, hello.node} end
+        )
+
+      refute match?({:error, {%ArgumentError{message: "plain TCP" <> _}, _}}, result),
+             "guide.md's listener child spec is refused as plaintext"
+    end
+  end
+end

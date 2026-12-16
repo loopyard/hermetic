@@ -18,6 +18,7 @@ defmodule Hermetic.Test.ServerHandler do
   # authenticate gave (see `Hermetic.listen/1`).
   def handle_call({:slow, ms}, peer) when is_integer(ms) and ms in 0..5_000 do
     tell(peer, {:slow_started, ms})
+    # A handler that takes `ms` to answer: the work, not a wait.
     Process.sleep(ms)
     :done
   end
@@ -60,6 +61,7 @@ defmodule Hermetic.Test.Greeter do
 
   @impl true
   def handle_cast({:shout, text}, peer) when is_binary(text) and byte_size(text) <= 16 do
+    # A handler that takes `shout_ms` to handle: the work, not a wait.
     Process.sleep(peer.assigns[:shout_ms] || 0)
     if pid = peer.assigns[:test], do: send(pid, {:shouted, text})
   end

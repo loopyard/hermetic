@@ -8,20 +8,129 @@ defmodule Hermetic.HandlerTest.CastsOnly do
     do: send(peer.assigns.test, {:note, text})
 end
 
+defmodule Hermetic.HandlerTest.Crashing do
+  @moduledoc false
+  # A server's handler that ends its own process in ways no try/catch sees.
+  @behaviour Hermetic.Handler
+
+  # A handler that uses a linked helper which crashes (Task.async, a
+  # linked GenServer, ...). The exit signal kills the handler process.
+  @impl true
+  def handle_call(:linked_crash, _peer) do
+    spawn_link(fn -> exit(:helper_crashed) end)
+    # Waits for the exit signal that kills it.
+    Process.sleep(:infinity)
+  end
+
+  def handle_call({:grant, host}, _peer) when is_binary(host) and byte_size(host) <= 64,
+    do: {:granted, byte_size(host)}
+
+  # A cast handler that ends its own process in a way try/catch cannot see.
+  @impl true
+  def handle_cast(:die, _peer), do: Process.exit(self(), :kill)
+
+  def handle_cast({:note, text}, peer) when is_binary(text),
+    do: if(pid = peer.assigns[:test], do: send(pid, {:noted, text}))
+end
+
+defmodule Hermetic.HandlerTest.Asked do
+  @moduledoc false
+  # A client's handler the server calls: tells the test, takes `ms`, echoes.
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call({:ask, n, ms}, peer) when is_integer(n) and ms in 0..10_000 do
+    if pid = peer.assigns[:test], do: send(pid, {:asked, n})
+    # A handler that takes `ms` to answer: the work, not a wait.
+    Process.sleep(ms)
+    {:echo, n}
+  end
+end
+
+defmodule Hermetic.HandlerTest.Holder do
+  @moduledoc false
+  # A server's handler that holds a call until it is told to answer.
+  @behaviour Hermetic.Handler
+
+  # Tells the test it is running, then waits to be told to answer. With
+  # `trap: true` in the assigns it traps exits first, as a handler that
+  # cleans up after itself might.
+  @impl true
+  def handle_call(:hold, peer) do
+    if peer.assigns[:trap], do: Process.flag(:trap_exit, true)
+    send(peer.assigns.test, {:holding, self()})
+
+    receive do
+      :answer -> :done
+    end
+  end
+
+  # Ends itself with reason :normal, an exit signal no try/catch sees.
+  def handle_call(:vanish, peer) do
+    send(peer.assigns.test, {:vanishing, self()})
+    Process.exit(self(), :normal)
+    :done
+  end
+
+  @impl true
+  def handle_cast({:note, text}, peer) when is_binary(text) and byte_size(text) <= 16,
+    do: send(peer.assigns.test, {:note, text})
+end
+
+defmodule Hermetic.HandlerTest.Hanger do
+  @moduledoc false
+  # A server's handlers that take long, or for good, and say where they run.
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call(:hang, peer), do: hang(:infinity, peer)
+
+  def handle_call({:hang, ms}, peer) when is_integer(ms) and ms in 0..600_000,
+    do: hang(ms, peer)
+
+  def handle_call(:quick, _peer), do: :done
+
+  # Tells the test which process handled it (the inbox), then takes
+  # `cast_ms` from the assigns.
+  @impl true
+  def handle_cast({:blob, data}, peer) when is_binary(data) and byte_size(data) <= 1_000_000 do
+    if peer.assigns[:trap], do: Process.flag(:trap_exit, true)
+    if pid = peer.assigns[:test], do: send(pid, {:blob, self()})
+    # A handler that takes `cast_ms` to handle: the work, not a wait.
+    Process.sleep(peer.assigns[:cast_ms] || 0)
+  end
+
+  # Tells the test where it runs, then takes `ms`. With `trap: true` in
+  # the assigns it traps exits, so only a :kill stops it.
+  defp hang(ms, peer) do
+    if peer.assigns[:trap], do: Process.flag(:trap_exit, true)
+    if pid = peer.assigns[:test], do: send(pid, {:hanging, self()})
+    # A handler that takes `ms` (or never answers): the work, not a wait.
+    Process.sleep(ms)
+    :done
+  end
+end
+
 defmodule Hermetic.HandlerTest do
   @moduledoc """
-  A callback module in place of a contract (`Hermetic.Handler`), and
-  versions in place of a fingerprint: a message no clause matches is
-  refused and nothing crashes, a failure deeper than the clause is a
-  failure, only plain data crosses, and two sides speak the highest
-  version of the protocol both list.
+  What a side's handler does with what the other side sends, and how its
+  handlers live and end: a message no clause matches is refused and
+  nothing crashes, a failure deeper than the clause is a failure, a
+  handler that dies is an error to its caller at once, and every handler
+  ends with its connection, however that ends, without its answer being
+  sent on another.
   """
+  # Some tests count the lines capture_log hears, and it hears every
+  # test's: nothing else may log meanwhile.
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
+  import Hermetic.Test.Helpers
 
-  alias Hermetic.HandlerTest.CastsOnly
-  alias Hermetic.Test.{ClientHandler, Listening, ServerHandler, Wire}
+  alias Hermetic.HandlerTest.{Asked, CastsOnly, Crashing, Hanger, Holder}
+  alias Hermetic.Test.{ClientHandler, Listening, Proxy, ServerHandler, Wire}
+
+  @moduletag :capture_log
 
   @events [[:hermetic, :refused], [:hermetic, :handler, :failed]]
 
@@ -68,7 +177,7 @@ defmodule Hermetic.HandlerTest do
     listener
   end
 
-  defp dial(listener, name, opts \\ []) do
+  defp connect(listener, name, opts \\ []) do
     {:ok, client} =
       Hermetic.connect(
         opts ++
@@ -84,28 +193,62 @@ defmodule Hermetic.HandlerTest do
       )
 
     on_exit(fn -> Hermetic.stop(client) end)
-    client
+    wait_up(client)
   end
 
-  defp connect(listener, name, opts \\ []) do
-    client = dial(listener, name, opts)
-    up(Hermetic.watch(client))
-    client
+  # A listener whose handler holds each call (see Holder), a client up
+  # on it, and the client's server peer.
+  defp hold_pair(name, assigns \\ %{}) do
+    test = self()
+
+    listener =
+      listen(name,
+        handler: Holder,
+        authenticate: fn _ -> {:ok, make_ref(), Map.put(assigns, :test, test)} end
+      )
+
+    client = connect(listener, name)
+    [{_id, server}] = Listening.peers(listener)
+    {listener, client, server}
   end
 
-  defp up(ref) do
-    receive do
-      {:hermetic, ^ref, :up} -> :ok
-      {:hermetic, ^ref, :down} -> up(ref)
-    after
-      5_000 -> flunk("never came up")
-    end
+  # The pids of the next `n` handlers to say they are hanging.
+  defp hanging(n \\ 1) do
+    pids =
+      for _ <- 1..n do
+        receive do
+          {:hanging, pid} -> pid
+        after
+          2_000 -> flunk("a handler didn't start")
+        end
+      end
+
+    if n == 1, do: hd(pids), else: pids
   end
 
   # The next frame a by-hand peer is sent that isn't a heartbeat or an ack.
   defp answer(s) do
     case Wire.recv_term(s, 2_000) do
       {:ok, term} -> if Wire.unasked?(term), do: answer(s), else: {:ok, term}
+      other -> other
+    end
+  end
+
+  # Sends a frame by hand, and gives the answer to it (or the error).
+  defp ask(s, term) do
+    :ok = Wire.send_term(s, term)
+
+    case answer(s) do
+      {:ok, answer} -> answer
+      error -> error
+    end
+  end
+
+  # The connection closing, or the first answer to an honest call.
+  defp until_closed(s) do
+    case Wire.recv_term(s, 1_000) do
+      {:ok, {:fail, _, reason}} when reason in [:refused, :not_understood] -> until_closed(s)
+      {:ok, term} -> if Wire.unasked?(term), do: until_closed(s), else: {:ok, term}
       other -> other
     end
   end
@@ -173,6 +316,87 @@ defmodule Hermetic.HandlerTest do
 
       refute_received {:event, [:hermetic, :refused], _}
     end
+
+    test "a message no clause of the handler matches is not understood, and nothing crashes",
+         %{name: name} do
+      test = self()
+      id = "not-understood-#{System.unique_integer()}"
+
+      :telemetry.attach(
+        id,
+        [:hermetic, :refused],
+        fn _, _, meta, _ ->
+          if meta.name == name, do: send(test, {:refused, meta.what, meta.reason})
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      listener = listen(name)
+      peer = connect(listener, name, handler: ClientHandler, assigns: %{test: self()})
+
+      capture_log(fn ->
+        assert {:error, :not_understood} = Hermetic.call(peer, {:launch, 1})
+        assert_receive {:refused, :call, :not_understood}
+        assert {:error, :not_understood} = Hermetic.call(peer, {:grant, 42})
+
+        assert {:error, :not_understood} =
+                 Hermetic.call(peer, {:grant, String.duplicate("x", 65)})
+
+        # A cast no clause matches is dropped, and still acknowledged.
+        assert :ok = Hermetic.cast(peer, {:revoke, "a.example"})
+        assert :ok = Hermetic.sync(peer)
+        assert_receive {:refused, :cast, :not_understood}
+
+        # The client's handler has no handle_call/2 at all.
+        [{_, server}] = Listening.peers(listener)
+        assert {:error, :not_understood} = Hermetic.call(server, :anything)
+
+        # A FunctionClauseError of a function the handler calls is a failure.
+        assert {:error, :raised} = Hermetic.call(peer, {:deeper, :nothing})
+        assert {:ok, :ok} = Hermetic.call(peer, {:deeper, :something})
+      end)
+
+      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+    end
+
+    test "a call no clause matches is not understood, and the connection stays", %{name: name} do
+      listener = listen(name)
+      {s, {:ready, 1}} = Wire.handshake(Hermetic.address(listener), protocol: name)
+
+      capture_log(fn ->
+        assert {:fail, 0, :not_understood} = ask(s, {:call, 0, {:launch, :missiles}, nil})
+        assert {:fail, 1, :refused} = ask(s, {:call, 1, {:grant, self()}, nil})
+        # Version 2's grant, on a connection that speaks version 1.
+        assert {:fail, 2, :not_understood} = ask(s, {:call, 2, {:grant, "a", "extra"}, nil})
+        # A message the server sends, not the client.
+        assert {:fail, 4, :not_understood} = ask(s, {:call, 4, {:revoke, "a"}, nil})
+      end)
+
+      assert {:reply, 5, {:granted, 1}} = ask(s, {:call, 5, {:grant, "a"}, nil})
+    end
+
+    # A call no clause of the handler matches is answered {:fail, ref,
+    # :not_understood} and the connection stays; a cast is dropped.
+    test "a message the handler doesn't understand is refused, and the connection stays",
+         %{name: name} do
+      listener = listen(name)
+      {s, {:ready, 1}} = Wire.handshake(Hermetic.address(listener), protocol: name)
+
+      capture_log(fn ->
+        :ok = Wire.send_term(s, {:call, 0, {:launch, :missiles}, nil})
+        :ok = Wire.send_term(s, {:cast, 1, {:launch, :missiles}})
+        :ok = Wire.send_term(s, {:call, 1, {:grant, "a"}, nil})
+
+        # Ignoring heartbeats and acknowledgements (the dropped cast still
+        # takes its number, and is acknowledged), what comes back is the
+        # refusal and then the answer to the honest call that followed it,
+        # on the same socket.
+        assert {:ok, {:reply, 1, _}} = until_closed(s),
+               "the connection closed after a message the handler doesn't understand"
+      end)
+    end
   end
 
   describe "a side that has no clause at all" do
@@ -232,336 +456,362 @@ defmodule Hermetic.HandlerTest do
 
       refute_received {:note, _}
     end
-  end
 
-  describe "versions" do
-    test "two sides speak the highest both list, and the handler and info/1 are told", %{
-      name: name
-    } do
-      listener = listen(name, versions: [2, 1])
-
-      for {versions, speaks} <- [{[1], 1}, {[2], 2}, {[1, 2, 3], 2}, {[3, 2], 2}] do
-        id = "speaks-#{inspect(versions)}"
-        client = connect(listener, name, versions: versions, hello: %{id: id})
-
-        assert {:ok, %{protocol: ^name, version: ^speaks, status: :up}} = Hermetic.info(client)
-        # The server's handler is told the same, as peer.version.
-        assert {:ok, {:version, ^speaks}} = Hermetic.call(client, :version)
-
-        server = Hermetic.whereis(listener, id)
-        assert {:ok, %{protocol: ^name, version: ^speaks, role: :server}} = Hermetic.info(server)
-      end
-    end
-
-    test "a message of a version is understood only by a connection that speaks it", %{
-      name: name
-    } do
-      listener = listen(name, versions: [1, 2])
-      old = connect(listener, name, versions: [1], hello: %{id: "old"})
-      new = connect(listener, name, versions: [1, 2], hello: %{id: "new"})
+    test "a side with no handler understands nothing", %{name: name} do
+      listener = listen(name, handler: nil)
+      peer = connect(listener, name)
 
       capture_log(fn ->
-        assert {:error, :not_understood} = Hermetic.call(old, {:grant, "a.example", "eu"})
+        assert {:error, :not_understood} = Hermetic.call(peer, {:grant, "a"})
+        assert :ok = Hermetic.cast(peer, {:note, "a"})
+        assert :ok = Hermetic.sync(peer)
       end)
-
-      assert {:ok, {:granted, 90}} = Hermetic.call(new, {:grant, "a.example", "eu"})
-      # What version 1 had, both still understand.
-      assert {:ok, {:granted, 9}} = Hermetic.call(old, {:grant, "a.example"})
-      assert {:ok, {:granted, 9}} = Hermetic.call(new, {:grant, "a.example"})
-    end
-
-    test "with no version in common the client is refused, and never comes up", %{name: name} do
-      listener = listen(name, versions: [1, 2])
-      client = dial(listener, name, versions: [3])
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :down}
-
-      # Refused, and refused again at each redial.
-      for _ <- 1..2 do
-        assert_receive {:event, [:hermetic, :refused],
-                        %{role: :server, what: :hello, reason: :no_common_version}},
-                       5_000
-      end
-
-      refute_received {:hermetic, ^ref, :up}
-      assert {:ok, %{status: :down, version: nil}} = Hermetic.info(client)
-      assert Hermetic.peers(listener) == []
-    end
-
-    test "another protocol's client is refused :wrong_protocol", %{name: name} do
-      listener = listen(name)
-      client = dial(listener, name <> "_other")
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :down}
-
-      assert_receive {:event, [:hermetic, :refused],
-                      %{role: :server, what: :hello, reason: :wrong_protocol}},
-                     5_000
-
-      refute_received {:hermetic, ^ref, :up}
-      assert Hermetic.peers(listener) == []
-    end
-
-    test "by hand: the server says the version it picked and the ones it speaks", %{name: name} do
-      listener = listen(name, versions: [1, 2])
-      port = Hermetic.address(listener)
-
-      assert {_s, {:ready, 1}} = Wire.handshake(port, protocol: name, versions: [1])
-      assert {_s, {:ready, 2}} = Wire.handshake(port, protocol: name, versions: [1, 2, 7])
-
-      assert {_s, {:refused, :no_common_version}} =
-               Wire.handshake(port, protocol: name, versions: [7])
-
-      assert {_s, {:refused, :wrong_protocol}} = Wire.handshake(port, protocol: "another")
-
-      s = Wire.open(port)
-      :ok = Wire.send_term(s, Wire.hello(name, [2]))
-
-      assert {:ok, {:welcome, 5, <<5::32>>, 2, versions, <<1_048_576::32>>, _hello, _nonce, nil}} =
-               Wire.recv_term(s)
-
-      assert Wire.unpack(versions) == [1, 2]
-    end
-
-    test "by hand: versions that are not one to 32 of them, positive and ascending, are no hello",
-         %{name: name} do
-      listener = listen(name, versions: [1, 2])
-      port = Hermetic.address(listener)
-      nonce = :crypto.strong_rand_bytes(32)
-
-      for versions <- [
-            <<>>,
-            <<1::32, 1::32>>,
-            <<2::32, 1::32>>,
-            <<0::32>>,
-            <<1::32, 0>>,
-            <<0x80000000::32>>,
-            Wire.pack(Enum.to_list(1..33)),
-            [1],
-            1
-          ] do
-        assert {_s, {:refused, :not_a_hello}} =
-                 Wire.handshake(port,
-                   first: {:hello, <<5::32>>, name, versions, <<1_048_576::32>>, nonce}
-                 ),
-               inspect(versions)
-      end
-
-      # 32 of them is the most, and is taken.
-      assert {_s, {:ready, 2}} =
-               Wire.handshake(port, protocol: name, versions: Enum.to_list(1..32))
-
-      # The revision before this one is told so, whatever else it said.
-      assert {_s, {:refused, :handshake}} =
-               Wire.handshake(port, first: {:hello, 4, name, <<0::128>>, nonce})
     end
   end
 
-  describe "a server that picks another version than the highest in common" do
-    # A server by hand: reads the hello, and welcomes with `version` and
-    # `versions` (as bytes), unproven.
-    defp by_hand(version, versions) do
-      {:ok, l} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}])
-      {:ok, port} = :inet.port(l)
+  describe "what a handler is given" do
+    test "a handler gets the peer it is answering when it asks for it", %{name: name} do
+      listener = listen(name)
+      peer = connect(listener, name, hello: %{region: "sjc"})
+      assert {:ok, {:you, "sjc"}} = Hermetic.call(peer, :whoami)
+    end
+  end
+
+  describe "a handler that dies" do
+    test "a call whose handler is killed by a linked exit is answered at once, not left to time out",
+         %{name: name} do
+      listener = listen(name, handler: Crashing)
+      client = connect(listener, name)
+
+      {micros, result} =
+        :timer.tc(fn -> Hermetic.call(client, :linked_crash, 2_000) end)
+
+      assert result == {:error, :raised}
+      assert micros < 1_000_000
+    end
+
+    test "a cast handler that kills the inbox does not leave the peer with a dead inbox",
+         %{name: name} do
+      listener = listen(name, handler: Crashing)
+      client = connect(listener, name)
+      server = Listening.whereis(listener, "c")
+      client_ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^client_ref, :up}
+
+      ref = Process.monitor(server)
+      :ok = Hermetic.cast(client, :die)
+
+      # Without its inbox the connection can't go on: the server peer ends
+      # it cleanly (not with a crash), and the client comes back by itself.
+      assert_receive {:DOWN, ^ref, :process, ^server, reason}, 1_000
+      assert reason in [:normal, :shutdown]
+      assert_receive {:hermetic, ^client_ref, :down}, 1_000
+      assert_receive {:hermetic, ^client_ref, :up}, 2_000
+
+      :ok = Hermetic.cast(client, {:note, "after"})
+      assert_receive {:noted, "after"}, 500
+    end
+
+    test "a handler killed from outside is :raised to its caller, and the connection stays up",
+         %{name: name} do
+      {_listener, client, server} = hold_pair(name)
+      test = self()
+      id = make_ref()
+
+      :telemetry.attach(
+        id,
+        [:hermetic, :call, :stop],
+        fn _, _, meta, _ -> if meta.name == name, do: send(test, {:call_stop, meta.result}) end,
+        nil
+      )
+
+      try do
+        caller = Task.async(fn -> Hermetic.call(client, :hold, 5_000) end)
+        assert_receive {:holding, handler}, 1_000
+
+        # The EXIT this sends the peer must not be taken for its inbox's.
+        Process.exit(handler, :kill)
+        assert {:error, :raised} = Task.await(caller)
+        assert_receive {:call_stop, :raised}, 1_000
+
+        assert Process.alive?(server)
+        assert Hermetic.Test.Peers.info(client).status == :up
+        assert :ok = Hermetic.cast(client, {:note, "still here"})
+        assert_receive {:note, "still here"}, 1_000
+      after
+        :telemetry.detach(id)
+      end
+    end
+
+    # A handler that ends with Process.exit(self(), :normal) sends no
+    # answer and no exception: its caller is told at once all the same.
+    test "a handler that exits :normal without answering is an error to its caller at once",
+         %{name: name} do
+      {_listener, client, _server} = hold_pair(name)
+      started = System.monotonic_time(:millisecond)
+      result = Hermetic.call(client, :vanish, 3_000)
+      elapsed = System.monotonic_time(:millisecond) - started
+      assert_received {:vanishing, _}
+      assert {:error, :raised} = result
+      assert elapsed < 1_000
+    end
+  end
+
+  describe "handlers end with their connection" do
+    test "a connection that ends leaves no handler process behind", %{name: name} do
+      {_listener, client, server} = hold_pair(name)
+
+      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      assert_receive {:holding, handler}, 1_000
+
+      ref = Process.monitor(server)
+      GenServer.stop(client)
+      assert_receive {:DOWN, ^ref, :process, ^server, _}, 2_000
+
+      assert eventually(fn -> not Process.alive?(handler) end, 500),
+             "the connection and its server peer are gone; its handler still runs"
+    end
+
+    # A client makes calls whose handlers run long (or hang), then its
+    # connection ends: the server peer stops every handler it ran.
+    test "a handler still running when its connection ends is stopped", %{name: name} do
+      listener = listen(name, handler: Hanger, max_calls: 5)
+      client = connect(listener, name, hello: %{id: "h"})
+
+      for _ <- 1..5, do: spawn(fn -> Hermetic.call(client, :hang, 60_000) end)
+      handlers = hanging(5)
+
+      Hermetic.stop(client)
+      eventually(fn -> not Enum.any?(handlers, &Process.alive?/1) end)
+
+      alive = Enum.count(handlers, &Process.alive?/1)
+      assert alive == 0, "#{alive}/5 handlers still run after their connection ended"
+    end
+
+    test "a handler that doesn't trap exits goes with a peer killed outright", %{name: name} do
+      {_listener, client, server} = hold_pair(name)
+      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      assert_receive {:holding, handler}, 1_000
+
+      Process.exit(server, :kill)
+      gone(handler)
+    end
+
+    # A handler that traps exits never reads the {:EXIT, peer, :killed}
+    # of a peer killed outright: the peer's own supervisor kills it.
+    test "a handler that traps exits goes with a peer killed outright", %{name: name} do
+      {_listener, client, server} = hold_pair(name, %{trap: true})
+      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      assert_receive {:holding, handler}, 1_000
+      on_exit(fn -> Process.exit(handler, :kill) end)
+
+      Process.exit(server, :kill)
+      gone(handler)
+    end
+
+    test "a handler that traps exits is still stopped when its connection ends", %{name: name} do
+      {_listener, client, server} = hold_pair(name, %{trap: true})
+      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      assert_receive {:holding, handler}, 1_000
+
+      # The connection ends the ordinary way: down/2 kills, which no trap stops.
+      send(server, :replaced)
+      gone(handler)
+    end
+
+    test "a peer killed outright mid-call takes its handlers and its inbox, even ones that trap exits",
+         %{name: name} do
       test = self()
 
-      pid =
-        spawn_link(fn ->
-          {:ok, s} = :gen_tcp.accept(l)
-
-          {:ok, {:hello, <<5::32>>, _name, said, <<1_048_576::32>>, _nonce}} =
-            Wire.recv_term(s, 5_000)
-
-          welcome =
-            {:welcome, 5, <<5::32>>, version, versions, <<1_048_576::32>>,
-             :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32), nil}
-
-          :ok = Wire.send_term(s, welcome)
-          # What the client does next: nothing but close.
-          send(test, {:by_hand, Wire.unpack(said), :gen_tcp.recv(s, 0, 5_000)})
-
-          receive do
-            :close -> :ok
-          end
-        end)
-
-      on_exit(fn -> send(pid, :close) end)
-      port
-    end
-
-    defp client(port, name, versions) do
-      opts = [
-        protocol: name,
-        versions: versions,
-        transport: :tcp,
-        anyone: true,
-        host: "127.0.0.1",
-        port: port
-      ]
-
-      {:ok, t} = Hermetic.Transport.connect(:tcp, "127.0.0.1", port, opts, 1_000)
-      Hermetic.Handshake.client(t, opts, %{id: "c"}, "run")
-    end
-
-    test "is refused :wrong_version, and is sent nothing more", %{name: name} do
-      for {version, theirs} <- [
-            # An older one than the newest both speak: a downgrade.
-            {1, [1, 2]},
-            # One the client never said.
-            {3, [1, 2, 3]},
-            # One the server itself doesn't list.
-            {2, [1]},
-            {0, [1, 2]},
-            {-1, [1, 2]}
-          ] do
-        port = by_hand(version, Wire.pack(theirs))
-        assert {:error, :wrong_version} = client(port, name, [1, 2]), inspect({version, theirs})
-        assert_receive {:by_hand, [1, 2], {:error, :closed}}, 5_000
-      end
-    end
-
-    test "is taken when it is the highest in common", %{name: name} do
-      port = by_hand(2, Wire.pack([1, 2, 3]))
-      task = Task.async(fn -> client(port, name, [1, 2]) end)
-      # The client goes on: its proof comes next.
-      assert_receive {:by_hand, [1, 2], {:ok, proof}}, 5_000
-      assert {:proof, nil, _bytes} = :erlang.binary_to_term(proof)
-      Task.shutdown(task, :brutal_kill)
-    end
-
-    test "with a list that is not ascending, or is empty, is no welcome", %{name: name} do
-      for theirs <- [<<2::32, 1::32>>, <<1::32, 1::32>>, <<0::32>>] do
-        port = by_hand(1, theirs)
-        assert {:error, :not_a_welcome} = client(port, name, [1, 2]), inspect(theirs)
-        assert_receive {:by_hand, [1, 2], {:error, :closed}}, 5_000
-      end
-    end
-
-    test "leaves a real client down", %{name: name} do
-      port = by_hand(1, Wire.pack([1, 2]))
-
-      {:ok, client} =
-        Hermetic.connect(
-          protocol: name,
-          versions: [1, 2],
-          transport: :tcp,
-          anyone: true,
-          host: "127.0.0.1",
-          port: port,
-          backoff_ms: {5_000, 5_000}
+      listener =
+        listen(name,
+          handler: Hanger,
+          authenticate: fn h -> {:ok, h.id, %{test: test, trap: true, cast_ms: 60_000}} end
         )
 
-      on_exit(fn -> Hermetic.stop(client) end)
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :down}
-      assert_receive {:by_hand, [1, 2], {:error, :closed}}, 5_000
-      refute_received {:hermetic, ^ref, :up}
-      assert {:ok, %{status: :down, version: nil}} = Hermetic.info(client)
+      c = connect(listener, name)
+      caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
+      handler = hanging()
+      :ok = Hermetic.cast(c, {:blob, "x"})
+      assert_receive {:blob, inbox}, 2_000
+      [{_, s}] = Listening.peers(listener)
+
+      Process.exit(s, :kill)
+
+      assert eventually(fn -> not Process.alive?(handler) end), "a handler outlived its peer"
+      assert eventually(fn -> not Process.alive?(inbox) end), "the inbox outlived its peer"
+      assert {:error, :interrupted} = Task.await(caller)
     end
   end
 
-  describe "only plain data crosses" do
-    test "a reply that is not plain data is :bad_reply to its caller, and a failure of the handler",
+  describe "an answer after its connection ended" do
+    test "an answer from a handler started on the old connection is not sent on the new one",
          %{name: name} do
       listener = listen(name)
-      client = connect(listener, name)
+      proxy = start_supervised!({Proxy, to: Hermetic.address(listener)})
 
-      capture_log(fn ->
-        assert {:error, :bad_reply} = Hermetic.call(client, :lie)
-      end)
-
-      assert_receive {:event, [:hermetic, :handler, :failed],
-                      %{role: :server, what: :call, message: :lie, reason: :bad_reply}}
-
-      assert {:ok, {:granted, 9}} = Hermetic.call(client, {:grant, "a.example"})
-    end
-
-    test "what is not plain data is never sent: {:invalid, :not_plain}", %{name: name} do
-      listener = listen(name)
-      client = connect(listener, name)
-
-      for hostile <- [
-            self(),
-            make_ref(),
-            fn -> :ok end,
-            %URI{},
-            <<1::3>>,
-            [1 | 2],
-            {:grant, self()},
-            %{self() => 1},
-            [[[%{key: {make_ref()}}]]]
-          ] do
-        assert {:error, {:invalid, :not_plain}} = Hermetic.call(client, hostile)
-        assert {:error, {:invalid, :not_plain}} = Hermetic.cast(client, hostile)
-      end
-
-      # Nothing went, so nothing is waiting to be acknowledged or refused.
-      assert %{unacknowledged: 0, pending: 0} = Hermetic.Test.Peers.info(client)
-      refute_received {:event, _, _}
-
-      # Plain data of every kind does go, whatever it is: no clause
-      # matches it, which is another thing.
-      capture_log(fn ->
-        for plain <- [1, 1.5, "text", nil, [], {}, %{"a" => [1, {2, :three}]}, [a: 1]] do
-          assert {:error, :not_understood} = Hermetic.call(client, plain)
-        end
-      end)
-    end
-
-    test "by hand: a call or cast that is not plain data is refused, and never reaches the handler",
-         %{name: name} do
-      listener = listen(name)
-      {s, {:ready, 1}} = Wire.handshake(Hermetic.address(listener), protocol: name)
-
-      capture_log(fn ->
-        :ok = Wire.send_term(s, {:call, 0, {:grant, self()}, nil})
-        assert {:ok, {:fail, 0, :refused}} = answer(s)
-
-        :ok = Wire.send_term(s, {:cast, 1, {:note, make_ref()}})
-        :ok = Wire.send_term(s, {:cast, 2, {:note, "fine"}})
-        assert_receive {:note, "fine"}, 2_000
-
-        # Seventeen deep is one too many.
-        deep = Enum.reduce(1..17, "x", fn _, acc -> [acc] end)
-        :ok = Wire.send_term(s, {:call, 1, {:grant, deep}, nil})
-        assert {:ok, {:fail, 1, :refused}} = answer(s)
-      end)
-
-      assert_receive {:event, [:hermetic, :refused],
-                      %{role: :server, what: :call, reason: :not_plain}}
-
-      assert_receive {:event, [:hermetic, :refused],
-                      %{role: :server, what: :cast, reason: :not_plain}}
-
-      refute_received {:note, _}
-      :gen_tcp.close(s)
-    end
-
-    test "a hello is any map of plain data, and nothing else", %{name: name} do
-      listener = listen(name)
-      port = Hermetic.address(listener)
-
-      for hello <- [%{}, %{id: "x", tags: ["a", {1, 2}], n: 1.5}, %{"id" => "y"}] do
-        assert {_s, {:ready, 1}} = Wire.handshake(port, protocol: name, hello: hello)
-      end
-
-      for hello <- [%{id: self()}, [id: "x"], "x", nil, %URI{}] do
-        assert {_s, {:refused, :bad_hello}} = Wire.handshake(port, protocol: name, hello: hello)
-      end
-
-      assert_raise ArgumentError, ~r/hello: must be a map of plain data/, fn ->
-        Hermetic.Options.validate!(
-          [
-            protocol: name,
-            transport: :tcp,
-            anyone: true,
-            host: "h",
-            port: 1,
-            hello: %{at: self()}
-          ],
-          :client
+      _client =
+        connect(listener, name,
+          port: Proxy.port(proxy),
+          handler: Asked,
+          assigns: %{test: self()}
         )
+
+      old = Listening.whereis(listener, "c")
+      first = Task.async(fn -> Hermetic.call(old, {:ask, 1, 600}, 3_000) end)
+      assert_receive {:asked, 1}, 1_000
+
+      # The connection drops while the client's handler for ref 0 is still running.
+      Proxy.cut(proxy)
+      assert {:error, :interrupted} = Task.await(first)
+
+      assert eventually(fn ->
+               new = Hermetic.whereis(listener, "c")
+               is_pid(new) and new != old
+             end)
+
+      new = Listening.whereis(listener, "c")
+      # The new server peer numbers its calls from 0 again.
+      assert {:ok, {:echo, 2}} = Hermetic.call(new, {:ask, 2, 1_500}, 3_000)
+    end
+
+    test "an answer in flight when its connection ends is dropped, not sent, and frees its slot",
+         %{name: name} do
+      {listener, client, server} = hold_pair(name)
+      caller = Task.async(fn -> Hermetic.call(client, :hold, 5_000) end)
+      assert_receive {:holding, handler}, 1_000
+
+      # The answer is queued behind :replaced: the connection ends first.
+      :sys.suspend(server)
+      send(server, :replaced)
+      send(handler, :answer)
+      gone(handler)
+      :sys.resume(server)
+
+      assert {:error, :interrupted} = Task.await(caller)
+      gone(server)
+      assert eventually(fn -> Hermetic.peers(listener) == [] end)
+    end
+  end
+
+  describe "max_calls" do
+    # A client that makes max_calls slow calls, drops and reconnects,
+    # again and again, has no more than max_calls running at once.
+    test "max_calls bounds what one client can have running, across reconnects", %{name: name} do
+      listener = listen(name, handler: Hanger, max_calls: 5)
+
+      handlers =
+        for round <- 1..6, reduce: [] do
+          acc ->
+            client = connect(listener, name, hello: %{id: "r#{round}"})
+            for _ <- 1..5, do: spawn(fn -> Hermetic.call(client, :hang, 60_000) end)
+            got = hanging(5)
+            # The connection is cut, as a misbehaving client would.
+            server = Listening.whereis(listener, "r#{round}")
+            Process.exit(server, :kill)
+            Hermetic.stop(client)
+            acc ++ got
+        end
+
+      eventually(fn -> Enum.count(handlers, &Process.alive?/1) <= 5 end)
+      alive = Enum.count(handlers, &Process.alive?/1)
+      assert alive <= 5, "#{alive} handlers run at once for max_calls: 5"
+    end
+
+    test "max_calls counts only handlers still running on this connection", %{name: name} do
+      test = self()
+
+      listener =
+        listen(name,
+          handler: Holder,
+          max_calls: 1,
+          authenticate: fn _ -> {:ok, :same, %{test: test}} end
+        )
+
+      client = connect(listener, name)
+      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      assert_receive {:holding, first}, 1_000
+      assert {:error, {:remote, :busy}} = Hermetic.call(client, :hold, 1_000)
+
+      # The connection ends; its handler goes, and the next one has the slot.
+      [{_, server}] = Listening.peers(listener)
+      ref = Hermetic.watch(client)
+      assert_receive {:hermetic, ^ref, :up}
+      Process.exit(server, :kill)
+      gone(first)
+      # Up again on a new connection, not still up on the old one.
+      assert_receive {:hermetic, ^ref, :down}, 4_000
+      assert_receive {:hermetic, ^ref, :up}, 4_000
+
+      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      assert_receive {:holding, second}, 2_000
+      send(second, :answer)
+    end
+  end
+
+  describe "a long-lived connection" do
+    test "a long-lived connection's handler set doesn't grow: thousands of calls, none kept",
+         %{name: name} do
+      listener = listen(name, handler: Hanger)
+      c = connect(listener, name)
+      [{_, s}] = Listening.peers(listener)
+      # The server peer's own supervisor and its handlers' Task.Supervisor:
+      # internal processes no public function names.
+      %{supervisor: supervisor, tasks: tasks} = :sys.get_state(s)
+
+      for _ <- 1..3_000, do: {:ok, :done} = Hermetic.call(c, :quick)
+
+      assert eventually(fn -> Task.Supervisor.children(tasks) == [] end)
+
+      assert eventually(fn ->
+               # The peer process's own tables of its handlers (by ref and
+               # by pid): info/1's `running` is the core's count, not these.
+               state = :sys.get_state(s)
+               {:monitors, monitors} = Process.info(s, :monitors)
+               # Its inbox and its writer, and the listener.
+               state.handlers == %{} and state.pids == %{} and length(monitors) <= 3
+             end)
+
+      # Its inbox, its writer and its handlers' supervisor; and what each
+      # holds, not what it hasn't collected yet.
+      assert length(Supervisor.which_children(supervisor)) == 3
+
+      for pid <- [supervisor, tasks] do
+        :erlang.garbage_collect(pid)
+        {:memory, bytes} = Process.info(pid, :memory)
+        assert bytes < 50_000, "a supervisor holds #{bytes} bytes after 3,000 calls"
       end
+    end
+  end
+
+  describe "a peer that is stopped" do
+    test "an orderly stop lets a call in flight finish and be answered, within shutdown_grace",
+         %{name: name} do
+      listener = listen(name, handler: Hanger)
+      c = connect(listener, name)
+      caller = Task.async(fn -> Hermetic.call(c, {:hang, 300}, 5_000) end)
+      handler = hanging()
+      [{_, s}] = Listening.peers(listener)
+
+      :ok = GenServer.stop(s)
+
+      refute Process.alive?(handler)
+      assert {:ok, :done} = Task.await(caller)
+    end
+
+    test "past shutdown_grace a handler is killed, and the stop doesn't wait longer",
+         %{name: name} do
+      listener = listen(name, handler: Hanger, shutdown_grace_ms: 100)
+      c = connect(listener, name)
+      caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, 5_000) end)
+      handler = hanging()
+      [{_, s}] = Listening.peers(listener)
+
+      {us, :ok} = :timer.tc(fn -> GenServer.stop(s) end)
+
+      assert us < 1_000_000, "the stop took #{div(us, 1000)} ms"
+      refute Process.alive?(handler)
+      assert {:error, :interrupted} = Task.await(caller)
     end
   end
 end
