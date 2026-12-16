@@ -2,8 +2,8 @@ theory HermeticHandshake
 begin
 
 /*
-  Symbolic (Dolev-Yao) model of the Hermetic handshake, revision 4
-  (lib/hermetic/handshake.ex: client/5, server/5, transcript/6, mac/4,
+  Symbolic (Dolev-Yao) model of the Hermetic handshake, revision 5
+  (lib/hermetic/handshake.ex: client/4, server/4, transcript/7, mac/4,
   held/4, secrets/1, replaced_frame/2, replaced?/3). References below are
   to function names in that module unless another file is named.
 
@@ -25,12 +25,20 @@ begin
     is unambiguous (labels hold no 0 byte, T is length-prefixed), so
     tupling is faithful.
   - Hermetic.Canonical.encode of the transcript is tupling; T is
-    {4, name, cprint, sprint, cnonce, snonce, binding}.
-  - Shapes are shape(print), a public function: anyone can compute any
-    contract's shape. Server hellos are public names (docs admit they are
-    public). Client hellos and instances are fresh values. Windows
-    {max_casts, max_cast_bytes} are pairs of public names, each side's its
-    own.
+    {5, name, client versions, server versions, version, cnonce, snonce,
+    binding}.
+  - There are two versions of a protocol, 'v1' and the newer 'v2'. The
+    versions a side speaks are a pair <v1?, v2?> of public names, 'y'
+    where it speaks that one: <'y', 'y'> is versions: [1, 2]. (The code
+    sends up to 32 integers; two are enough for one to be newer.) The
+    server picks 'v2' when both pairs say 'y' for it, else 'v1' when both
+    do for that (highest/2), and the client takes the pick only if it is
+    what the two pairs give (picked/3). A side that speaks neither, or
+    two sides with nothing in common, have no rule: the server refuses
+    (:no_common_version), which is no event here.
+  - Server hellos are public names (docs admit they are public). Client
+    hellos and instances are fresh values. Windows {max_casts,
+    max_cast_bytes} are pairs of public names, each side's its own.
   - After `ready` a client says one frame, the bare atom :here ('here'),
     and only then does the server register the connection under its id
     (Hermetic.Peer.Core's arriving, Hermetic.Listener.Registry.register/5):
@@ -47,7 +55,7 @@ begin
     ('nokey' here: anyone can make any "proof").
 */
 
-functions: hmac/2, shape/1
+functions: hmac/2
 
 // What transcript/6 puts in T for the connection: Transport.binding/1.
 // -D=NOBIND is a control only: T without the binding, to show that the
@@ -58,13 +66,23 @@ macros: tb(b) = 'nobind'
 macros: tb(b) = b
 #endif
 
-// T, transcript/6: {@revision, name, client print, server print, client
-// nonce, server nonce, binding}. -D=REVOUT is a control only: T without
-// the revision, as revision 2 had it, to show revision_agreement fails.
+// T, transcript/7: {@revision, name, the client's versions, the server's
+// versions, the version picked, client nonce, server nonce, binding}.
+// tro is the T of a server on another revision, '4' (OLDPEER below).
+// -D=REVOUT is a control only: both without the revision, as revision 2
+// had it, to show revision_agreement fails. -D=VERSOUT is a control only:
+// T without the versions and the pick, to show the no_downgrade lemmas
+// fail. Tamarin does not nest #ifdef, so each case says all its flags.
 #ifdef REVOUT
-macros: tr(name, pc, ps, nc, ns, b) = <name, pc, ps, nc, ns, tb(b)>
-#else
-macros: tr(name, pc, ps, nc, ns, b) = <'4', name, pc, ps, nc, ns, tb(b)>
+macros: tr(name, vc, vs, v, nc, ns, b) = <name, vc, vs, v, nc, ns, tb(b)>,
+        tro(name, vc, vs, v, nc, ns, b) = <name, vc, vs, v, nc, ns, tb(b)>
+#endif
+#ifdef VERSOUT
+macros: tr(name, vc, vs, v, nc, ns, b) = <'5', name, nc, ns, tb(b)>
+#endif
+#ifdef not REVOUT & not VERSOUT
+macros: tr(name, vc, vs, v, nc, ns, b) = <'5', name, vc, vs, v, nc, ns, tb(b)>,
+        tro(name, vc, vs, v, nc, ns, b) = <'4', name, vc, vs, v, nc, ns, tb(b)>
 #endif
 
 // The label in each MAC: "hermetic " <> side <> 0 (mac/4), with
@@ -78,23 +96,31 @@ macros: lab(x) = x
 #endif
 
 // What each side's proof covers of what it sends. The client's proof
-// bytes are {hello, shape | nil, instance, window}; the server's ready
-// bytes are {shape | nil, window}; a window is {max_casts, max_cast_bytes}.
+// bytes are {hello, instance, window}; the server's ready bytes are its
+// window; a window is {max_casts, max_cast_bytes}.
 // -D=WINDOWOUT is a control only: the windows travel beside the MAC'd
 // bytes instead of inside them, to show the window lemmas fail then.
 #ifdef WINDOWOUT
-macros: cmac(hc, sh, inst, wc) = <hc, sh, inst>, rmac(shs, ws) = shs
+macros: cmac(hc, inst, wc) = <hc, inst>, rmac(ws) = 'nowindow'
 #else
-macros: cmac(hc, sh, inst, wc) = <hc, sh, inst, wc>, rmac(shs, ws) = <shs, ws>
+macros: cmac(hc, inst, wc) = <hc, inst, wc>, rmac(ws) = ws
 #endif
 
 // The client's optional authenticate: of the server's hello (intended/3),
 // run after the welcome's proof and before the client sends anything of
 // its own. -D=CHECKSERVER models a client that uses it to accept only the
 // server instance it meant, where each server's hello names itself.
+// sh(S, hs) is the hello a server S says: any public name, or with
+// CHECKSERVER its own name (servers put distinct names in their hellos).
 #ifdef CHECKSERVER
 restriction Intended: "All S hs #i. Intended(S, hs) @i ==> S = hs"
+macros: sh(S, hs) = S
+#else
+macros: sh(S, hs) = hs
 #endif
+
+// 'v1' is picked only when 'v2' is not spoken by both (highest/2).
+restriction NotBoth: "All x y #i. NotBoth(x, y) @i ==> not (x = 'y' & y = 'y')"
 
 restriction Equality:   "All x y #i. Eq(x, y) @i ==> x = y"
 restriction Inequality: "All x #i. Neq(x, x) @i ==> F"
@@ -216,8 +242,9 @@ rule Adv_read_s2c: [ !Adv(b), S2C(b, m) ] --> [ Out(m) ]
 #endif
 
 // ---------------------------------------------------------------- client
-// client/5. S is the server the client meant to dial (with IDENTITY, the
-// name in the server's certificate); <$wn, $wb> its window.
+// client/4. S is the server the client meant to dial (with IDENTITY, the
+// name in the server's certificate); <$c1, $c2> the versions it speaks;
+// <$wn, $wb> its window.
 
 #ifdef ROTATE
 // secret: [k, ko] in either order. held/4 takes the first in the list the
@@ -226,75 +253,75 @@ rule Adv_read_s2c: [ !Adv(b), S2C(b, m) ] --> [ Out(m) ]
 rule C_hello:
   [ CEnd(b, C, S), !Secret(k), !Secret(ko), Fr(~nc), Fr(~hc), Fr(~inst) ]
 --[ ClientStart(C, ~nc), ClientList(C, ~nc, k, ko) ]->
-  [ C2S(b, <'hello', '4', $name, $pc, ~nc>),
-    CHello(b, C, S, k, $name, $pc, ~nc, ~hc, ~inst, <$wn, $wb>) ]
+  [ C2S(b, <'hello', '5', $name, <$c1, $c2>, ~nc>),
+    CHello(b, C, S, k, $name, <$c1, $c2>, ~nc, ~hc, ~inst, <$wn, $wb>) ]
 #else
 rule C_hello:
   [ CEnd(b, C, S), !Secret(k), Fr(~nc), Fr(~hc), Fr(~inst) ]
 --[ ClientStart(C, ~nc) ]->
-  [ C2S(b, <'hello', '4', $name, $pc, ~nc>),
-    CHello(b, C, S, k, $name, $pc, ~nc, ~hc, ~inst, <$wn, $wb>) ]
+  [ C2S(b, <'hello', '5', $name, <$c1, $c2>, ~nc>),
+    CHello(b, C, S, k, $name, <$c1, $c2>, ~nc, ~hc, ~inst, <$wn, $wb>) ]
 #endif
 
-// welcomed/2, held/4 (proven(:server)), intended/3,
-// same = their_print == print
-rule C_welcome_same:
-  let T  = tr(name, pc, ps, nc, ns, b)
-      mc = <hc, 'nil', inst, wc>
+// welcomed/2, held/4 (proven(:server)), picked/3, intended/3. The pick
+// is 'v2' and both speak it:
+rule C_welcome_newest:
+  let vc = <c1, 'y'>
+      vs = <s1, 'y'>
+      T  = tr(name, vc, vs, 'v2', nc, ns, b)
+      mc = <hc, inst, wc>
   in
-  [ CHello(b, C, S, k, name, pc, nc, hc, inst, wc),
-    S2C(b, <'welcome', ps, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
---[ Eq(pc, ps),
-    Intended(S, hs),
+  [ CHello(b, C, S, k, name, vc, nc, hc, inst, wc),
+    S2C(b, <'welcome', 'v2', vs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
+--[ Intended(S, hs),
     ClientAcceptWelcome(C, S, b, T, hs), ClientUsesKey(C, T, k),
+    ClientVersion(C, T, vc, vs, 'v2'),
     ClientSentProof(C, T, mc), ClientSentWindow(C, T, wc),
     SecretHello(S, hc), SecretInstance(inst) ]->
-  [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, 'nil', inst, wc)>), mc>),
-    CProof(b, C, S, k, T, 'same', wc) ]
+  [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, inst, wc)>), mc>),
+    CProof(b, C, S, k, T, wc) ]
 
-rule C_welcome_diff:
-  let T  = tr(name, pc, ps, nc, ns, b)
-      mc = <hc, shape(pc), inst, wc>
+// or it is 'v1', both speak it, and 'v2' is not spoken by both:
+rule C_welcome_older:
+  let vc = <'y', c2>
+      vs = <'y', s2>
+      T  = tr(name, vc, vs, 'v1', nc, ns, b)
+      mc = <hc, inst, wc>
   in
-  [ CHello(b, C, S, k, name, pc, nc, hc, inst, wc),
-    S2C(b, <'welcome', ps, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
---[ Neq(pc, ps),
+  [ CHello(b, C, S, k, name, vc, nc, hc, inst, wc),
+    S2C(b, <'welcome', 'v1', vs, hs, ns, hmac(k, <lab('server'), T, hs>)>) ]
+--[ NotBoth(c2, s2),
     Intended(S, hs),
     ClientAcceptWelcome(C, S, b, T, hs), ClientUsesKey(C, T, k),
+    ClientVersion(C, T, vc, vs, 'v1'),
     ClientSentProof(C, T, mc), ClientSentWindow(C, T, wc),
     SecretHello(S, hc), SecretInstance(inst) ]->
-  [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, shape(pc), inst, wc)>), mc>),
-    CProof(b, C, S, k, T, 'diff', wc) ]
+  [ C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, inst, wc)>), mc>),
+    CProof(b, C, S, k, T, wc) ]
 
-// {:ready, bytes, mac} with proven(:ready), windowed/1 and ready/3. Up
-// at once, and :here is the first frame the client sends
-// (Hermetic.Peer.Core's here/1).
-rule C_ready_same:
-  [ CProof(b, C, S, k, T, 'same', wc),
-    S2C(b, <'ready', <'nil', ws>, hmac(k, <lab('ready'), T, rmac('nil', ws)>)>) ]
---[ ClientReady(C, b, T, 'nil'), ClientWindows(C, T, wc, ws), ClientHere(C, T) ]->
-  [ CUp(b, C, k, T), C2S(b, 'here') ]
-
-rule C_ready_diff:
-  [ CProof(b, C, S, k, T, 'diff', wc),
-    S2C(b, <'ready', <shs, ws>, hmac(k, <lab('ready'), T, rmac(shs, ws)>)>) ]
---[ Neq(shs, 'nil'), ClientReady(C, b, T, shs), ClientWindows(C, T, wc, ws), ClientHere(C, T) ]->
+// {:ready, bytes, mac} with proven(:ready) and windowed/1. Up at once,
+// and :here is the first frame the client sends (Hermetic.Peer.Core's
+// here/1).
+rule C_ready:
+  [ CProof(b, C, S, k, T, wc),
+    S2C(b, <'ready', ws, hmac(k, <lab('ready'), T, rmac(ws)>)>) ]
+--[ ClientReady(C, b, T, ws), ClientWindows(C, T, wc, ws), ClientHere(C, T) ]->
   [ CUp(b, C, k, T), C2S(b, 'here') ]
 
 #ifdef OLDREFUSAL
 // Control: the code before the fix. A bare {:refused, :replaced} after the
 // proof stopped the client for good.
 rule C_refused_replaced:
-  [ CProof(b, C, S, k, T, x, wc), S2C(b, <'refused', 'replaced'>) ]
+  [ CProof(b, C, S, k, T, wc), S2C(b, <'refused', 'replaced'>) ]
 --[ ClientStopsAtHandshake(C, T), ClientStops(C, T) ]->
   [ ]
 #else
 // {:refused, :replaced, mac} after the proof is final only if
-// proven(:refused, T, "replaced") holds (client/5). A bare
+// proven(:refused, T, "replaced") holds (client/4). A bare
 // one, or a bad MAC, is a failed dial: the client dials again, which is no
 // event here (a fresh C_hello).
 rule C_refused_replaced:
-  [ CProof(b, C, S, k, T, x, wc),
+  [ CProof(b, C, S, k, T, wc),
     S2C(b, <'refused', 'replaced', hmac(k, <lab('refused'), T, 'replaced'>)>) ]
 --[ ClientStopsAtHandshake(C, T), ClientStops(C, T) ]->
   [ ]
@@ -307,68 +334,68 @@ rule C_app:
   [ C2S(b, <'call', ~m>) ]
 
 // ---------------------------------------------------------------- server
-// server/5. S is this server instance's identity; <$wsn, $wsb> its window.
-// It proves, and checks the client's proof, with hd(secrets(opts)) only:
-// the rest of a server's list is never used (server/5, and Peer's
-// secret/1 with place 0). So a server is modelled with one key, any of
-// the secrets there are.
+// server/4. S is this server instance's identity; <$s1, $s2> the versions
+// it speaks; <$wsn, $wsb> its window. It proves, and checks the client's
+// proof, with hd(secrets(opts)) only: the rest of a server's list is
+// never used (server/4, and Peer's secret/1 with place 0). So a server is
+// modelled with one key, any of the secrets there are.
 
-// A server's hello: any public name, or, with -D=CHECKSERVER, its own
-// name (servers put distinct names in their hellos).
-#ifdef CHECKSERVER
-rule S_welcome:
-  let T = tr(name, pc, $ps, nc, ~ns, b)
+// first/2 and highest/2: both speak 'v2', and it is picked:
+rule S_welcome_newest:
+  let vc = <c1, 'y'>
+      vs = <$s1, 'y'>
+      T  = tr(name, vc, vs, 'v2', nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '4', name, pc, nc>) ]
---[ ServerSentWelcome(S, T, S), ServerUsesKey(S, T, k) ]->
-  [ S2C(b, <'welcome', $ps, S, ~ns, hmac(k, <lab('server'), T, S>)>),
-    SWelcomed(b, S, k, T, pc, $ps) ]
-#else
-rule S_welcome:
-  let T = tr(name, pc, $ps, nc, ~ns, b)
+    C2S(b, <'hello', '5', name, vc, nc>) ]
+--[ ServerSentWelcome(S, T, sh(S, $hs)), ServerUsesKey(S, T, k),
+    ServerVersion(S, T, vc, vs, 'v2') ]->
+  [ S2C(b, <'welcome', 'v2', vs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
+    SWelcomed(b, S, k, T) ]
+
+// or both speak 'v1', not both 'v2', and 'v1' is picked:
+rule S_welcome_older:
+  let vc = <'y', c2>
+      vs = <'y', $s2>
+      T  = tr(name, vc, vs, 'v1', nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '4', name, pc, nc>) ]
---[ ServerSentWelcome(S, T, $hs), ServerUsesKey(S, T, k) ]->
-  [ S2C(b, <'welcome', $ps, $hs, ~ns, hmac(k, <lab('server'), T, $hs>)>),
-    SWelcomed(b, S, k, T, pc, $ps) ]
-#endif
+    C2S(b, <'hello', '5', name, vc, nc>) ]
+--[ NotBoth(c2, $s2),
+    ServerSentWelcome(S, T, sh(S, $hs)), ServerUsesKey(S, T, k),
+    ServerVersion(S, T, vc, vs, 'v1') ]->
+  [ S2C(b, <'welcome', 'v1', vs, sh(S, $hs), ~ns, hmac(k, <lab('server'), T, sh(S, $hs)>)>),
+    SWelcomed(b, S, k, T) ]
 
 #ifdef OLDPEER
-// A server still on revision 2, holding the same secret: its hello is
-// {:hello, 2, ...} and its T had no revision in it. A revision 4 client
-// never says 2, but over TCP the attacker can rewrite the hello.
-rule S_welcome_revision2:
-  let T2 = <name, pc, $ps, nc, ~ns, tb(b)>
+// A server on another revision, here '4', holding the same secret. It is
+// taken to send frames of this revision's form, which is the worst case:
+// revision 4's real frames have another form, and are refused unread.
+// Its T starts with its own revision, and it picks any version it likes.
+// A revision 5 client never says 4, but over TCP the attacker can
+// rewrite the hello.
+rule S_welcome_other_revision:
+  let To = tro(name, vc, <$s1, $s2>, $v, nc, ~ns, b)
   in
   [ SEnd(b, S), !Secret(k), Fr(~ns),
-    C2S(b, <'hello', '2', name, pc, nc>) ]
---[ ServerSentWelcomeRevision2(S, T2, $hs) ]->
-  [ S2C(b, <'welcome', $ps, $hs, ~ns, hmac(k, <lab('server'), T2, $hs>)>) ]
+    C2S(b, <'hello', '4', name, vc, nc>) ]
+--[ ServerSentWelcomeOtherRevision(S, To, $hs) ]->
+  [ S2C(b, <'welcome', $v, <$s1, $s2>, $hs, ~ns, hmac(k, <lab('server'), To, $hs>)>) ]
 #endif
 
-// proven(:client), opened/1, shared/3
-rule S_proof_same:
-  let mc = <hc, 'nil', inst, wc>
+// proven(:client), opened/1
+rule S_proof:
+  let mc = <hc, inst, wc>
   in
-  [ SWelcomed(b, S, k, T, pc, ps),
-    C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, 'nil', inst, wc)>), mc>) ]
---[ Eq(pc, ps), ServerAcceptProof(S, b, T, mc), ServerGotWindow(S, T, wc) ]->
-  [ SProven(b, S, k, T, 'nil', wc) ]
-
-rule S_proof_diff:
-  let mc = <hc, shc, inst, wc>
-  in
-  [ SWelcomed(b, S, k, T, pc, ps),
-    C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, shc, inst, wc)>), mc>) ]
---[ Neq(pc, ps), Neq(shc, 'nil'), ServerAcceptProof(S, b, T, mc), ServerGotWindow(S, T, wc) ]->
-  [ SProven(b, S, k, T, shape(ps), wc) ]
+  [ SWelcomed(b, S, k, T),
+    C2S(b, <'proof', hmac(k, <lab('client'), T, cmac(hc, inst, wc)>), mc>) ]
+--[ ServerAcceptProof(S, b, T, mc), ServerGotWindow(S, T, wc) ]->
+  [ SProven(b, S, k, T, wc) ]
 
 rule S_ready:
-  [ SProven(b, S, k, T, shs, wc) ]
---[ ServerReady(S, T, shs), ServerWindows(S, T, wc, <$wsn, $wsb>) ]->
-  [ S2C(b, <'ready', <shs, <$wsn, $wsb>>, hmac(k, <lab('ready'), T, rmac(shs, <$wsn, $wsb>)>)>),
+  [ SProven(b, S, k, T, wc) ]
+--[ ServerReady(S, T, <$wsn, $wsb>), ServerWindows(S, T, wc, <$wsn, $wsb>) ]->
+  [ S2C(b, <'ready', <$wsn, $wsb>, hmac(k, <lab('ready'), T, rmac(<$wsn, $wsb>)>)>),
     SArriving(b, S, k, T), SLive(b, S, k, T) ]
 
 // Arriving: ready is sent, and the connection is in no registry until
@@ -407,12 +434,12 @@ rule S_here:
 // the server refuses under replaced_with_proof/3.
 #ifdef OLDREFUSAL
 rule S_refuse_replaced:
-  [ SProven(b, S, k, T, shs, wc) ]
+  [ SProven(b, S, k, T, wc) ]
 --[ ServerRefusedReplaced(S, T) ]->
   [ S2C(b, <'refused', 'replaced'>) ]
 #else
 rule S_refuse_replaced:
-  [ SProven(b, S, k, T, shs, wc) ]
+  [ SProven(b, S, k, T, wc) ]
 --[ ServerRefusedReplaced(S, T) ]->
   [ S2C(b, <'refused', 'replaced', hmac(k, <lab('refused'), T, 'replaced'>)>) ]
 #endif
@@ -460,17 +487,21 @@ rule S_app:
 
 // ---------------------------------------------------------------- sanity
 
-lemma exec_same: exists-trace
-  "Ex C S b T #i #j. ClientReady(C, b, T, 'nil') @i & ServerReady(S, T, 'nil') @j
+// Both speak 'v2', and end on it.
+lemma exec_newest: exists-trace
+  "Ex C S b T ws c1 s1 #i #j #v. ClientReady(C, b, T, ws) @i & ServerReady(S, T, ws) @j
+     & ClientVersion(C, T, <c1, 'y'>, <s1, 'y'>, 'v2') @v
      & not (Ex #r. Reveal() @r)"
 
-lemma exec_diff: exists-trace
-  "Ex C S b T shs #i #j. ClientReady(C, b, T, shs) @i & ServerReady(S, T, shs) @j
-     & not (shs = 'nil') & not (Ex #r. Reveal() @r)"
+// One of them speaks only 'v1', and they end on that.
+lemma exec_older: exists-trace
+  "Ex C S b T ws vc vs #i #j #v. ClientReady(C, b, T, ws) @i & ServerReady(S, T, ws) @j
+     & ClientVersion(C, T, vc, vs, 'v1') @v
+     & not (Ex #r. Reveal() @r)"
 
 lemma exec_here: exists-trace
-  "Ex C S b T #i #j #k. ClientReady(C, b, T, 'nil') @i & ClientHere(C, T) @i
-     & ServerReady(S, T, 'nil') @j & ServerRegistered(S, T) @k & #i < #k
+  "Ex C S b T ws #i #j #k. ClientReady(C, b, T, ws) @i & ClientHere(C, T) @i
+     & ServerReady(S, T, ws) @j & ServerRegistered(S, T) @k & #i < #k
      & not (Ex #r. Reveal() @r)"
 
 // ---------------------------------------------------------------- claims
@@ -489,11 +520,32 @@ lemma proof_injective_agreement:
         & not (Ex S2 b2 #i2. ServerAcceptProof(S2, b2, T, mc) @i2 & not (#i2 = #i)))
      | (Ex #r. Reveal() @r)"
 
-// Claim 6: the client ends with the server's T (so both prints) and shape_s.
+// Claim 6: the client ends with the server's T (so the protocol's name,
+// both sides' versions and the pick) and what ready carries.
 lemma ready_injective_agreement:
-  "All C b T shs #i. ClientReady(C, b, T, shs) @i ==>
-     (Ex S #j. ServerReady(S, T, shs) @j & #j < #i
-        & not (Ex C2 b2 #i2. ClientReady(C2, b2, T, shs) @i2 & not (#i2 = #i)))
+  "All C b T ws #i. ClientReady(C, b, T, ws) @i ==>
+     (Ex S #j. ServerReady(S, T, ws) @j & #j < #i
+        & not (Ex C2 b2 #i2. ClientReady(C2, b2, T, ws) @i2 & not (#i2 = #i)))
+     | (Ex #r. Reveal() @r)"
+
+// No downgrade. The version a client ends on was picked by a server
+// holding the secret, from the versions this client said and the versions
+// that server speaks: no one between them took a version out of either
+// list, or changed the pick. With the rules above (a server picks 'v1'
+// only when 'v2' is not in both lists), two sides that both speak 'v2'
+// never end on 'v1'. -D=VERSOUT (T without the lists and the pick) is the
+// control: it fails.
+lemma no_downgrade:
+  "All C T vc vs v #i. ClientVersion(C, T, vc, vs, v) @i ==>
+     (Ex S #j. ServerVersion(S, T, vc, vs, v) @j & #j < #i)
+     | (Ex #r. Reveal() @r)"
+
+// And the other way: a server that takes a client's proof picked from
+// the versions that client really said.
+lemma no_downgrade_server:
+  "All S b T mc vc vs v #i #w. ServerAcceptProof(S, b, T, mc) @i
+     & ServerVersion(S, T, vc, vs, v) @w ==>
+     (Ex C #j. ClientVersion(C, T, vc, vs, v) @j & #j < #i)
      | (Ex #r. Reveal() @r)"
 
 // Windows {max_casts, max_cast_bytes}: the client ends with the server's
@@ -590,10 +642,10 @@ lemma relay_client_side:
 // the handshake completes on both sides, and the server then accepts a
 // call the client never sent. Expected: a trace exists.
 lemma relay_then_speak_tcp: exists-trace
-  "Ex C S T hs m b #i #j #k #l.
+  "Ex C S T hs m b ws #i #j #k #l.
      ClientAcceptWelcome(C, 'adv', b, T, hs) @i
-     & ClientReady(C, b, T, 'nil') @j
-     & ServerReady(S, T, 'nil') @k
+     & ClientReady(C, b, T, ws) @j
+     & ServerReady(S, T, ws) @k
      & ServerRecvApp(S, T, m) @l
      & not (Ex #x. ClientSendApp(T, m) @x)
      & not (Ex #r. Reveal() @r)"
@@ -602,9 +654,10 @@ lemma relay_then_speak_tcp: exists-trace
 
 // ---------------------------------------------------------------- revision
 // The revision is in T, so a welcome made by a server on another revision
-// (here 2, whose T had none) is never taken by a revision 4 client, even
-// when the attacker rewrites the hello's revision and both hold the
-// secret. -D=REVOUT (T without the revision) is the control: it fails.
+// (here 4) is never taken by a revision 5 client, even when its frames
+// have the same form, the attacker rewrites the hello's revision and both
+// hold the secret. -D=REVOUT (T without the revision) is the control: it
+// fails.
 
 #ifdef OLDPEER
 lemma revision_agreement:
@@ -620,9 +673,9 @@ lemma revision_agreement:
 #ifdef ROTATE
 
 lemma rotation_exec: exists-trace
-  "Ex C S b T k ko nc #s #i #j #u. ClientList(C, nc, k, ko) @s & not (k = ko)
+  "Ex C S b T k ko nc ws #s #i #j #u. ClientList(C, nc, k, ko) @s & not (k = ko)
      & ClientUsesKey(C, T, k) @u
-     & ClientReady(C, b, T, 'nil') @i & ServerReady(S, T, 'nil') @j
+     & ClientReady(C, b, T, ws) @i & ServerReady(S, T, ws) @j
      & not (Ex #r. Reveal() @r)"
 
 // The client agrees with a server as long as the secret that verified
@@ -662,7 +715,7 @@ lemma rotation_old_secret_cannot_stop:
 #ifdef IDENTITY
 
 lemma identity_exec: exists-trace
-  "Ex C S b T #i #j. ClientReady(C, b, T, 'nil') @i & ServerReady(S, T, 'nil') @j
+  "Ex C S b T ws #i #j. ClientReady(C, b, T, ws) @i & ServerReady(S, T, ws) @j
      & not (Ex X r #x. RevealCert(X, r) @x)"
 
 // The client talks to the server its certificate names, unless that
@@ -673,7 +726,7 @@ lemma identity_welcome_agreement:
         & not (Ex C2 S3 b2 #i2. ClientAcceptWelcome(C2, S3, b2, T, hs) @i2 & not (#i2 = #i)))
      | (Ex #r. RevealCert(S, 'server') @r)"
 
-// The server takes {hello, shape, instance, window} from the client its
+// The server takes {hello, instance, window} from the client its
 // certificate names, unless that client's key leaked.
 lemma identity_proof_agreement:
   "All S C b T mc #i #a. ServerAcceptProof(S, b, T, mc) @i & IdSession(b, C, S) @a ==>
@@ -681,8 +734,15 @@ lemma identity_proof_agreement:
      | (Ex #r. RevealCert(C, 'client') @r)"
 
 lemma identity_ready_agreement:
-  "All C b T shs #i. ClientReady(C, b, T, shs) @i ==>
-     (Ex S #j. ServerReady(S, T, shs) @j & #j < #i)
+  "All C b T ws #i. ClientReady(C, b, T, ws) @i ==>
+     (Ex S #j. ServerReady(S, T, ws) @j & #j < #i)
+     | (Ex S #r. RevealCert(S, 'server') @r)"
+
+// No downgrade, by TLS alone: the versions and the pick a client ends on
+// are a real server's, unless a server's key leaked.
+lemma identity_no_downgrade:
+  "All C T vc vs v #i. ClientVersion(C, T, vc, vs, v) @i ==>
+     (Ex S #j. ServerVersion(S, T, vc, vs, v) @j & #j < #i)
      | (Ex S #r. RevealCert(S, 'server') @r)"
 
 lemma identity_window_agreement:

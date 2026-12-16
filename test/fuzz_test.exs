@@ -1,3 +1,21 @@
+defmodule Hermetic.FuzzTest.Catch do
+  @moduledoc false
+  # A handler with a clause for everything: whatever gets as far as a
+  # handler is shown to the test, which checks it is plain data.
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call(:me, peer), do: {:you, peer.id, peer.assigns.tier}
+
+  def handle_call(message, peer) do
+    send(peer.assigns.test, {:reached, message})
+    :ok
+  end
+
+  @impl true
+  def handle_cast(message, peer), do: send(peer.assigns.test, {:reached, message})
+end
+
 defmodule Hermetic.FuzzTest do
   @moduledoc """
   Real sockets, hostile frames. Each property opens connections to a live
@@ -13,7 +31,7 @@ defmodule Hermetic.FuzzTest do
 
   import StreamData
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @secret :crypto.strong_rand_bytes(32)
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
@@ -22,8 +40,8 @@ defmodule Hermetic.FuzzTest do
 
   defp listen(opts) do
     defaults = [
-      contract: Greeting,
-      router: GreetingRouter,
+      protocol: "greeting",
+      handler: Greeter,
       transport: :tcp,
       anyone: true,
       port: 0,
@@ -41,7 +59,7 @@ defmodule Hermetic.FuzzTest do
 
   defp dial(port, opts) do
     defaults = [
-      contract: Greeting,
+      protocol: "greeting",
       transport: :tcp,
       anyone: true,
       host: "127.0.0.1",
@@ -67,7 +85,7 @@ defmodule Hermetic.FuzzTest do
     s
   end
 
-  defp hello, do: Hermetic.Test.Wire.hello("greeting", Hermetic.Test.Wire.print(Greeting))
+  defp hello, do: Hermetic.Test.Wire.hello("greeting")
 
   defp proof(id \\ "fuzz"),
     do: {:proof, nil, :erlang.term_to_binary(Hermetic.Test.Wire.said(%{id: id}))}
@@ -102,9 +120,9 @@ defmodule Hermetic.FuzzTest do
   defp allowed?({:ping, sent, handled}) when is_integer(sent) and is_integer(handled), do: true
   defp allowed?({:pong, sent, handled}) when is_integer(sent) and is_integer(handled), do: true
   defp allowed?({:ack, n}) when is_integer(n), do: true
-  defp allowed?({:ready, _shape, _proof}), do: true
+  defp allowed?({:ready, _window, _proof}), do: true
   defp allowed?({:refused, _}), do: true
-  defp allowed?({:welcome, _, _, _, _}), do: true
+  defp allowed?({:welcome, _, _, _, _, _}), do: true
   defp allowed?({:reply, _, _}), do: true
   defp allowed?({:fail, _, _}), do: true
   defp allowed?(:replaced), do: true
@@ -148,6 +166,15 @@ defmodule Hermetic.FuzzTest do
       any_term(),
       tuple({constant(:hello), any_term(), any_term(), any_term(), any_term()}),
       tuple({constant(:hello), constant(1), constant(:greeting), any_term(), binary(length: 32)}),
+      # This revision's, with versions that are and are not a list of them.
+      tuple(
+        {constant(:hello), constant(5), constant("greeting"), binary(max_length: 140),
+         binary(length: 32)}
+      ),
+      tuple(
+        {constant(:hello), constant(5), any_term(), list_of(integer(), max_length: 40),
+         binary(length: 32)}
+      ),
       tuple({constant(:hello), integer(), any_term(), any_term(), any_term()}),
       tuple({constant(:proof), any_term()}),
       tuple({constant(:proof), any_term(), binary(max_length: 64)}),
@@ -155,6 +182,9 @@ defmodule Hermetic.FuzzTest do
       tuple({constant(:call), any_term(), any_term()}),
       tuple({constant(:call), integer(), tuple({constant(:me)})}),
       tuple({constant(:call), integer(), any_term()}),
+      tuple({constant(:call), integer(), any_term(), one_of([constant(nil), integer()])}),
+      tuple({constant(:cancel), any_term()}),
+      constant(:here),
       tuple({constant(:cast), any_term()}),
       tuple({constant(:cast), integer(), any_term()}),
       tuple({constant(:cast), constant(1), tuple({constant(:shout), any_term()})}),
@@ -266,6 +296,7 @@ defmodule Hermetic.FuzzTest do
     unless opts[:secret] do
       :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
       {:ok, _ready} = :gen_tcp.recv(s, 0, 1_000)
+      :ok = :gen_tcp.send(s, :erlang.term_to_binary(:here))
 
       spray(
         s,
@@ -311,7 +342,7 @@ defmodule Hermetic.FuzzTest do
         s = open(port)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello()))
         {:ok, welcome} = :gen_tcp.recv(s, 0, 1_000)
-        assert {:welcome, _, theirs, _, _} = :erlang.binary_to_term(welcome)
+        assert {:welcome, 1, <<1::32>>, theirs, _, _} = :erlang.binary_to_term(welcome)
         assert :erlang.binary_to_term(theirs) == %{site: "here"}
 
         # Nothing it sends can be the proof: it does not hold the secret.
@@ -332,9 +363,17 @@ defmodule Hermetic.FuzzTest do
 
   describe "once the connection is up" do
     # No secret, so a hand-made client can finish the handshake and reach
-    # the router, where contract checks are all that stand in the way.
+    # the handler, where its own clauses and plain data are all that stand
+    # in the way.
     property "an authenticated client that sends anything" do
-      {listener, port} = listen([])
+      test = self()
+
+      {listener, port} =
+        listen(
+          handler: Hermetic.FuzzTest.Catch,
+          authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test}} end
+        )
+
       warm(listener, port, [])
       base = baseline(listener)
 
@@ -344,15 +383,32 @@ defmodule Hermetic.FuzzTest do
         {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(proof()))
         {:ok, ready} = :gen_tcp.recv(s, 0, 1_000)
-        assert {:ready, shape, _} = :erlang.binary_to_term(ready)
-        assert {nil, {count, bytes}} = :erlang.binary_to_term(shape)
+        assert {:ready, window, _} = :erlang.binary_to_term(ready)
+        assert {count, bytes} = :erlang.binary_to_term(window)
         assert is_integer(count) and count > 0 and is_integer(bytes) and bytes > 0
+        # It is there: what it sends from now on is read.
+        :ok = :gen_tcp.send(s, :erlang.term_to_binary(:here))
 
         spray(s, frames)
         :gen_tcp.close(s)
       end
 
       still_sound(base, port, [])
+
+      # Whatever reached the handler was plain data, and something did.
+      reached = reached([])
+      assert reached != [], "nothing the fuzzer sent reached a handler"
+
+      for message <- reached,
+          do: assert(Hermetic.Codec.plain?(message), "not plain: #{inspect(message)}")
+    end
+  end
+
+  defp reached(acc) do
+    receive do
+      {:reached, message} -> reached([message | acc])
+    after
+      0 -> acc
     end
   end
 

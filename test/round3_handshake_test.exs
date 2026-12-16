@@ -1,17 +1,13 @@
-defmodule Hermetic.Round3.Hold do
-  use Hermetic.Contract, name: :round3_hold
-
-  call(:hold, [], from: :client, reply: [done: []])
-  call(:vanish, [], from: :client, reply: [done: []])
-  cast(:note, [text: {:string, max: 16}], from: :client)
-end
-
 defmodule Hermetic.Round3.Holder do
   @moduledoc false
+  # The listener's side of the protocol "round3_hold".
+  @behaviour Hermetic.Handler
+
   # Tells the test it is running, then waits to be told to answer. With
   # `trap: true` in the assigns it traps exits first, as a handler that
   # cleans up after itself might.
-  def hold(peer) do
+  @impl true
+  def handle_call(:hold, peer) do
     if peer.assigns[:trap], do: Process.flag(:trap_exit, true)
     send(peer.assigns.test, {:holding, self()})
 
@@ -21,21 +17,15 @@ defmodule Hermetic.Round3.Holder do
   end
 
   # Ends itself with reason :normal, an exit signal no try/catch sees.
-  def vanish(peer) do
+  def handle_call(:vanish, peer) do
     send(peer.assigns.test, {:vanishing, self()})
     Process.exit(self(), :normal)
     :done
   end
 
-  def note(text, peer), do: send(peer.assigns.test, {:note, text})
-end
-
-defmodule Hermetic.Round3.HoldRouter do
-  use Hermetic.Router, contract: Hermetic.Round3.Hold, role: :server
-
-  call(:hold, Hermetic.Round3.Holder, :hold, peer: true)
-  call(:vanish, Hermetic.Round3.Holder, :vanish, peer: true)
-  cast(:note, Hermetic.Round3.Holder, :note, peer: true)
+  @impl true
+  def handle_cast({:note, text}, peer) when is_binary(text) and byte_size(text) <= 16,
+    do: send(peer.assigns.test, {:note, text})
 end
 
 defmodule Hermetic.Round3HandshakeTest do
@@ -54,8 +44,8 @@ defmodule Hermetic.Round3HandshakeTest do
   import ExUnit.CaptureLog
 
   alias Hermetic.{Frame, Transport}
-  alias Hermetic.Round3.{Hold, HoldRouter}
-  alias Hermetic.Test.{V1, ServerRouter}
+  alias Hermetic.Round3.Holder
+  alias Hermetic.Test.ServerHandler
 
   # Printable, so it shows in a log or an inspect however it's printed.
   @secret "round3-secret-0123456789-abcdefghijklmnop"
@@ -64,11 +54,12 @@ defmodule Hermetic.Round3HandshakeTest do
   @tls Path.expand("support/tls", __DIR__)
   @any 0xFFFFFFFF
 
-  # The shapes peer.ex reads with Frame.
-  @hello [{:atom, :hello}, :int, {:binary, 0, @any}, {:binary, 0, 64}, {:binary, 32, 32}]
+  # The shapes handshake.ex reads with Frame.
+  @hello [{:atom, :hello}, :int, {:binary, 1, 255}, {:binary, 4, 128}, {:binary, 32, 32}]
   @welcome [
     {:atom, :welcome},
-    {:binary, 0, 64},
+    :int,
+    {:binary, 4, 128},
     {:binary, 0, @any},
     {:binary, 32, 32},
     {:mac, 64}
@@ -77,7 +68,7 @@ defmodule Hermetic.Round3HandshakeTest do
   @refused [{:atom, :refused}, :atom]
 
   defp listen(opts) do
-    defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
+    defaults = [protocol: "demo", handler: ServerHandler, transport: :tcp, anyone: true, port: 0]
 
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
@@ -88,7 +79,7 @@ defmodule Hermetic.Round3HandshakeTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: V1, transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
+    defaults = [protocol: "demo", transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -127,23 +118,24 @@ defmodule Hermetic.Round3HandshakeTest do
 
   defp hello_term do
     gen all(
-          name <- binary(max_length: 40),
-          print <- binary(max_length: 64),
+          name <- binary(min_length: 1, max_length: 40),
+          versions <- binary(min_length: 4, max_length: 128),
           nonce <- binary(length: 32),
           revision <- one_of([constant(2), integer(-2_147_483_648..2_147_483_647)])
         ) do
-      {:hello, revision, name, print, nonce}
+      {:hello, revision, name, versions, nonce}
     end
   end
 
   defp welcome_term do
     gen all(
-          print <- binary(max_length: 64),
+          version <- integer(-2_147_483_648..2_147_483_647),
+          versions <- binary(min_length: 4, max_length: 128),
           hello <- binary(max_length: 200),
           nonce <- binary(length: 32),
           mac <- one_of([constant(nil), binary(max_length: 64)])
         ) do
-      {:welcome, print, hello, nonce, mac}
+      {:welcome, version, versions, hello, nonce, mac}
     end
   end
 
@@ -277,7 +269,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
     test "trailing bytes, huge lengths, wrong arities and unknown tags are refused, not raised" do
       nonce = :binary.copy(<<7>>, 32)
-      good = :erlang.term_to_binary({:hello, 4, "demo", "print", nonce})
+      good = :erlang.term_to_binary({:hello, 5, "demo", <<1::32>>, nonce})
 
       for frame <- [
             good <> <<0>>,
@@ -350,29 +342,47 @@ defmodule Hermetic.Round3HandshakeTest do
 
     test "a hello in every legitimate encoding is welcomed", %{port: port} do
       nonce = :crypto.strong_rand_bytes(32)
-      hello = {:hello, 4, "demo", V1.__hermetic__(:fingerprint), nonce}
+      hello = {:hello, 5, "demo", <<1::32, 2::32>>, nonce}
 
       for frame <- encodings(hello) do
-        assert {:ok, {:welcome, _, _, _, mac}} = answer(port, frame), inspect(frame)
+        assert {:ok, {:welcome, 1, <<1::32>>, _, _, mac}} = answer(port, frame), inspect(frame)
         assert byte_size(mac) == 32
       end
     end
 
-    test "garbage is told only :not_a_hello, :handshake, :wrong_contract or :compressed, and nothing raises",
+    test "garbage is told only :not_a_hello, :handshake, :wrong_protocol, :no_common_version or :compressed, and nothing raises",
          %{port: port} do
       nonce = :crypto.strong_rand_bytes(32)
-      print = V1.__hermetic__(:fingerprint)
-      good = :erlang.term_to_binary({:hello, 4, "demo", print, nonce})
+      one = <<1::32>>
+      good = :erlang.term_to_binary({:hello, 5, "demo", one, nonce})
 
       frames = [
         good <> <<0>>,
-        :erlang.term_to_binary({:hello, -1, "demo", print, nonce}),
-        :erlang.term_to_binary({:hello, 2 ** 40, "demo", print, nonce}),
-        :erlang.term_to_binary({:hello, 4, :demo, print, nonce}),
-        :erlang.term_to_binary({:hello, 4, "other", print, nonce}),
-        :erlang.term_to_binary({:hello, 4, "demo", print, "short"}),
-        :erlang.term_to_binary({:hello, 4, [1, 2, 3], self(), make_ref()}),
-        :erlang.term_to_binary({:hello, 4, String.duplicate("demo", 500), print, nonce},
+        :erlang.term_to_binary({:hello, -1, "demo", one, nonce}),
+        :erlang.term_to_binary({:hello, 2 ** 40, "demo", one, nonce}),
+        :erlang.term_to_binary({:hello, 5, :demo, one, nonce}),
+        :erlang.term_to_binary({:hello, 5, "other", one, nonce}),
+        :erlang.term_to_binary({:hello, 5, "", one, nonce}),
+        :erlang.term_to_binary({:hello, 5, String.duplicate("d", 256), one, nonce}),
+        :erlang.term_to_binary({:hello, 5, "demo", one, "short"}),
+        # Versions that are no list of versions: none, not whole, a zero,
+        # not ascending, said twice, too many, and one no integer holds.
+        :erlang.term_to_binary({:hello, 5, "demo", <<>>, nonce}),
+        :erlang.term_to_binary({:hello, 5, "demo", <<1::32, 2>>, nonce}),
+        :erlang.term_to_binary({:hello, 5, "demo", <<0::32>>, nonce}),
+        :erlang.term_to_binary({:hello, 5, "demo", <<2::32, 1::32>>, nonce}),
+        :erlang.term_to_binary({:hello, 5, "demo", <<1::32, 1::32>>, nonce}),
+        :erlang.term_to_binary(
+          {:hello, 5, "demo", for(v <- 1..33, into: <<>>, do: <<v::32>>), nonce}
+        ),
+        :erlang.term_to_binary({:hello, 5, "demo", <<0xFFFFFFFF::32>>, nonce}),
+        :erlang.term_to_binary({:hello, 5, "demo", [1], nonce}),
+        # None this server speaks.
+        :erlang.term_to_binary({:hello, 5, "demo", <<7::32, 9::32>>, nonce}),
+        # Revision 4's hello: a contract's name and fingerprint.
+        :erlang.term_to_binary({:hello, 4, "demo", :crypto.strong_rand_bytes(16), nonce}),
+        :erlang.term_to_binary({:hello, 5, [1, 2, 3], self(), make_ref()}),
+        :erlang.term_to_binary({:hello, 5, String.duplicate("demo", 500), one, nonce},
           compressed: 9
         ),
         <<131, 104, 5, 119, 5, "hello", 97, 2, 109, 0xFFFFFFFF::32>>,
@@ -402,13 +412,24 @@ defmodule Hermetic.Round3HandshakeTest do
       assert_received {:reasons, reasons}
 
       assert Enum.uniq(reasons) --
-               [:not_a_hello, :handshake, :wrong_contract, :compressed, :closed] ==
+               [
+                 :not_a_hello,
+                 :handshake,
+                 :wrong_protocol,
+                 :no_common_version,
+                 :compressed,
+                 :closed
+               ] ==
                [],
              inspect(reasons)
 
       # Before round 2 a frame that wasn't a term was told :not_a_term;
       # now it's :not_a_hello, which says no more.
       refute :not_a_term in reasons
+      # Each kind of refusal was reached.
+      for reason <- [:not_a_hello, :handshake, :wrong_protocol, :no_common_version, :compressed],
+          do: assert(reason in reasons, "#{reason} not among #{inspect(reasons)}")
+
       refute log =~ "terminating"
       refute log =~ "** ("
     end
@@ -439,7 +460,7 @@ defmodule Hermetic.Round3HandshakeTest do
 
       try do
         {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
-        hello = {:hello, 4, "demo", V1.__hermetic__(:fingerprint), :crypto.strong_rand_bytes(32)}
+        hello = {:hello, 5, "demo", <<1::32>>, :crypto.strong_rand_bytes(32)}
         :ok = :gen_tcp.send(s, :erlang.term_to_binary(hello))
         {:ok, _welcome} = :gen_tcp.recv(s, 0, 1_000)
         :ok = :gen_tcp.send(s, :erlang.term_to_binary([:proof, "not", "a", "tuple"]))
@@ -481,10 +502,15 @@ defmodule Hermetic.Round3HandshakeTest do
             <<131, 104, 2, 119, 7, "refused", 100, 1::16, 0xE9>>,
             <<131, 104, 2, 119, 7, "refused", 119, 20, "r3_no_such_atom_abcd">>,
             :erlang.term_to_binary({:refused, :not_allowed}) <> <<0>>,
-            :erlang.term_to_binary({:welcome, "p", "h", :binary.copy(<<1>>, 32), nil},
+            :erlang.term_to_binary(
+              {:welcome, 1, <<1::32>>, "h", :binary.copy(<<1>>, 32), nil},
               compressed: 9
             ),
-            <<131, 104, 5, 119, 7, "welcome", 109, 0xFFFFFFFF::32>>
+            # Revision 4's welcome, and versions that are none.
+            :erlang.term_to_binary({:welcome, "p", "h", :binary.copy(<<1>>, 32), nil}),
+            :erlang.term_to_binary({:welcome, 1, <<0::32>>, "h", :binary.copy(<<1>>, 32), nil}),
+            :erlang.term_to_binary({:welcome, 1, <<1, 2, 3>>, "h", :binary.copy(<<1>>, 32), nil}),
+            <<131, 104, 6, 119, 7, "welcome", 109, 0xFFFFFFFF::32>>
           ] do
         log = fake_answer(frame)
         refute log =~ "** (", "#{inspect(frame)}: #{log}"
@@ -531,7 +557,7 @@ defmodule Hermetic.Round3HandshakeTest do
       {result, _log} =
         with_log(fn ->
           Hermetic.Test.Listening.start(
-            [contract: V1, router: ServerRouter, port: 0, transport: :tls, socket: sneaky] ++
+            [protocol: "demo", handler: ServerHandler, port: 0, transport: :tls, socket: sneaky] ++
               [secret: @secret]
           )
         end)
@@ -545,7 +571,7 @@ defmodule Hermetic.Round3HandshakeTest do
       {result, _log} =
         with_log(fn ->
           GenServer.start(Hermetic.Peer,
-            contract: V1,
+            protocol: "demo",
             host: "127.0.0.1",
             port: 1,
             transport: :tls,
@@ -573,8 +599,8 @@ defmodule Hermetic.Round3HandshakeTest do
           self(),
           {:r,
            Hermetic.listen(
-             contract: V1,
-             router: ServerRouter,
+             protocol: "demo",
+             handler: ServerHandler,
              transport: :tcp,
              anyone: true,
              port: 0,
@@ -613,8 +639,8 @@ defmodule Hermetic.Round3HandshakeTest do
 
       result =
         Hermetic.listen(
-          contract: V1,
-          router: ServerRouter,
+          protocol: "demo",
+          handler: ServerHandler,
           transport: :local,
           path: Path.join(private, "s"),
           socket: [ifaddr: {:local, Path.join(open, "s")}]
@@ -646,12 +672,12 @@ defmodule Hermetic.Round3HandshakeTest do
 
       {listener, port} =
         listen(
-          contract: Hold,
-          router: HoldRouter,
+          protocol: "round3_hold",
+          handler: Holder,
           authenticate: fn _ -> {:ok, make_ref(), Map.put(assigns, :test, test)} end
         )
 
-      client = dial(port, contract: Hold)
+      client = dial(port, protocol: "round3_hold")
       assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
       [{_id, server}] = Hermetic.Test.Listening.peers(listener)
       {listener, client, server}
@@ -754,13 +780,13 @@ defmodule Hermetic.Round3HandshakeTest do
 
       {listener, port} =
         listen(
-          contract: Hold,
-          router: HoldRouter,
+          protocol: "round3_hold",
+          handler: Holder,
           max_calls: 1,
           authenticate: fn _ -> {:ok, :same, %{test: test}} end
         )
 
-      client = dial(port, contract: Hold)
+      client = dial(port, protocol: "round3_hold")
       assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)
       spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
       assert_receive {:holding, first}, 1_000
@@ -830,8 +856,8 @@ defmodule Hermetic.Round3HandshakeTest do
         capture_log(fn ->
           {:ok, listener} =
             Hermetic.listen(
-              contract: V1,
-              router: ServerRouter,
+              protocol: "demo",
+              handler: ServerHandler,
               transport: :tcp,
               anyone: true,
               port: 0,
@@ -875,9 +901,9 @@ defmodule Hermetic.Round3HandshakeTest do
 
     test "isn't printed when the listener's options miss a required key" do
       for opts <- [
-            [router: ServerRouter, transport: :tcp, port: 0, secret: @secret],
-            [contract: V1, router: ServerRouter, transport: :local, secret: @secret],
-            [contract: V1, router: ServerRouter, transport: :memory, secret: @secret]
+            [handler: ServerHandler, transport: :tcp, port: 0, secret: @secret],
+            [protocol: "demo", handler: ServerHandler, transport: :local, secret: @secret],
+            [protocol: "demo", handler: ServerHandler, transport: :memory, secret: @secret]
           ] do
         Process.flag(:trap_exit, true)
 
@@ -902,7 +928,7 @@ defmodule Hermetic.Round3HandshakeTest do
             self(),
             {:result,
              refused(fn ->
-               Hermetic.connect(contract: V1, transport: :tcp, port: 1, secret: @secret)
+               Hermetic.connect(protocol: "demo", transport: :tcp, port: 1, secret: @secret)
              end)}
           )
 
@@ -937,8 +963,8 @@ defmodule Hermetic.Round3HandshakeTest do
           [
             {Hermetic.Listener,
              [
-               contract: V1,
-               router: ServerRouter,
+               protocol: "demo",
+               handler: ServerHandler,
                transport: :tcp,
                port: 0,
                secret: fn -> @secret end

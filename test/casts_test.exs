@@ -6,7 +6,7 @@ defmodule Hermetic.CastsTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.{Greeter, Wire}
 
   defp eventually(fun, tries \\ 200) do
     cond do
@@ -24,8 +24,8 @@ defmodule Hermetic.CastsTest do
       Hermetic.listen(
         opts ++
           [
-            contract: Greeting,
-            router: GreetingRouter,
+            protocol: "greeting",
+            handler: Greeter,
             transport: :tcp,
             anyone: true,
             port: 0,
@@ -44,7 +44,7 @@ defmodule Hermetic.CastsTest do
       Hermetic.connect(
         opts ++
           [
-            contract: Greeting,
+            protocol: "greeting",
             transport: :tcp,
             anyone: true,
             host: "127.0.0.1",
@@ -71,19 +71,13 @@ defmodule Hermetic.CastsTest do
         active: false
       ])
 
-    print = Greeting.__hermetic__(:fingerprint)
-    put(s, {:hello, 4, "greeting", print, :crypto.strong_rand_bytes(32)})
-    {:welcome, _, _, _, _} = get(s)
-
-    put(
-      s,
-      {:proof, nil,
-       :erlang.term_to_binary({%{id: "raw"}, nil, "raw-run", Hermetic.Test.Wire.window()})}
-    )
+    put(s, Wire.hello("greeting"))
+    {:welcome, 1, _, _, _, _} = get(s)
+    put(s, {:proof, nil, :erlang.term_to_binary(Wire.said(%{id: "raw"}, "raw-run"))})
 
     {:ready, _, _} = get(s)
     # As a real client: it is there, and the server takes what follows.
-    put(s, Hermetic.Test.Wire.here())
+    put(s, Wire.here())
     s
   end
 
@@ -299,7 +293,7 @@ defmodule Hermetic.CastsTest do
       assert {:error, :closed} = next(s)
     end
 
-    test "a cast the contract refuses takes its number, and is acknowledged in its turn" do
+    test "a cast no clause matches takes its number, and is acknowledged in its turn" do
       listener = listen(0)
       s = raw(listener)
       put(s, {:cast, 1, {:shout, "fine"}})
@@ -332,23 +326,12 @@ defmodule Hermetic.CastsTest do
   end
 
   describe "both ways at once" do
-    defmodule Both do
-      use Hermetic.Contract, name: :both
-      cast(:tell, [n: :integer], from: :either)
-    end
-
     defmodule Sink do
-      def tell(n, peer), do: send(peer.assigns.test, {:told, peer.assigns.side, n})
-    end
+      @behaviour Hermetic.Handler
 
-    defmodule ServerSide do
-      use Hermetic.Router, contract: Hermetic.CastsTest.Both, role: :server
-      cast(:tell, Hermetic.CastsTest.Sink, :tell, peer: true)
-    end
-
-    defmodule ClientSide do
-      use Hermetic.Router, contract: Hermetic.CastsTest.Both, role: :client
-      cast(:tell, Hermetic.CastsTest.Sink, :tell, peer: true)
+      @impl true
+      def handle_cast({:tell, n}, peer) when is_integer(n),
+        do: send(peer.assigns.test, {:told, peer.assigns.side, n})
     end
 
     test "each direction is numbered and acknowledged on its own" do
@@ -356,8 +339,8 @@ defmodule Hermetic.CastsTest do
 
       {:ok, listener} =
         Hermetic.listen(
-          contract: Both,
-          router: ServerSide,
+          protocol: "both",
+          handler: Sink,
           transport: :tcp,
           anyone: true,
           port: 0,
@@ -366,8 +349,8 @@ defmodule Hermetic.CastsTest do
 
       {:ok, client} =
         Hermetic.connect(
-          contract: Both,
-          router: ClientSide,
+          protocol: "both",
+          handler: Sink,
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",

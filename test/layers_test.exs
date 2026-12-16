@@ -3,11 +3,12 @@ defmodule Hermetic.LayersTest do
   The library is layers that could be packages. This holds the code to
   it, by what each compiled module calls:
 
-    * the contract (what may be said) calls nothing of the others;
+    * what may be said (the codec, the canonical bytes, and the handler
+      behaviour) calls nothing of the others;
     * the rules (casts, calls, the listener's registry, ...) call nothing
       of ours at all;
     * the core (what a connection decides) calls the rules, and asks the
-      contract what may be said, and nothing else of ours;
+      codec what may be said, and nothing else of ours;
     * the link (what carries frames) calls nothing of the others.
 
   Only the connection (Peer, Listener, Handshake, ...) knows them all.
@@ -21,7 +22,7 @@ defmodule Hermetic.LayersTest do
   """
   use ExUnit.Case, async: true
 
-  @contract [Hermetic.Contract, Hermetic.Codec, Hermetic.Canonical, Hermetic.Router]
+  @said [Hermetic.Codec, Hermetic.Canonical, Hermetic.Handler]
 
   @rules [
     Hermetic.Backoff,
@@ -35,7 +36,7 @@ defmodule Hermetic.LayersTest do
   ]
 
   @core [Hermetic.Peer.Core]
-  # What the core may call of ours: the rules, and the contract's checks.
+  # What the core may call of ours: the rules, and the codec's checks.
   @core_calls [
     Hermetic.Backoff,
     Hermetic.Calls,
@@ -75,7 +76,7 @@ defmodule Hermetic.LayersTest do
   ]
 
   @layers [
-    contract: @contract,
+    said: @said,
     rules: @rules,
     core: @core,
     link: @link,
@@ -162,19 +163,23 @@ defmodule Hermetic.LayersTest do
     assert placed -- Enum.uniq(placed) == [], "modules in more than one layer"
   end
 
-  test "the contract calls nothing of the connection, the link, the rules or the core" do
-    assert calls(@contract, @connection ++ @link ++ @rules ++ @core) == []
+  test "what may be said calls nothing of the connection, the link, the rules or the core" do
+    assert calls(@said, @connection ++ @link ++ @rules ++ @core) == []
   end
 
-  test "the link calls nothing of the contract, the connection, the rules or the core" do
-    assert calls(@link, @contract ++ @connection ++ @rules ++ @core) == []
+  test "the handler behaviour calls nothing of ours at all" do
+    assert calls(Hermetic.Handler) == []
+  end
+
+  test "the link calls nothing of what may be said, the connection, the rules or the core" do
+    assert calls(@link, @said ++ @connection ++ @rules ++ @core) == []
   end
 
   test "the rules call nothing of ours" do
     assert for(m <- @rules, c <- calls(m), do: {m, c}) == []
   end
 
-  test "the core calls the rules and the contract's checks, and nothing else of ours" do
+  test "the core calls the rules and the codec's checks, and nothing else of ours" do
     assert for(m <- @core, c <- calls(m), c not in @core_calls, do: {m, c}) == []
     # It is made of them: each of the rules a connection lives by is used.
     assert @core_calls -- calls(Hermetic.Peer.Core) == []
@@ -208,7 +213,8 @@ defmodule Hermetic.LayersTest do
   end
 
   test "the connection is what joins them" do
-    assert calls([Hermetic.Peer, Hermetic.Handshake], @contract) != []
+    assert calls([Hermetic.Peer, Hermetic.Handshake], @said) != []
+    assert Hermetic.Handler in calls(Hermetic.Peer)
     assert calls([Hermetic.Peer, Hermetic.Handshake], @link) != []
     assert calls([Hermetic.Peer], @core) != []
   end

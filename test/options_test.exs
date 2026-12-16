@@ -6,7 +6,7 @@ defmodule Hermetic.OptionsTest do
   use ExUnit.Case, async: true
 
   alias Hermetic.Options
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @secret String.duplicate("s", 32)
 
@@ -14,7 +14,7 @@ defmodule Hermetic.OptionsTest do
     do:
       opts ++
         [
-          contract: Greeting,
+          protocol: "greeting",
           transport: :tcp,
           host: "127.0.0.1",
           port: 1,
@@ -26,8 +26,8 @@ defmodule Hermetic.OptionsTest do
     do:
       opts ++
         [
-          contract: Greeting,
-          router: GreetingRouter,
+          protocol: "greeting",
+          handler: Greeter,
           transport: :tcp,
           hello: %{site: "here"},
           secret: @secret
@@ -71,11 +71,66 @@ defmodule Hermetic.OptionsTest do
       for {old, new, value} <- [
             {:heartbeat, :heartbeat_ms, 100},
             {:call_timeout, :call_handler_timeout, 100},
-            {:unencrypted, :network_encrypts, :network_encrypts}
+            {:unencrypted, :network_encrypts, :network_encrypts},
+            {:contract, :protocol, Greeter},
+            {:router, :handler, Greeter}
           ] do
         assert_raise ArgumentError, ~r/#{old}:.*#{new}:/, fn ->
           Hermetic.connect(client([{old, value}]))
         end
+      end
+    end
+
+    test "no protocol, or one that is not a name" do
+      assert_raise ArgumentError, "missing option protocol:", fn ->
+        Hermetic.connect(Keyword.delete(client([]), :protocol))
+      end
+
+      assert_raise ArgumentError, "missing option protocol:", fn ->
+        Hermetic.listen(Keyword.delete(listener([]), :protocol))
+      end
+
+      for bad <- ["", String.duplicate("x", 256), 7, true, {:a, :b}] do
+        assert_raise ArgumentError, ~r/^protocol: must be a string of 1 to 255 bytes/, fn ->
+          Hermetic.connect(client(protocol: bad))
+        end
+      end
+    end
+
+    test "versions that are not a short list of different positive integers" do
+      too_many = Enum.to_list(1..33)
+
+      for bad <- [[], 1, [0], [-1], [1, 1], ["1"], [1.0], [2_147_483_648], [1 | 2], too_many] do
+        error =
+          assert_raise ArgumentError, fn -> Hermetic.listen(listener(versions: bad)) end
+
+        assert error.message =~ "versions: must be a list of 1 to 32 different positive integers"
+      end
+    end
+
+    test "a handler that is no module, or has neither callback" do
+      assert_raise ArgumentError, ~r/^handler: must be a module/, fn ->
+        Hermetic.listen(listener(handler: Hermetic.No.Such.Module))
+      end
+
+      assert_raise ArgumentError, ~r/^handler: must be a module/, fn ->
+        Hermetic.listen(listener(handler: "Greeter"))
+      end
+
+      error = assert_raise ArgumentError, fn -> Hermetic.listen(listener(handler: Enum)) end
+      assert error.message =~ "Enum has neither handle_call/2 nor handle_cast/2"
+      assert error.message =~ "Hermetic.Handler"
+    end
+
+    test "a hello that is not a map of plain data" do
+      for bad <- [%{pid: self()}, %URI{}, %{f: fn -> :ok end}] do
+        assert_raise ArgumentError, ~r/^hello: must be a map of plain data/, fn ->
+          Hermetic.connect(client(hello: bad))
+        end
+      end
+
+      assert_raise ArgumentError, ~r/^hello: must be a map/, fn ->
+        Hermetic.connect(client(hello: [id: "x"]))
       end
     end
 
@@ -116,17 +171,27 @@ defmodule Hermetic.OptionsTest do
 
       for key <- Map.keys(Map.from_struct(o)), do: refute(match?({:derived, _}, Map.get(o, key)))
     end
+
+    test "what is said has one form: a name as text, versions smallest first" do
+      o = Options.validate!(client([]), :client)
+      assert o.protocol == "greeting"
+      assert o.versions == [1]
+      assert o.handler == nil
+
+      o = Options.validate!(client(protocol: Coffee.Protocol, versions: [3, 1, 2]), :client)
+      assert o.protocol == "Coffee.Protocol"
+      assert o.versions == [1, 2, 3]
+      assert Options.validate!(client(protocol: :coffee), :client).protocol == "coffee"
+    end
   end
 
   # A default is said in one place: the schema (and, for a link used on
   # its own, Hermetic.Transport.Options, which the schema takes it from).
-  # Contract, Codec, Router and Canonical read options of the contract's
-  # own (`use Hermetic.Contract, name: ...`), not these.
   test "no module but the schema reads an option with a default of its own" do
     lib = Path.expand("../lib", __DIR__)
 
     exempt =
-      ~w(options.ex transport/options.ex contract.ex codec.ex router.ex canonical.ex)
+      ~w(options.ex transport/options.ex)
       |> Enum.map(&Path.join([lib, "hermetic", &1]))
 
     keys =

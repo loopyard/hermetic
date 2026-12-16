@@ -10,15 +10,18 @@ defmodule Hermetic.Test.Wire do
     s
   end
 
-  @doc "A contract's fingerprint, as a client sends it."
-  def print(contract), do: contract.__hermetic__(:fingerprint)
+  @doc "The versions a side speaks, as they go on the wire: 32 bits each, smallest first."
+  def pack(versions), do: for(v <- versions, into: <<>>, do: <<v::32>>)
 
-  @doc "The client's first frame."
-  def hello(name, print, nonce \\ :crypto.strong_rand_bytes(32)),
-    do: {:hello, revision(), name, print, nonce}
+  @doc "The versions in `bytes`, as `pack/1` put them there."
+  def unpack(bytes), do: for(<<v::32 <- bytes>>, do: v)
+
+  @doc "The client's first frame: the protocol `name` and the `versions` it speaks."
+  def hello(name, versions \\ [1], nonce \\ :crypto.strong_rand_bytes(32)),
+    do: {:hello, revision(), name, pack(versions), nonce}
 
   @doc "The handshake's revision, as a real peer of this build says it."
-  def revision, do: 4
+  def revision, do: 5
 
   @doc """
   The window a real peer says by default: `{max_casts, max_cast_bytes}`,
@@ -37,42 +40,38 @@ defmodule Hermetic.Test.Wire do
 
   @doc """
   A client by hand, holding no secret: says hello, and when welcomed
-  sends `hello` (and `shape:`, nil by default, a random instance and a
-  window of `window/0`, as a real client does) with its proof (nil unless
-  `proof:` says otherwise). Gives the socket and what the server said
-  last: `{:ready, shape}` (its shape decoded from the `{shape, window}`
-  the server says, its window and proof dropped), or `{:refused, reason}`
-  at either step. A `:ready` that says no window is given as
-  `{:ready, {:no_window, said}}`, so no test mistakes it for one.
+  sends `hello` (and a random instance and a window of `window/0`, as a
+  real client does) with its proof (nil unless `proof:` says otherwise).
+  Gives the socket and what the server said last: `{:ready, version}`
+  (the version the server's welcome picked; its window and proof
+  dropped), or `{:refused, reason}` at either step. A `:ready` that says
+  no window is given as `{:ready, {:no_window, said}}`, so no test
+  mistakes it for one.
 
   Told `:ready`, it says `:here` as a real client does, so the server
   takes it for arrived and what the test sends next is read; `here:
   false` leaves that to the test.
 
-  Options: `contract:` (whose name and fingerprint to send), `name:`,
-  `print:`, `first:` (a whole first frame instead), `hello:`, `shape:`,
+  Options: `protocol:` (the name to say, "demo" unless given),
+  `versions:` (`[1]`), `first:` (a whole first frame instead), `hello:`,
   `proof:`, `here:`.
   """
-  def handshake(port, opts) do
-    contract = Keyword.get(opts, :contract)
-    name = Keyword.get_lazy(opts, :name, fn -> contract.__hermetic__(:name) end)
-    print = Keyword.get_lazy(opts, :print, fn -> print(contract) end)
-    first = Keyword.get(opts, :first, hello(name, print))
+  def handshake(port, opts \\ []) do
+    name = Keyword.get(opts, :protocol, "demo")
+    first = Keyword.get(opts, :first, hello(name, Keyword.get(opts, :versions, [1])))
 
     s = open(port)
     :ok = send_term(s, first)
 
     case recv_term(s) do
-      {:ok, {:welcome, _print, _hello, _nonce, _mac}} ->
-        bytes =
-          :erlang.term_to_binary(said(Keyword.get(opts, :hello, %{}), Keyword.get(opts, :shape)))
-
+      {:ok, {:welcome, version, _versions, _hello, _nonce, _mac}} ->
+        bytes = :erlang.term_to_binary(said(Keyword.get(opts, :hello, %{})))
         :ok = send_term(s, {:proof, Keyword.get(opts, :proof), bytes})
 
         case recv_term(s) do
           {:ok, {:ready, bytes, _mac}} ->
             if Keyword.get(opts, :here, true), do: :ok = send_term(s, here())
-            {s, {:ready, shape(:erlang.binary_to_term(bytes))}}
+            {s, {:ready, windowed(version, :erlang.binary_to_term(bytes))}}
 
           {:ok, answer} ->
             {s, answer}
@@ -87,40 +86,40 @@ defmodule Hermetic.Test.Wire do
   end
 
   @doc """
-  What a client sends with its proof: its hello, its shape (nil when the
-  fingerprints match), its instance (random for each run) and its window.
+  What a client sends with its proof: its hello, its instance (random for
+  each run) and its window.
   """
-  def said(hello, shape \\ nil, instance \\ :crypto.strong_rand_bytes(16), window \\ window()),
-    do: {hello, shape, instance, window}
+  def said(hello, instance \\ :crypto.strong_rand_bytes(16), window \\ window()),
+    do: {hello, instance, window}
 
   @doc """
-  As a server by hand: read the client's hello, welcome it with the same
-  fingerprint, read its proof. The test sends `ready/1` after.
+  As a server by hand: read the client's hello, welcome it at the highest
+  version it said (speaking the same ones), read its proof. The test
+  sends `ready/1` after.
   """
   def welcome(s, hello \\ %{}) do
-    {:ok, {:hello, 4, _name, print, _nonce}} = recv_term(s, :infinity)
+    {:ok, {:hello, 5, _name, versions, _nonce}} = recv_term(s, :infinity)
 
     welcome =
-      {:welcome, print, :erlang.term_to_binary(hello), :crypto.strong_rand_bytes(32), nil}
+      {:welcome, versions |> unpack() |> List.last(), versions, :erlang.term_to_binary(hello),
+       :crypto.strong_rand_bytes(32), nil}
 
     :ok = send_term(s, welcome)
     {:ok, {:proof, _mac, _bytes}} = recv_term(s, :infinity)
     :ok
   end
 
-  defp shape({shape, {count, bytes}})
+  defp windowed(version, {count, bytes})
        when is_integer(count) and count > 0 and is_integer(bytes) and bytes > 0,
-       do: shape
+       do: version
 
-  defp shape(said), do: {:no_window, said}
+  defp windowed(_version, said), do: {:no_window, said}
 
   @doc """
-  A server's `:ready`, unproven: with `shape` when fingerprints differ,
-  and the `window` of casts it holds unhandled, `{count, bytes}` (a real
-  server's default).
+  A server's `:ready`, unproven: the `window` of casts it holds
+  unhandled, `{count, bytes}` (a real server's default).
   """
-  def ready(shape \\ nil, window \\ window()),
-    do: {:ready, :erlang.term_to_binary({shape, window}), nil}
+  def ready(window \\ window()), do: {:ready, :erlang.term_to_binary(window), nil}
 
   @doc """
   What a real client says first on a connection, unasked: a hand-written

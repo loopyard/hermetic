@@ -6,33 +6,34 @@ defmodule Hermetic do
   This is not distributed Erlang, and does not use it: the two are never
   connected as nodes (no cookie, no EPMD, `Node.list/0` stays empty), so
   neither can call, spawn or see anything on the other. They share one
-  TCP or TLS socket that carries only what a contract describes.
+  TCP or TLS socket that carries only plain data.
 
-  Two Elixir applications agree on a contract (`Hermetic.Contract`): the
-  messages each may send, their fields and types, and the replies to each
-  call. One listens, the other dials. After that it feels like Erlang:
-  `call/3` with a timeout, `cast/3`, `watch/1`. Anything not in the
-  contract is refused before your code sees it, and neither side can make
-  the other do anything it did not declare.
+  Two Elixir applications agree on a protocol: a name, the versions of
+  it each speaks, and the messages that mean something in each. One
+  listens, the other dials. After that it feels like Erlang: `call/3`
+  with a timeout, `cast/3`, `watch/1`, and on the other side a module
+  with `handle_call/2` and `handle_cast/2` (`Hermetic.Handler`). Only
+  plain data crosses, a message no clause matches is refused, and neither
+  side can make the other do anything it has no clause for.
 
-  The README's coffee shops, in short. Both sides depend on one contract:
+  The README's coffee shops, in short. Headquarters answers what a shop
+  asks:
 
-      defmodule Coffee.Protocol do
-        use Hermetic.Contract
-        hello [shop: {:string, max: 32}], from: :client
+      defmodule Coffee.Headquarters do
+        @behaviour Hermetic.Handler
 
-        call :charge, [card: {:string, max: 19}, cents: {:integer, min: 1, max: 50_000}],
-          from: :client,
-          reply: [approved: [balance: :integer], declined: [reason: {:one_of, [:no_such_card, :not_enough]}]]
-
-        cast :price, [item: {:string, max: 32}, cents: {:integer, min: 0, max: 10_000}], from: :server
+        @impl true
+        def handle_call({:charge, card, cents}, peer)
+            when is_binary(card) and cents in 1..50_000,
+            do: Coffee.Cards.charge(card, cents, peer.id)
       end
 
-  Headquarters listens, in its supervision tree:
+  and listens, in its supervision tree:
 
       children = [
         {Hermetic.Listener,
-         name: Coffee.Shops, contract: Coffee.Protocol, router: Coffee.Headquarters,
+         name: Coffee.Shops, protocol: "coffee", versions: [1, 2],
+         handler: Coffee.Headquarters,
          port: 4100, secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
          authenticate: fn hello -> {:ok, hello.shop} end}
       ]
@@ -41,7 +42,7 @@ defmodule Hermetic do
 
       children = [
         {Hermetic.Client,
-         name: Coffee.HQ, contract: Coffee.Protocol, router: Coffee.Shop,
+         name: Coffee.HQ, protocol: "coffee", versions: [1], handler: Coffee.Shop,
          host: "hq.example", port: 4100,
          secret: {System, :fetch_env!, ["COFFEE_SECRET"]}, hello: %{shop: "Main Street"}}
       ]
@@ -49,11 +50,13 @@ defmodule Hermetic do
       {:ok, {:approved, balance}} = Hermetic.call(Coffee.HQ, {:charge, card, 450})
 
   Neither names a `transport:`, so the link is TLS 1.3, and the secret
-  proves each end to the other: no certificates to issue.
+  proves each end to the other: no certificates to issue. This shop
+  speaks version 1 and headquarters 1 and 2, so they speak 1, and
+  headquarters' handler is told so (`peer.version`).
 
   The network does what networks do. A call answers `{:ok, reply}`,
-  `{:error, reason}` (refused, busy, raised, a reply the contract does not
-  allow), `{:error, :timeout}`, `{:error, :interrupted}` or
+  `{:error, reason}` (not understood, refused, busy, raised),
+  `{:error, :timeout}`, `{:error, :interrupted}` or
   `{:error, :disconnected}`; a client reconnects by itself, and `watch/1`
   says when it is up or down.
 
@@ -65,11 +68,11 @@ defmodule Hermetic do
 
     * **It never left.** `:disconnected` (the peer was down when asked,
       or no process has that name), `:busy` (this side's window, call
-      table or send queue is full), `:not_shared`, `{:invalid, _}`.
-      Nothing was sent; asking again is safe.
-    * **It was answered.** `:refused`, `{:remote, :busy}` and `:no_route`
-      (the other side says it did not run it), `:raised`, `:bad_reply` and
-      `:failed` (it ran, and failed).
+      table or send queue is full), `{:invalid, _}` (it is not plain
+      data, or too big). Nothing was sent; asking again is safe.
+    * **It was answered.** `:not_understood`, `:refused` and
+      `{:remote, :busy}` (the other side says it did not run it),
+      `:raised`, `:bad_reply` and `:failed` (it ran, and failed).
     * **It may have happened.** `:timeout` and `:interrupted` (the
       connection, or the peer, ended while the call was waiting). The other
       side may have run it, or may yet. Ask again only if doing it twice is
@@ -102,15 +105,20 @@ defmodule Hermetic do
   @type peer :: GenServer.server()
   @typedoc "A listener (`Hermetic.Listener`), by pid or name."
   @type listener :: GenServer.server()
-  @typedoc "A message or reply: its name, or a tuple of its name and fields in contract order."
-  @type message :: atom() | tuple()
+  @typedoc """
+  A message or reply: plain data. Binaries, numbers, atoms, and proper
+  lists, tuples and maps of them, at most 16 deep; by custom an atom or a
+  tuple that starts with one, as `{:charge, card, cents}`.
+  """
+  @type message :: term()
   @typedoc """
   Why a call or cast did not happen. It never left: `:disconnected`,
   `:busy` (this side's window, call table or send queue is full),
-  `:not_shared`, `{:invalid, _}`. It was answered, and did not run, by
-  the other side's word: `:refused`, `{:remote, :busy}`, `:no_route`. It
-  was answered, and may have run part way: `:raised`, `:bad_reply`,
-  `:failed`. It may have happened: `:timeout` (here, or the other side's
+  `{:invalid, _}`. It was answered, and did not run, by the other side's
+  word: `:not_understood` (no clause of its handler matches the message,
+  or it has no handler), `:refused` (it was not plain data there),
+  `{:remote, :busy}`. It was answered, and may have run part way:
+  `:raised`, `:bad_reply` (the reply was not plain data), `:failed`. It may have happened: `:timeout` (here, or the other side's
   `call_handler_timeout:`), `:interrupted`.
   """
   @type reason ::
@@ -123,17 +131,16 @@ defmodule Hermetic do
           | :raised
           | :bad_reply
           | :failed
-          | :no_route
-          | :not_shared
+          | :not_understood
           | {:invalid, term()}
   @typedoc "What `info/1` gives of a running peer."
   @type info :: %{
           status: :up | :down | :replaced,
-          role: Hermetic.Contract.role(),
+          role: :client | :server,
           link: Hermetic.Transport.kind(),
           id: term(),
-          contract: module(),
-          shared: :all | [atom()] | nil,
+          protocol: String.t(),
+          version: pos_integer() | nil,
           hello: map() | nil,
           pending: non_neg_integer(),
           running: non_neg_integer(),
@@ -189,8 +196,8 @@ defmodule Hermetic do
   end
 
   @doc """
-  Tell, without an answer. `:ok` once it is on its way; checked against
-  the contract first. A cast to a peer that is down is not kept for later:
+  Tell, without an answer. `:ok` once it is on its way; checked to be
+  plain data first. A cast to a peer that is down is not kept for later:
   it answers `{:error, :disconnected}`, and what it said must reach the
   other side some other way (the next time it asks, say).
 
@@ -347,8 +354,9 @@ defmodule Hermetic do
 
   @doc """
   What a running peer knows of itself: `{:ok, info}`, with its status,
-  id, its contract and `shared:` (`:all`, or the messages both sides
-  share; nil while not connected), their hello, calls waiting, and
+  id, its `protocol:` and the `version:` of it the two sides speak (the
+  highest both listed; nil while not connected), their hello, calls
+  waiting, and
   `link:`, what carries it (`:memory`, `:local`, `:tcp`, `:tls`), so an
   application can show which peers share its BEAM, its machine, or
   neither.

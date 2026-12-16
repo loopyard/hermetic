@@ -1,15 +1,3 @@
-defmodule Hermetic.Tight.Contract do
-  use Hermetic.Contract, name: :tight
-
-  hello([id: {:string, max: 16}], from: :client)
-
-  call(:hang, [ms: {:integer, min: 0, max: 600_000}], from: :client, reply: [done: []])
-  call(:quick, [], from: :client, reply: [done: []])
-  cast(:blob, [data: {:binary, max: 1_000_000}], from: :client)
-  call(:ask, [ms: {:integer, min: 0, max: 600_000}], from: :server, reply: [done: []])
-  cast(:poke, [], from: :server)
-end
-
 defmodule Hermetic.Tight.Handlers do
   @moduledoc false
 
@@ -21,31 +9,37 @@ defmodule Hermetic.Tight.Handlers do
     Process.sleep(ms)
     :done
   end
+end
 
-  def ask(ms, peer), do: hang(ms, peer)
+defmodule Hermetic.Tight.ServerHandler do
+  @moduledoc false
+  # The listener's side of the protocol "tight".
+  @behaviour Hermetic.Handler
 
-  def quick, do: :done
+  @impl true
+  def handle_call({:hang, ms}, peer) when is_integer(ms) and ms in 0..600_000,
+    do: Hermetic.Tight.Handlers.hang(ms, peer)
 
-  def poke(peer), do: if(pid = peer.assigns[:test], do: send(pid, :poked))
+  def handle_call(:quick, _peer), do: :done
 
-  def blob(_data, peer) do
+  @impl true
+  def handle_cast({:blob, data}, peer) when is_binary(data) and byte_size(data) <= 1_000_000 do
     if peer.assigns[:trap], do: Process.flag(:trap_exit, true)
     if pid = peer.assigns[:test], do: send(pid, {:blob, self()})
     Process.sleep(peer.assigns[:cast_ms] || 0)
   end
 end
 
-defmodule Hermetic.Tight.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Tight.Contract, role: :server
-  call(:hang, Hermetic.Tight.Handlers, :hang, peer: true)
-  call(:quick, Hermetic.Tight.Handlers, :quick)
-  cast(:blob, Hermetic.Tight.Handlers, :blob, peer: true)
-end
+defmodule Hermetic.Tight.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.Tight.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Tight.Contract, role: :client
-  call(:ask, Hermetic.Tight.Handlers, :ask, peer: true)
-  cast(:poke, Hermetic.Tight.Handlers, :poke, peer: true)
+  @impl true
+  def handle_call({:ask, ms}, peer) when is_integer(ms) and ms in 0..600_000,
+    do: Hermetic.Tight.Handlers.hang(ms, peer)
+
+  @impl true
+  def handle_cast(:poke, peer), do: if(pid = peer.assigns[:test], do: send(pid, :poked))
 end
 
 defmodule Hermetic.TightTest do
@@ -59,7 +53,7 @@ defmodule Hermetic.TightTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Tight.{Contract, ServerRouter, ClientRouter}
+  alias Hermetic.Tight.{ServerHandler, ClientHandler}
   alias Hermetic.Test.Wire
 
   @moduletag :capture_log
@@ -71,8 +65,8 @@ defmodule Hermetic.TightTest do
     test = self()
 
     [
-      contract: Contract,
-      router: ServerRouter,
+      protocol: "tight",
+      handler: ServerHandler,
       transport: :tcp,
       anyone: true,
       port: 0,
@@ -84,8 +78,8 @@ defmodule Hermetic.TightTest do
 
   defp client(port, opts) do
     [
-      contract: Contract,
-      router: ClientRouter,
+      protocol: "tight",
+      handler: ClientHandler,
       transport: :tcp,
       anyone: true,
       host: "127.0.0.1",
@@ -529,7 +523,7 @@ defmodule Hermetic.TightTest do
 
       on_exit(fn -> :telemetry.detach(ref) end)
 
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "tight", hello: %{id: "w"})
       :ok = :inet.setopts(s, active: false)
       blob = :binary.copy("x", 40_000)
 
@@ -549,7 +543,7 @@ defmodule Hermetic.TightTest do
           authenticate: fn h -> {:ok, h.id, %{test: test, cast_ms: 0}} end
         )
 
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "tight", hello: %{id: "w"})
       blob = :binary.copy("x", 40_000)
 
       for round <- 0..3 do
@@ -705,8 +699,8 @@ defmodule Hermetic.TightTest do
   test "no more than max_waiting calls wait at once: the next is told :busy, and nothing is sent" do
     {:ok, listener} =
       Hermetic.listen(
-        contract: Hermetic.Test.Greeting,
-        router: Hermetic.Test.GreetingRouter,
+        protocol: "greeting",
+        handler: Hermetic.Test.Greeter,
         transport: :tcp,
         anyone: true,
         port: 0,
@@ -716,7 +710,7 @@ defmodule Hermetic.TightTest do
 
     {:ok, peer} =
       Hermetic.connect(
-        contract: Hermetic.Test.Greeting,
+        protocol: "greeting",
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",

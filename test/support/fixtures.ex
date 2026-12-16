@@ -1,122 +1,66 @@
-defmodule Hermetic.Test.V1 do
-  use Hermetic.Contract, name: :demo
-
-  hello(
-    [
-      id: {:optional, {:string, max: 32}},
-      region: {:optional, {:string, max: 32}},
-      token: {:optional, {:string, max: 64}}
-    ],
-    from: :client
-  )
-
-  call(:grant, [host: {:string, max: 64}],
-    from: :client,
-    reply: [granted: [until: :integer], refused: []]
-  )
-
-  call(:slow, [ms: {:integer, min: 0, max: 5_000}], from: :client, reply: [done: []])
-  call(:boom, [], from: :client, reply: [done: []])
-  call(:lie, [], from: :client, reply: [done: []])
-  call(:whoami, [], from: :client, reply: [you: [region: {:optional, :string}]])
-  cast(:note, [text: :string], from: :client)
-  cast(:revoke, [host: {:string, max: 64}], from: :server)
-end
-
-defmodule Hermetic.Test.V2 do
-  use Hermetic.Contract, name: :demo
-
-  hello(
-    [
-      id: {:optional, {:string, max: 32}},
-      region: {:optional, {:string, max: 32}},
-      token: {:optional, {:string, max: 64}}
-    ],
-    from: :client
-  )
-
-  call(:grant, [host: {:string, max: 64}, region: :string],
-    from: :client,
-    reply: [granted: [until: :integer], refused: []]
-  )
-
-  call(:slow, [ms: {:integer, min: 0, max: 5_000}], from: :client, reply: [done: []])
-  call(:boom, [], from: :client, reply: [done: []])
-  call(:lie, [], from: :client, reply: [done: []])
-  call(:whoami, [], from: :client, reply: [you: [region: {:optional, :string}]])
-  cast(:note, [text: :string], from: :client)
-  cast(:revoke, [host: {:string, max: 64}], from: :server)
-end
-
-defmodule Hermetic.Test.Server do
+defmodule Hermetic.Test.ServerHandler do
   @moduledoc false
-  def grant("nope.example"), do: :refused
-  def grant(host), do: {:granted, byte_size(host)}
-  def grant(host, _region), do: {:granted, byte_size(host) * 10}
+  # What the tests' listeners answer with: the protocol "demo".
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call({:grant, "nope.example"}, _peer), do: :refused
+
+  # Version 2 of the protocol says where: its grants are ten times as long.
+  def handle_call({:grant, host}, _peer) when is_binary(host) and byte_size(host) <= 64,
+    do: {:granted, byte_size(host)}
+
+  def handle_call({:grant, host, region}, %{version: 2})
+      when is_binary(host) and byte_size(host) <= 64 and is_binary(region),
+      do: {:granted, byte_size(host) * 10}
 
   # The test that set this connection up, from the assigns its
   # authenticate gave (see `Hermetic.listen/1`).
-  def slow(ms, peer) do
+  def handle_call({:slow, ms}, peer) when is_integer(ms) and ms in 0..5_000 do
     tell(peer, {:slow_started, ms})
     Process.sleep(ms)
     :done
   end
 
-  def boom, do: raise("boom")
-  def lie, do: {:something, :else}
-  def whoami(peer), do: {:you, peer.hello[:region]}
+  def handle_call(:boom, _peer), do: raise("boom")
+  # A reply that is not plain data: its caller is told :bad_reply.
+  def handle_call(:lie, _peer), do: {:something, self()}
+  def handle_call(:whoami, peer), do: {:you, peer.hello[:region]}
+  def handle_call(:version, peer), do: {:version, peer.version}
+  # A FunctionClauseError of a function it calls, not its own, unless
+  # `what` is :something.
+  def handle_call({:deeper, what}, _peer), do: deeper(what)
 
-  def note(text, peer), do: tell(peer, {:note, text})
+  @impl true
+  def handle_cast({:note, text}, peer) when is_binary(text), do: tell(peer, {:note, text})
+
+  defp deeper(:something), do: :ok
 
   defp tell(peer, message), do: if(pid = peer.assigns[:test], do: send(pid, message))
 end
 
-defmodule Hermetic.Test.Client do
+defmodule Hermetic.Test.ClientHandler do
   @moduledoc false
   # The test that dialed, from the assigns it connected with.
-  def revoke(host, peer), do: if(pid = peer.assigns[:test], do: send(pid, {:revoked, host}))
-end
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.Test.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Test.V1, role: :server
-
-  call(:grant, Hermetic.Test.Server, :grant)
-  call(:slow, Hermetic.Test.Server, :slow, peer: true)
-  call(:boom, Hermetic.Test.Server, :boom)
-  call(:lie, Hermetic.Test.Server, :lie)
-  call(:whoami, Hermetic.Test.Server, :whoami, peer: true)
-  cast(:note, Hermetic.Test.Server, :note, peer: true)
-end
-
-defmodule Hermetic.Test.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Test.V1, role: :client
-
-  cast(:revoke, Hermetic.Test.Client, :revoke, peer: true)
-end
-
-defmodule Hermetic.Test.Greeting do
-  use Hermetic.Contract, name: :greeting
-
-  hello([id: {:string, max: 16}, region: {:optional, {:string, max: 8}}], from: :client)
-  hello([site: {:string, max: 16}], from: :server)
-
-  call(:me, [], from: :client, reply: [you: [id: :string, tier: {:one_of, [:free, :paid]}]])
-  cast(:shout, [text: {:string, max: 16}], from: :client)
+  @impl true
+  def handle_cast({:revoke, host}, peer) when is_binary(host) and byte_size(host) <= 64,
+    do: if(pid = peer.assigns[:test], do: send(pid, {:revoked, host}))
 end
 
 defmodule Hermetic.Test.Greeter do
   @moduledoc false
-  def me(peer), do: {:you, peer.id, peer.assigns.tier}
+  # The protocol "greeting": a listener whose `authenticate:` names the
+  # client and gives it a tier.
+  @behaviour Hermetic.Handler
 
-  def shout(text, peer) do
+  @impl true
+  def handle_call(:me, peer), do: {:you, peer.id, peer.assigns.tier}
+
+  @impl true
+  def handle_cast({:shout, text}, peer) when is_binary(text) and byte_size(text) <= 16 do
     Process.sleep(peer.assigns[:shout_ms] || 0)
     if pid = peer.assigns[:test], do: send(pid, {:shouted, text})
   end
-end
-
-defmodule Hermetic.Test.GreetingRouter do
-  use Hermetic.Router, contract: Hermetic.Test.Greeting, role: :server
-
-  call(:me, Hermetic.Test.Greeter, :me, peer: true)
-  cast(:shout, Hermetic.Test.Greeter, :shout, peer: true)
 end

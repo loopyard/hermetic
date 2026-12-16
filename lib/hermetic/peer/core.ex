@@ -16,8 +16,8 @@ defmodule Hermetic.Peer.Core do
   # It decides by the rules that were already data: `Hermetic.Calls` (the
   # calls this side waits on), `Hermetic.Running` (the calls it answers),
   # `Hermetic.Casts` (casts, each way), `Hermetic.Outbox` (what the writer
-  # holds) and `Hermetic.Backoff`; and it asks the contract
-  # (`Hermetic.Codec`) what may be said.
+  # holds) and `Hermetic.Backoff`; and it asks `Hermetic.Codec` what may be
+  # said: plain data, nothing else.
   #
   # ## Events
   #
@@ -71,7 +71,7 @@ defmodule Hermetic.Peer.Core do
   # `{:send, envelope, bytes}`, `:outbox_over`, `{:reply, from, answer}`,
   # `{:start_timer, tag, ms}`, `{:cancel_timer, tag}`,
   # `{:monitor, tag, pid}`, `{:demonitor, tag}`,
-  # `{:start_handler, handler, ref, entry, message}`,
+  # `{:start_handler, handler, ref, name, message}`,
   # `{:kill_handler, handler}`, `{:inbox, {:cast, seq, message} | {:skip,
   # seq}}`, `{:tell, pids, what}`, `:dial`, `{:handshake, link}`, `:arm`,
   # `:open` (start the inbox and the writer), `:close`, `:kill_inbox`,
@@ -105,8 +105,7 @@ defmodule Hermetic.Peer.Core do
   @type config :: %{
           role: :client | :server,
           name: term(),
-          contract: module(),
-          router: module() | nil,
+          handler: module() | nil,
           assigns: term(),
           now: integer(),
           rand: :rand.state(),
@@ -135,8 +134,7 @@ defmodule Hermetic.Peer.Core do
     %{
       role: config.role,
       name: config.name,
-      contract: config.contract,
-      router: config.router,
+      handler: config.handler,
       limits:
         Map.take(config, [
           :max_waiting,
@@ -175,7 +173,9 @@ defmodule Hermetic.Peer.Core do
       stopped: false,
       # Which connection this is, counted from 1.
       conn: 0,
-      shared: nil,
+      # The version of the protocol both sides speak on this connection,
+      # as the handshake chose it; nil while there is none.
+      version: nil,
       their_hello: nil,
       id: nil,
       assigns: config.assigns,
@@ -184,7 +184,7 @@ defmodule Hermetic.Peer.Core do
       refusals: 0,
       failures: 0,
       # The calls this side waits on: who asked each is the tag its caller
-      # is monitored under, and what is kept is {from, entry, timed?,
+      # is monitored under, and what is kept is {from, name, timed?,
       # started}.
       calls: Calls.new(config.max_waiting),
       # The other side's calls this side is answering, by handler number:
@@ -250,8 +250,8 @@ defmodule Hermetic.Peer.Core do
       status: core.status,
       role: core.role,
       id: core.id,
-      contract: core.contract,
-      shared: shared_names(core.shared),
+      protocol: core.name,
+      version: core.version,
       hello: core.their_hello,
       pending: Calls.size(core.calls),
       running: Running.size(core.running),
@@ -529,13 +529,13 @@ defmodule Hermetic.Peer.Core do
   defp on({:request, {caller, _tag} = from, {:call, message, by}, now}, core) do
     left = if by == :infinity, do: :infinity, else: by - now
 
-    case outgoing(core, :call, message) do
+    case Codec.message(message) do
       # Nothing left is late too (as for a sync): a call is never sent
       # with no time for its handler to run in.
-      {:ok, _entry} when left != :infinity and left <= 0 ->
+      {:ok, _name} when left != :infinity and left <= 0 ->
         reply(core, from, {:error, :timeout})
 
-      {:ok, entry} ->
+      {:ok, name} ->
         # It carries what is left of its caller's time (nil: forever), so
         # the other side stops its handler when no one waits any more.
         with {:ok, ref} <- Calls.next(core.calls),
@@ -552,17 +552,14 @@ defmodule Hermetic.Peer.Core do
           # forever, say) is forgotten then, not when the connection ends.
           who = {:call, ref}
           core = emit(core, {:monitor, who, caller})
-          kept = {from, entry, timed?, now}
+          kept = {from, name, timed?, now}
           core = %{core | calls: Calls.asked(core.calls, ref, who, kept)}
-          telemetry(core, :call_start, [entry.name, ref, now])
+          telemetry(core, :call_start, [name, ref, now])
         else
           # `max_waiting:` calls wait for answers already, or the writer
           # holds `max_send_queue:` bytes not yet written: not sent.
           _busy -> reply(core, from, {:error, :busy})
         end
-
-      {:error, :not_shared} ->
-        reply(core, from, {:error, :not_shared})
 
       {:error, reason} ->
         reply(core, from, {:error, {:invalid, reason}})
@@ -602,7 +599,7 @@ defmodule Hermetic.Peer.Core do
   defp on({:request, from, {:cast, message, by}, now}, core) do
     late = by <= now
 
-    case outgoing(core, :cast, message) do
+    case Codec.message(message) do
       {:ok, _} when late ->
         reply(core, from, {:error, :timeout})
 
@@ -628,9 +625,6 @@ defmodule Hermetic.Peer.Core do
           {:error, :too_big} -> reply(core, from, {:error, {:invalid, :too_big}})
         end
 
-      {:error, :not_shared} ->
-        reply(core, from, {:error, :not_shared})
-
       {:error, reason} ->
         reply(core, from, {:error, {:invalid, reason}})
     end
@@ -640,11 +634,11 @@ defmodule Hermetic.Peer.Core do
 
   defp on({:call_timeout, ref}, core) do
     case Calls.answered(core.calls, ref) do
-      {{who, {from, entry, _timed?, started}}, calls} ->
+      {{who, {from, name, _timed?, started}}, calls} ->
         %{core | calls: calls}
         |> emit({:demonitor, who})
         |> reply(from, {:error, :timeout})
-        |> telemetry(:call, [entry.name, ref, started, {:error, :timeout}])
+        |> telemetry(:call, [name, ref, started, {:error, :timeout}])
         # No one waits for it now: its handler on the other side stops.
         |> cancel_call(ref)
 
@@ -702,7 +696,7 @@ defmodule Hermetic.Peer.Core do
           |> telemetry(:timeout, [:call, name])
           |> log(
             :debug,
-            "hermetic: #{core.name}: a handler of #{name} ran past its deadline, and was stopped"
+            "hermetic: #{core.name}: a handler of #{shown(name)} ran past its deadline, and was stopped"
           )
 
         if tell? and core.status == :up,
@@ -802,11 +796,11 @@ defmodule Hermetic.Peer.Core do
     {theirs, calls} = Calls.gone(core.calls, who)
 
     :lists.foldl(
-      fn {ref, {_from, entry, timed?, started}}, core ->
+      fn {ref, {_from, name, timed?, started}}, core ->
         core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
 
         core
-        |> telemetry(:call, [entry.name, ref, started, {:error, :caller_gone}])
+        |> telemetry(:call, [name, ref, started, {:error, :caller_gone}])
         |> cancel_call(ref)
       end,
       %{core | calls: calls},
@@ -892,14 +886,15 @@ defmodule Hermetic.Peer.Core do
       {:ok, running} ->
         core = %{core | running: running}
 
-        case incoming(core, :call, message) do
-          {:ok, entry} when core.router != nil ->
+        case Codec.message(message) do
+          {:ok, name} when core.handler != nil ->
             if Running.full?(core.running),
               do: {:ok, send_frame(core, {:fail, ref, :busy})},
-              else: {:ok, run(core, ref, entry, message, left)}
+              else: {:ok, run(core, ref, name, message, left)}
 
-          {:ok, _entry} ->
-            {:ok, send_frame(core, {:fail, ref, :no_route})}
+          # No handler on this side: nothing here understands a call.
+          {:ok, _name} ->
+            {:ok, refused(send_frame(core, {:fail, ref, :not_understood}), :call, :no_handler)}
 
           {:error, reason} ->
             {:ok, refused(send_frame(core, {:fail, ref, :refused}), :call, reason)}
@@ -927,8 +922,8 @@ defmodule Hermetic.Peer.Core do
   # Casts come numbered, and are taken only in order and within the
   # window this side gave, in casts and in bytes as the frames came
   # (Hermetic.Casts): the count alone, at `max_frame:` each, would let a
-  # peer park a gigabyte here. One this side won't handle (refused by the
-  # contract, or with no router) still takes its number, its bytes and
+  # peer park a gigabyte here. One this side won't handle (not plain
+  # data, or with no handler) still takes its number, its bytes and
   # its turn in the inbox, so what is acknowledged stays in order.
   defp arrived({:cast, seq, message}, core, size) do
     case Casts.arrived(core.receiving, seq, size) do
@@ -937,12 +932,12 @@ defmodule Hermetic.Peer.Core do
         # The inbox has nothing before it: it is handled from now.
         core = if receiving.handled + 1 == seq, do: start_clock(core, seq), else: core
 
-        case incoming(core, :cast, message) do
-          {:ok, _entry} when core.router != nil ->
+        case Codec.message(message) do
+          {:ok, _name} when core.handler != nil ->
             {:ok, emit(core, {:inbox, {:cast, seq, message}})}
 
-          {:ok, _entry} ->
-            {:ok, emit(core, {:inbox, {:skip, seq}})}
+          {:ok, _name} ->
+            {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, :no_handler)}
 
           {:error, reason} ->
             {:ok, core |> emit({:inbox, {:skip, seq}}) |> refused(:cast, reason)}
@@ -970,12 +965,12 @@ defmodule Hermetic.Peer.Core do
   defp arrived({kind, ref, reply}, core, _size)
        when kind in [:reply, :fail] and is_integer(ref) do
     case Calls.answered(core.calls, ref) do
-      {{who, {from, entry, timed?, started}}, calls} ->
+      {{who, {from, name, timed?, started}}, calls} ->
         answer =
           case kind do
             :reply ->
-              case Codec.reply(entry, reply) do
-                :ok -> {:ok, reply}
+              case Codec.message(reply) do
+                {:ok, _} -> {:ok, reply}
                 {:error, _} -> {:error, :bad_reply}
               end
 
@@ -984,7 +979,7 @@ defmodule Hermetic.Peer.Core do
             # :timeout: its handler ran past the other side's call_timeout
             # and was stopped. As for a call that timed out here, it may
             # have run.
-            :fail when reply in [:refused, :no_route, :raised, :bad_reply, :timeout] ->
+            :fail when reply in [:refused, :not_understood, :raised, :bad_reply, :timeout] ->
               {:error, reply}
 
             # Its max_calls were running: its word, not this side's
@@ -1003,7 +998,7 @@ defmodule Hermetic.Peer.Core do
          core
          |> emit({:demonitor, who})
          |> reply(from, answer)
-         |> telemetry(:call, [entry.name, ref, started, answer])}
+         |> telemetry(:call, [name, ref, started, answer])}
 
       {nil, _} ->
         # Answered after it timed out here.
@@ -1025,7 +1020,7 @@ defmodule Hermetic.Peer.Core do
         core
         | link: true,
           conn: core.conn + 1,
-          shared: done.shared,
+          version: done.version,
           their_hello: done.their_hello,
           sending: sender(core, done.window)
       },
@@ -1128,7 +1123,7 @@ defmodule Hermetic.Peer.Core do
         sending: nil,
         receiving: nil,
         syncs: %{},
-        shared: nil
+        version: nil
     }
 
     case {core.role, status} do
@@ -1222,13 +1217,13 @@ defmodule Hermetic.Peer.Core do
     {waiting, calls} = Calls.ended(core.calls)
 
     :lists.foldl(
-      fn {ref, who, {from, entry, timed?, started}}, core ->
+      fn {ref, who, {from, name, timed?, started}}, core ->
         core = if timed?, do: emit(core, {:cancel_timer, {:call_timeout, ref}}), else: core
 
         core
         |> emit({:demonitor, who})
         |> reply(from, {:error, :interrupted})
-        |> telemetry(:call, [entry.name, ref, started, {:error, :interrupted}])
+        |> telemetry(:call, [name, ref, started, {:error, :interrupted}])
       end,
       %{core | calls: calls},
       waiting
@@ -1246,9 +1241,9 @@ defmodule Hermetic.Peer.Core do
   end
 
   # A handler of the other side's call, started with its deadline.
-  defp run(core, ref, entry, message, left) do
+  defp run(core, ref, name, message, left) do
     handler = core.next_handler
-    core = emit(core, {:start_handler, handler, ref, entry, message})
+    core = emit(core, {:start_handler, handler, ref, name, message})
     limit = core.limits.call_timeout
     deadline = if left == nil, do: limit, else: min(left, limit)
     core = emit(core, {:start_timer, {:handler_timeout, handler}, deadline})
@@ -1259,7 +1254,7 @@ defmodule Hermetic.Peer.Core do
     %{
       core
       | next_handler: handler + 1,
-        running: Running.start(core.running, ref, handler, {entry.name, tell?})
+        running: Running.start(core.running, ref, handler, {name, tell?})
     }
   end
 
@@ -1289,23 +1284,29 @@ defmodule Hermetic.Peer.Core do
   # decides how often that is, as with refused/3.
   defp complain(core, nil), do: core
 
+  # No clause of the handler's matched the message: it was not understood,
+  # which is the other side's doing and no failure of this side's. Counted
+  # and logged as any message refused.
+  defp complain(core, {what, _name, :not_understood, _detail}),
+    do: refused(core, what, :not_understood)
+
   defp complain(core, {what, name, why, detail}) do
     core =
       if core.failures == 0 do
         text =
           case why do
             :bad_reply ->
-              "#{name} gave a reply the contract does not allow: #{inspect(detail)}"
+              "#{shown(name)} gave a reply that is not plain data: #{inspect(detail)}"
 
             :raised ->
               {kind, reason, stack} = detail
-              "#{name} raised: " <> Exception.format(kind, reason, stack)
+              "#{shown(name)} raised: " <> Exception.format(kind, reason, stack)
           end
 
         log(
           core,
           :error,
-          "hermetic: #{inspect(core.router)}: #{text}" <>
+          "hermetic: #{inspect(core.handler)}: #{text}" <>
             "\n(any more failures on this connection are telemetry events, not logged)"
         )
       else
@@ -1316,7 +1317,12 @@ defmodule Hermetic.Peer.Core do
     %{core | failures: core.failures + 1}
   end
 
-  # A message the contract doesn't allow. The other side decides how many
+  # A message as a log names it: by its name, when it has one
+  # (`Hermetic.Codec.name/1`).
+  defp shown(nil), do: "a message"
+  defp shown(name), do: Atom.to_string(name)
+
+  # A message this side won't take. The other side decides how many
   # of these there are, so only the first on a connection is logged; each
   # one is a telemetry event.
   defp refused(core, what, reason) do
@@ -1380,34 +1386,10 @@ defmodule Hermetic.Peer.Core do
 
   # ---- helpers ----
 
-  # What this side may send: the contract allows it, and the other side
-  # shares it. A message it doesn't is `:not_shared`, and is never sent.
-  defp outgoing(core, kind, message) do
-    with {:ok, entry} <- Codec.message(core.contract, kind, core.role, message) do
-      if shared?(core, entry.name), do: {:ok, entry}, else: {:error, :not_shared}
-    end
-  end
-
-  defp incoming(core, kind, message) do
-    with {:ok, entry} <- Codec.message(core.contract, kind, other(core), message) do
-      if shared?(core, entry.name), do: {:ok, entry}, else: {:error, :not_shared}
-    end
-  end
-
-  defp shared?(%{shared: :all}, _name), do: true
-  defp shared?(%{shared: shared}, name), do: MapSet.member?(shared, name)
-
-  defp shared_names(nil), do: nil
-  defp shared_names(:all), do: :all
-  defp shared_names(shared), do: :lists.sort(MapSet.to_list(shared))
-
   # This side's casts keep within what the other side said it holds, and
   # within this side's own limits, whatever the other side said.
   defp sender(core, {count, bytes}),
     do: Casts.sender(min(count, core.limits.max_casts), min(bytes, core.limits.max_cast_bytes))
-
-  defp other(%{role: :client}), do: :server
-  defp other(%{role: :server}), do: :client
 
   defp send_frame(core, envelope), do: push(core, envelope, Codec.encode(envelope))
 
@@ -1430,9 +1412,9 @@ defmodule Hermetic.Peer.Core do
   defp log(core, level, text), do: emit(core, {:log, level, text})
 
   # What an event says of the connection it is about, as it was when the
-  # event happened: a connection that has ended has let go of its `shared`.
+  # event happened: a connection that has ended has let go of its `version`.
   defp telemetry(core, event, args) do
-    meta = %{name: core.name, role: core.role, id: core.id, shared: core.shared}
+    meta = %{name: core.name, role: core.role, id: core.id, version: core.version}
     emit(core, {:telemetry, event, meta, args})
   end
 

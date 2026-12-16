@@ -37,7 +37,7 @@ env:
   TAMARIN: "1.12.0"
 
 jobs:
-  # Layers 2 to 6: the contract, the seal, the links, the peer, attacks,
+  # Layers 2 to 6: the handler, the seal, the links, the peer, attacks,
   # the hostile wire and faults.
   test:
     runs-on: ubuntu-24.04
@@ -252,4 +252,4 @@ jobs:
           otp-version: ${{ env.OTP }}
           elixir-version: ${{ env.ELIXIR }}
       - run: mix deps.get
-      - run: FUZZ_RUNS=1000 mix test test/fuzz_test.exs test/shapes_attack_test.exs
+      - run: FUZZ_RUNS=1000 mix test test/fuzz_test.exs

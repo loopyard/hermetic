@@ -14,7 +14,7 @@ defmodule Hermetic.MixProject do
       elixir: "~> 1.17",
       description:
         "Two Elixir applications that don't trust each other call, cast and " <>
-          "watch the connection over a bad network, through a contract both sides share.",
+          "watch the connection over a bad network, and a caller is told whether its call left.",
       package: package(),
       source_url: @source_url,
       homepage_url: @source_url,
@@ -43,7 +43,7 @@ defmodule Hermetic.MixProject do
         # Only what an application calls or configures is published; every
         # other module is `@moduledoc false`.
         groups_for_modules: [
-          Talking: [Hermetic, Hermetic.Contract, Hermetic.Router],
+          Talking: [Hermetic, Hermetic.Handler],
           Processes: [Hermetic.Client, Hermetic.Listener],
           Links: [
             Hermetic.Transport,
@@ -65,7 +65,6 @@ defmodule Hermetic.MixProject do
           "Hermetic.Canonical.encode/1",
           "Hermetic.Casts",
           "Hermetic.Codec",
-          "Hermetic.Codec.valid?/2",
           "Hermetic.Frame",
           "Hermetic.Handshake",
           "Hermetic.Listener.Acceptor",

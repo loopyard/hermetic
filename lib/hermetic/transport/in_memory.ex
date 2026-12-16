@@ -4,7 +4,7 @@ defmodule Hermetic.Transport.InMemory do
   peers in one BEAM, found by `address:`.
 
   Nothing keeps it private but the BEAM both sides share: either can
-  reach around the contract if it wants (`:sys`, a named process).
+  reach around the connection if it wants (`:sys`, a named process).
   Nothing is encrypted, and nothing leaves the node. Use it with code
   you trust.
 
@@ -84,6 +84,6 @@ defmodule Hermetic.Transport.InMemory do
   def classify(_socket, _message), do: :other
 
   @impl true
-  @spec private!(Transport.host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
+  @spec private!(Transport.host() | nil, keyword(), Hermetic.Transport.role()) :: :ok
   def private!(_where, _opts, _role), do: :ok
 end

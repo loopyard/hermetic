@@ -1,75 +1,136 @@
-# Changing a contract
+# Changing a protocol
 
-Hermetic has no version numbers. A contract is its name, its pins and its
-shape, and two peers speak the messages their shapes describe alike. This
-page is how to change one without surprising the peers already running.
-Nothing here is required; it is what has worked.
+A protocol is a name and the versions each side speaks. This page is how
+to change one without surprising the peers already running. Nothing here
+is required; it is what has worked.
 
-## What happens when shapes differ
-
-| you change | peers built before and after |
-|---|---|
-| add a message | share everything else; the new one is `{:error, :not_shared}` to send until both have it |
-| remove a message | share everything else; the old side gets `:not_shared` for it |
-| change a message (a field, a type, a size, a reply) | that message is not shared until both sides have the change |
-| the hello | each side checks the hello it gets against its own contract, so a hello the other side refuses refuses the connection |
-| a pin, or the name | nothing is shared: they refuse each other (`:contract_mismatch`, `:wrong_contract`) |
-
-## Add, don't change
-
-A message that changes stops working between old and new peers until
-both are deployed. A new message beside the old one keeps the old one
-working:
+## What two sides agree on when they connect
 
 ```elixir
-call :grant, [host: {:string, max: 253}], from: :client, reply: [granted: [until: :integer]]
-call :grant_in, [host: {:string, max: 253}, region: {:string, max: 8}],
-  from: :client, reply: [granted: [until: :integer]]
+{Hermetic.Listener, protocol: "payments", versions: [1, 2], handler: Payments.Server, ...}
+{Hermetic.Client, protocol: "payments", versions: [1], handler: Payments.Shop, ...}
 ```
 
-New code tries `:grant_in` and, on `{:error, :not_shared}`, falls back to
-`:grant`. `:not_shared` is said before anything is sent, so the fallback
-is always safe. Remove `:grant` once nothing old is left.
+The client's hello carries the name and its versions. The listener picks
+the highest version both list, here 1, and says so with its own list.
+Both handlers are told the pick as `peer.version`, and `Hermetic.info/1`
+gives it as `:version`. With no `versions:` a side speaks `[1]`.
 
-## When meaning changes, change a name
+| the two sides | what happens |
+|---|---|
+| list a version in common | they connect, at the highest one in common |
+| list none in common | the listener refuses the client: `:no_common_version` |
+| give different names | the listener refuses the client: `:wrong_protocol` |
+| are on different handshake revisions of Hermetic itself | refused: `:handshake` |
 
-A shape can't see meaning. If `amount` goes from cents to dollars, the
-shape is the same and the contract isn't. Make the change visible:
+A refused client's watch stays `:down` and it keeps dialing at its
+backoff. The reason is in the listener's `[:hermetic, :refused]`
+telemetry event, and in the client's log at debug level.
 
-- one field: rename it (`amount` to `amount_cents`), which changes that
-  message's shape;
-- a whole contract: change a pin (`pins: [amount: :cents]`) or the name
-  (`name: "Payments.V2"`), so old and new refuse each other outright.
+The handshake's proofs cover the name, both lists and the pick. Someone
+on the path who edits a list, to talk two sides down to a version they
+would not have chosen, makes the proofs fail and the connection is
+refused. That holds wherever the proofs do: with a `secret:`, or over
+TLS with certificates that are checked.
 
-If you want a version number, a pin is where it goes:
-`pins: [revision: 3]`. Hermetic reads nothing into it; it only won't let
-two sides with different pins talk.
+## What Hermetic no longer checks for you
 
-## Renaming the module
+There is no contract. Hermetic lets through plain data within the frame
+size, 16 deep at most, and that is all it knows about a message. Not
+checked: a field's type or size, the shape of a reply, the fields of a
+hello, or which side may send what. The guards in each handler clause
+are the checks now, and so is the `case` around each reply.
 
-The name defaults to the module's. Moving `Payments.Contract` to
-`Billing.Contract` would make it a different contract to peers built
-before; say the old name to keep it: `use Hermetic.Contract, name:
-"Payments.Contract"`.
-
-## Holding yourself to it
-
-`Hermetic.Contract.diff/2` compares two contracts. Keep the shape of
-what's in production in your repository and test against it, so a
-change that stops sharing a message fails the build instead of a peer:
+## To add a message, add a clause
 
 ```elixir
-test "still shares everything production speaks" do
-  published = "test/contracts/payments.etf" |> File.read!() |> :erlang.binary_to_term()
-  diff = Hermetic.Contract.diff(published, Payments.Contract)
+# The server, deployed first:
+def handle_call({:refund, card, cents}, _peer) when is_binary(card) and cents in 1..50_000,
+  do: Payments.Cards.refund(card, cents)
+```
 
-  # same? covers the name, pins and hellos: a hello that now needs a
-  # field refuses every peer built before it.
-  assert diff.same?
-  assert diff.changed == []
-  assert diff.only_left == []
+A side built before it has no clause that matches, and answers the call
+`{:error, :not_understood}`. Its handler did not run. So new code can
+try the new message and fall back:
+
+```elixir
+case Hermetic.call(Payments.HQ, {:refund, card, cents}) do
+  {:ok, reply} -> reply
+  {:error, :not_understood} -> refund_by_hand(card, cents)
+  {:error, _} -> try_later(card, cents)
 end
 ```
 
-Write the file when you deploy:
-`File.write!("test/contracts/payments.etf", :erlang.term_to_binary(Hermetic.Contract.shape(Payments.Contract)))`.
+A cast is different: one the other side has no clause for is dropped
+there, and the sender hears nothing. Use a call when you need to know,
+or a version.
+
+To remove a message, delete its clause once nothing sends it. A side
+that still does gets `:not_understood`.
+
+## To change a message, add a version
+
+A message whose meaning or fields change needs both sides to know which
+one is meant. Say `amount` goes from cents to a `{currency, cents}`
+pair. Make that version 2, and have the side that deploys first speak
+both:
+
+```elixir
+{Hermetic.Listener, protocol: "payments", versions: [1, 2], handler: Payments.Server, ...}
+
+def handle_call({:charge, card, cents}, %{version: 1}) when is_integer(cents),
+  do: Payments.Cards.charge(card, {:usd, cents})
+
+def handle_call({:charge, card, {currency, cents}}, %{version: 2})
+    when is_atom(currency) and is_integer(cents),
+  do: Payments.Cards.charge(card, {currency, cents})
+```
+
+Then deploy clients that list `versions: [1, 2]` and send by the version
+they got:
+
+```elixir
+case Hermetic.info(Payments.HQ) do
+  {:ok, %{version: 2}} -> Hermetic.call(Payments.HQ, {:charge, card, {:usd, cents}})
+  {:ok, %{version: 1}} -> Hermetic.call(Payments.HQ, {:charge, card, cents})
+  # Not connected: there is no version, and nothing to send to.
+  _ -> {:error, :disconnected}
+end
+```
+
+A new client on an old server gets version 1, and an old client on a new
+server gets version 1: each connection has one version, both sides know
+it, and it does not change until they connect again.
+
+## Drop an old version when nothing speaks it
+
+Once every peer lists 2, take 1 out of `versions:` and delete its
+clauses. A peer still on `[1]` is then refused with
+`:no_common_version`, and nothing else gets through to it: no call, no
+cast, no message saying it is out of date. Decide how such a machine
+finds out before you drop the version. The listener's `[:hermetic,
+:refused]` events say who is still trying.
+
+A side may list at most 32 versions.
+
+## When to change the name
+
+A name says which application this is, not which release. Change it
+only to make two things refuse each other outright: a staging and a
+production fleet that must never mix, or a rewrite that shares nothing
+with what came before.
+
+## Holding yourself to it
+
+Nothing fails the build when a clause stops matching what the other
+side sends. Test it: for each version you still list, a test that
+connects a client at that version (`versions: [1]`) to the real handler
+and sends each message that version has.
+
+```elixir
+test "version 1 still charges in cents" do
+  client = start_client(versions: [1])
+  assert {:ok, %{version: 1}} = Hermetic.info(client)
+  assert {:ok, {:approved, _}} = Hermetic.call(client, {:charge, "6012", 450})
+end
+```

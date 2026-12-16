@@ -3,14 +3,17 @@ defmodule Hermetic.HandshakeModelTest.Spec do
   # The handshake's proofs as docs/spec.md and the moduledoc of
   # Hermetic.Handshake write them, computed here without the code:
   #
-  #   T     = canonical({revision, name, cprint, sprint, cnonce, snonce, binding})
+  #   T     = canonical({revision, name, cversions, sversions, version, cnonce, snonce, binding})
   #   proof = hmac_sha256(secret, "hermetic " <> label <> <<0>> <> <<byte_size(T)::32>> <> T <> bytes)
   #
   # The canonical encoding is written out again too (a tag, a 32-bit
-  # size, the contents), for the three kinds T holds.
+  # size, the contents), for the four kinds T holds.
 
   def canonical(i) when is_integer(i), do: tagged(?i, Integer.to_string(i))
   def canonical(b) when is_binary(b), do: tagged(?b, b)
+
+  def canonical(l) when is_list(l),
+    do: IO.iodata_to_binary([?l, <<length(l)::32>> | Enum.map(l, &canonical/1)])
 
   def canonical(t) when is_tuple(t) do
     items = t |> Tuple.to_list() |> Enum.map(&canonical/1)
@@ -19,8 +22,12 @@ defmodule Hermetic.HandshakeModelTest.Spec do
 
   defp tagged(tag, bytes), do: <<tag, byte_size(bytes)::32, bytes::binary>>
 
-  def transcript(revision, name, cprint, sprint, cnonce, snonce, binding),
-    do: canonical({revision, name, cprint, sprint, cnonce, snonce, binding})
+  def transcript(revision, name, cversions, sversions, version, cnonce, snonce, binding),
+    do: canonical({revision, name, cversions, sversions, version, cnonce, snonce, binding})
+
+  # The versions a side speaks, as they go on the wire: 32 bits each.
+  def pack(versions), do: for(v <- versions, into: <<>>, do: <<v::32>>)
+  def unpack(bytes), do: for(<<v::32 <- bytes>>, do: v)
 
   def mac(nil, _label, _t, _bytes), do: nil
 
@@ -39,7 +46,7 @@ end
 defmodule Hermetic.HandshakeModelTest.Link do
   @moduledoc false
   # A link with no socket under it, for driving Hermetic.Handshake's own
-  # client/5 and server/5 at each other (or at a side written by hand)
+  # client/4 and server/4 at each other (or at a side written by hand)
   # inside one test, with a binding the test chooses. Every frame either
   # side sends is copied to the test process, so it sees the wire.
   @behaviour Hermetic.Transport
@@ -94,7 +101,7 @@ defmodule Hermetic.HandshakeModelTest do
 
   1. Golden vectors (formal/handshake/vectors.json): fixed inputs and the
      exact bytes of T and of every proof, by the formula the spec writes.
-  2. The real `Hermetic.Handshake.client/5` and `server/5`, driven at each
+  2. The real `Hermetic.Handshake.client/4` and `server/4`, driven at each
      other over a link with no socket: every proof they put on the wire,
      and the T they end with, must be what that formula gives for the
      nonces they chose. (The nonces are random inside the code, so the
@@ -117,7 +124,6 @@ defmodule Hermetic.HandshakeModelTest do
 
   alias Hermetic.{Canonical, Codec, Handshake, Transport}
   alias Hermetic.HandshakeModelTest.{Link, Spec}
-  alias Hermetic.Test.{Greeting, V1, V2}
 
   @root Path.expand("..", __DIR__)
   @model Path.join(@root, "formal/handshake/handshake.spthy")
@@ -146,51 +152,55 @@ defmodule Hermetic.HandshakeModelTest do
   defp vector_inputs do
     [
       %{
-        "case" => "tcp, same contract",
+        "case" => "tcp, one version",
         "name" => "demo",
-        "cprint" => :binary.copy(<<1>>, 32),
-        "sprint" => :binary.copy(<<1>>, 32),
+        "cversions" => [1],
+        "sversions" => [1],
+        "version" => 1,
         "cnonce" => :binary.copy(<<0x11>>, 32),
         "snonce" => :binary.copy(<<0x22>>, 32),
         "binding" => <<>>,
         "secret" => @secret,
         "welcome_bytes" => :erlang.term_to_binary(%{site: "hq"}),
         "proof_bytes" =>
-          :erlang.term_to_binary({%{id: "c"}, nil, :binary.copy(<<0x44>>, 16), {7, 4096}}),
-        "ready_bytes" => :erlang.term_to_binary({nil, {9, 8192}}),
+          :erlang.term_to_binary({%{id: "c"}, :binary.copy(<<0x44>>, 16), {7, 4096}}),
+        "ready_bytes" => :erlang.term_to_binary({9, 8192}),
         "refused_bytes" => "replaced",
         "replaced_bytes" => ""
       },
       %{
-        "case" => "tls, different contracts",
+        "case" => "tls, the highest version in common",
         "name" => "demo",
-        "cprint" => :binary.copy(<<1>>, 32),
-        "sprint" => :binary.copy(<<2>>, 32),
+        "cversions" => [1, 2, 3],
+        "sversions" => [2, 3, 4],
+        "version" => 3,
         "cnonce" => :binary.copy(<<0x11>>, 32),
         "snonce" => :binary.copy(<<0x22>>, 32),
         "binding" => @tls_binding,
         "secret" => @secret,
         "welcome_bytes" => :erlang.term_to_binary(%{}),
         "proof_bytes" =>
-          :erlang.term_to_binary(
-            {%{id: "c"}, %{shape: :of_v1}, :binary.copy(<<0x44>>, 16), {1_000, 16_777_216}}
-          ),
-        "ready_bytes" => :erlang.term_to_binary({%{shape: :of_v2}, {1_000, 16_777_216}}),
+          :erlang.term_to_binary({%{id: "c"}, :binary.copy(<<0x44>>, 16), {1_000, 16_777_216}}),
+        "ready_bytes" => :erlang.term_to_binary({1_000, 16_777_216}),
         "refused_bytes" => "replaced",
         "replaced_bytes" => ""
       }
     ]
   end
 
-  @fields ~w(cprint sprint cnonce snonce binding secret welcome_bytes proof_bytes ready_bytes refused_bytes replaced_bytes)
+  # Byte strings, in hex in the file; the name, the versions and the pick
+  # are there as they are.
+  @fields ~w(cnonce snonce binding secret welcome_bytes proof_bytes ready_bytes refused_bytes replaced_bytes)
+  @plain ~w(name cversions sversions version)
 
   defp computed(input) do
     t =
       Spec.transcript(
-        4,
+        5,
         input["name"],
-        input["cprint"],
-        input["sprint"],
+        input["cversions"],
+        input["sversions"],
+        input["version"],
         input["cnonce"],
         input["snonce"],
         input["binding"]
@@ -217,7 +227,9 @@ defmodule Hermetic.HandshakeModelTest do
         %{
           "case" => input["case"],
           "inputs" =>
-            Map.new([{"name", input["name"]} | for(f <- @fields, do: {f, hex(input[f])})]),
+            Map.new(
+              for(f <- @plain, do: {f, input[f]}) ++ for(f <- @fields, do: {f, hex(input[f])})
+            ),
           "transcript" => hex(t),
           "macs" => Map.new(macs, fn {k, v} -> {k, hex(v)} end)
         }
@@ -225,12 +237,12 @@ defmodule Hermetic.HandshakeModelTest do
 
     %{
       "about" =>
-        "Hermetic handshake golden vectors. T = canonical({revision, name, cprint, sprint, cnonce, " <>
-          "snonce, binding}); mac = hmac_sha256(secret, \"hermetic \" <> label <> <<0>> <> " <>
+        "Hermetic handshake golden vectors. T = canonical({revision, name, cversions, sversions, " <>
+          "version, cnonce, snonce, binding}); mac = hmac_sha256(secret, \"hermetic \" <> label <> <<0>> <> " <>
           "<<byte_size(T)::32>> <> T <> bytes). Checked by test/handshake_model_test.exs; " <>
           "all byte strings in hex.",
-      "revision" => 4,
-      "transcript_arity" => 7,
+      "revision" => 5,
+      "transcript_arity" => 8,
       "labels" => Map.new(@labels, fn {k, v} -> {Atom.to_string(k), v} end),
       "cases" => cases
     }
@@ -245,8 +257,8 @@ defmodule Hermetic.HandshakeModelTest do
   describe "the golden vectors" do
     test "are what the spec's formula gives, and what the code's own encoder and live proof give" do
       stored = @vectors |> File.read!() |> JSON.decode!()
-      assert stored["revision"] == 4, @update
-      assert stored["transcript_arity"] == 7, @update
+      assert stored["revision"] == 5, @update
+      assert stored["transcript_arity"] == 8, @update
 
       assert stored["labels"] == Map.new(@labels, fn {k, v} -> {Atom.to_string(k), v} end),
              @update
@@ -259,13 +271,16 @@ defmodule Hermetic.HandshakeModelTest do
         for f <- @fields,
             do: assert(unhex(vector["inputs"][f]) == input[f], "#{input["case"]}: input #{f}")
 
+        for f <- @plain,
+            do: assert(vector["inputs"][f] == input[f], "#{input["case"]}: input #{f}")
+
         {t, macs} = computed(input)
         assert hex(t) == vector["transcript"], "#{input["case"]}: T. " <> @update
 
         # The code's encoder makes the same T from the same terms.
         assert Canonical.encode(
-                 {4, input["name"], input["cprint"], input["sprint"], input["cnonce"],
-                  input["snonce"], input["binding"]}
+                 {5, input["name"], input["cversions"], input["sversions"], input["version"],
+                  input["cnonce"], input["snonce"], input["binding"]}
                ) == t
 
         for {frame, mac} <- macs do
@@ -340,22 +355,23 @@ defmodule Hermetic.HandshakeModelTest do
   defp callbacks(register),
     do: %{authenticate: fn hello -> {:ok, hello[:id], %{}} end, admit: fn _, _ -> register end}
 
-  defp real_client(contract, hello, opts) do
+  # Both sides speak the protocol "demo", version 1, unless `opts` say
+  # otherwise.
+  defp real_client(hello, opts) do
     fn t ->
       Handshake.client(
         t,
-        [connect_timeout: 1_000] ++ opts,
-        contract,
+        opts ++ [connect_timeout: 1_000, protocol: "demo"],
         hello,
         :binary.copy(<<0x44>>, 16)
       )
     end
   end
 
-  # server/5 sends no refusal itself; the peer does. So does this.
-  defp real_server(contract, hello, opts, register \\ :ok) do
+  # server/4 sends no refusal itself; the peer does. So does this.
+  defp real_server(hello, opts, register \\ :ok) do
     fn t ->
-      result = Handshake.server(t, opts, contract, hello, callbacks(register))
+      result = Handshake.server(t, opts ++ [protocol: "demo"], hello, callbacks(register))
 
       with {:refuse, frame, _} <- result, do: Transport.send(t, Codec.encode(frame))
       result
@@ -364,25 +380,33 @@ defmodule Hermetic.HandshakeModelTest do
 
   # Every proof on the wire of a run, checked against the formula.
   defp check_run(frames, results, secret, binding, opts) do
-    [{:hello, revision, name, cprint, cnonce} | client_rest] = frames.client
-    [{:welcome, sprint, welcome_bytes, snonce, welcome_mac} | server_rest] = frames.server
+    [{:hello, revision, name, cversions, cnonce} | client_rest] = frames.client
 
-    t = Spec.transcript(revision, name, cprint, sprint, cnonce, snonce, binding)
+    [{:welcome, version, sversions, welcome_bytes, snonce, welcome_mac} | server_rest] =
+      frames.server
 
-    assert revision == 4
+    cversions = Spec.unpack(cversions)
+    sversions = Spec.unpack(sversions)
+
+    t =
+      Spec.transcript(revision, name, cversions, sversions, version, cnonce, snonce, binding)
+
+    assert revision == 5
+
+    # The pick is the highest version both said.
+    assert version == Enum.max(Enum.filter(cversions, &(&1 in sversions))), @update
     assert welcome_mac == Spec.mac(secret, "server", t, welcome_bytes), @update
 
     case client_rest do
       [{:proof, proof_mac, proof_bytes}] ->
         assert proof_mac == Spec.mac(secret, "client", t, proof_bytes), @update
 
-        assert {hello, shape, instance, {casts, bytes}} = :erlang.binary_to_term(proof_bytes),
-               "the client's proof covers {hello, shape | nil, instance, {max_casts, max_cast_bytes}}. " <>
+        assert {hello, instance, {casts, bytes}} = :erlang.binary_to_term(proof_bytes),
+               "the client's proof covers {hello, instance, {max_casts, max_cast_bytes}}. " <>
                  @update
 
         assert is_map(hello) and instance == :binary.copy(<<0x44>>, 16)
         assert {casts, bytes} == opts[:client_window]
-        assert shape == nil == (cprint == sprint)
 
       [] ->
         :ok
@@ -392,11 +416,10 @@ defmodule Hermetic.HandshakeModelTest do
       [{:ready, ready_bytes, ready_mac}] ->
         assert ready_mac == Spec.mac(secret, "ready", t, ready_bytes), @update
 
-        assert {shape, {casts, bytes}} = :erlang.binary_to_term(ready_bytes),
-               "ready covers {shape | nil, {max_casts, max_cast_bytes}}. " <> @update
+        assert {casts, bytes} = :erlang.binary_to_term(ready_bytes),
+               "ready covers {max_casts, max_cast_bytes}. " <> @update
 
         assert {casts, bytes} == opts[:server_window]
-        assert shape == nil == (cprint == sprint)
 
       [{:refused, :replaced, refused_mac}] ->
         assert refused_mac == Spec.mac(secret, "refused", t, "replaced"), @update
@@ -409,6 +432,7 @@ defmodule Hermetic.HandshakeModelTest do
 
     for {:ok, done} <- [client_result, server_result] do
       assert done.transcript == t, "the transcript either side ends with is T. " <> @update
+      assert done.version == version, "the version either side ends on is the pick. " <> @update
     end
 
     t
@@ -419,15 +443,15 @@ defmodule Hermetic.HandshakeModelTest do
   @windows [client_window: {7, 4_096}, server_window: {9, 8_192}]
 
   describe "the code, driven at itself, proves what the formula says" do
-    test "same contract, no binding (TCP)" do
+    test "one version, no binding (TCP)" do
       {results, frames} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, [secret: @secret] ++ @client_opts),
-          real_server(Greeting, %{site: "hq"}, [secret: @secret] ++ @server_opts)
+          real_client(%{id: "c"}, [secret: @secret] ++ @client_opts),
+          real_server(%{site: "hq"}, [secret: @secret] ++ @server_opts)
         )
 
-      assert {{:ok, client}, {:ok, server}} = results
+      assert {{:ok, %{version: 1} = client}, {:ok, %{version: 1} = server}} = results
       assert client.window == {9, 8_192} and server.window == {7, 4_096}
       t = check_run(frames, results, @secret, <<>>, @windows)
 
@@ -436,24 +460,39 @@ defmodule Hermetic.HandshakeModelTest do
                {:replaced, Spec.mac(@secret, "replaced", t, "")}
     end
 
-    test "different contracts, a TLS binding" do
+    test "different versions, a TLS binding: the highest both speak" do
       {results, frames} =
         pair(
           @tls_binding,
-          real_client(V1, %{id: "c"}, [secret: @secret] ++ @client_opts),
-          real_server(V2, %{}, [secret: @secret] ++ @server_opts)
+          real_client(%{id: "c"}, [secret: @secret, versions: [1, 2, 3]] ++ @client_opts),
+          real_server(%{}, [secret: @secret, versions: [2, 3, 4]] ++ @server_opts)
         )
 
-      assert {{:ok, _}, {:ok, _}} = results
+      assert {{:ok, %{version: 3}}, {:ok, %{version: 3}}} = results
       check_run(frames, results, @secret, @tls_binding, @windows)
+    end
+
+    test "no version in common: refused, and nothing is proven" do
+      {results, frames} =
+        pair(
+          <<>>,
+          real_client(%{id: "c"}, secret: @secret, versions: [1, 2]),
+          real_server(%{}, secret: @secret, versions: [3])
+        )
+
+      assert {{:error, {:refused, :no_common_version}},
+              {:refuse, {:refused, :no_common_version}, :no_common_version}} = results
+
+      assert [{:hello, 5, "demo", _, _}] = frames.client
+      assert [{:refused, :no_common_version}] = frames.server
     end
 
     test "a client with a list proves with the secret that verified the welcome" do
       {results, frames} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, [secret: [@new, @secret]] ++ @client_opts),
-          real_server(Greeting, %{site: "hq"}, [secret: @secret] ++ @server_opts)
+          real_client(%{id: "c"}, [secret: [@new, @secret]] ++ @client_opts),
+          real_server(%{site: "hq"}, [secret: @secret] ++ @server_opts)
         )
 
       assert {{:ok, %{secret: 1}}, {:ok, %{secret: 0}}} = results
@@ -464,9 +503,8 @@ defmodule Hermetic.HandshakeModelTest do
       {results, frames} =
         pair(
           @tls_binding,
-          real_client(Greeting, %{id: "c"}, [secret: @secret] ++ @client_opts),
+          real_client(%{id: "c"}, [secret: @secret] ++ @client_opts),
           real_server(
-            Greeting,
             %{site: "hq"},
             [secret: @secret] ++ @server_opts,
             {:error, :replaced}
@@ -483,14 +521,14 @@ defmodule Hermetic.HandshakeModelTest do
       {results, frames} =
         pair(
           @tls_binding,
-          real_client(Greeting, %{id: "c"}, @client_opts),
-          real_server(Greeting, %{site: "hq"}, @server_opts)
+          real_client(%{id: "c"}, @client_opts),
+          real_server(%{site: "hq"}, @server_opts)
         )
 
       assert {{:ok, _}, {:ok, _}} = results
       check_run(frames, results, nil, @tls_binding, @windows)
       assert [{:hello, _, _, _, _}, {:proof, nil, _}] = frames.client
-      assert [{:welcome, _, _, _, nil}, {:ready, _, nil}] = frames.server
+      assert [{:welcome, _, _, _, _, nil}, {:ready, _, nil}] = frames.server
       assert Handshake.replaced_frame(nil, "any T") == {:replaced, nil}
       assert Handshake.replaced?(nil, "any T", :crypto.strong_rand_bytes(32))
 
@@ -500,8 +538,8 @@ defmodule Hermetic.HandshakeModelTest do
       {{_, server}, _} =
         pair(
           @tls_binding,
-          by_hand_client(Greeting, fn _t, bytes -> {:crypto.strong_rand_bytes(32), bytes} end),
-          real_server(Greeting, %{site: "hq"}, @server_opts)
+          by_hand_client(fn _t, bytes -> {:crypto.strong_rand_bytes(32), bytes} end),
+          real_server(%{site: "hq"}, @server_opts)
         )
 
       assert {:ok, _} = server
@@ -644,7 +682,13 @@ defmodule Hermetic.HandshakeModelTest do
       refused_covers: covered.("refused"),
       replaced_covers: covered.("replaced"),
       proof_covers: length(macro_body(model, "cmac")),
-      ready_covers: length(macro_body(model, "rmac")),
+      # What ready's proof covers, as the model's macro gives it for `ws`.
+      ready_covers: Regex.run(~r/rmac\(ws\) = (\S+)/, model) |> List.last(),
+      ready_carries: frames_tagged(model, "ready") |> Enum.map(&Enum.at(&1, 1)) |> MapSet.new(),
+      # The lists of versions and the pick, where T holds them.
+      transcript_versions: Enum.slice(t, 2, 3),
+      welcome_versions:
+        frames_tagged(model, "welcome") |> Enum.map(&Enum.slice(&1, 1, 2)) |> Enum.uniq(),
       window_arity: the_one(windows, "a window's arity")
     }
   end
@@ -663,15 +707,15 @@ defmodule Hermetic.HandshakeModelTest do
     {results, frames} =
       pair(
         @tls_binding,
-        real_client(V1, %{id: "c"}, [secret: @secret] ++ @client_opts),
-        real_server(V2, %{}, [secret: @secret] ++ @server_opts)
+        real_client(%{id: "c"}, [secret: @secret, versions: [1, 2]] ++ @client_opts),
+        real_server(%{}, [secret: @secret, versions: [2, 3]] ++ @server_opts)
       )
 
     {{:ok, %{transcript: t}}, {:ok, _}} = results
     [hello, {:proof, proof_mac, proof_bytes} = proof] = frames.client
 
     [
-      {:welcome, _, welcome_bytes, _, welcome_mac} = welcome,
+      {:welcome, _, _, welcome_bytes, _, welcome_mac} = welcome,
       {:ready, ready_bytes, ready_mac} = ready
     ] =
       frames.server
@@ -680,8 +724,8 @@ defmodule Hermetic.HandshakeModelTest do
       elem(
         pair(
           @tls_binding,
-          real_client(Greeting, %{id: "c"}, secret: @secret),
-          real_server(Greeting, %{site: "hq"}, [secret: @secret], {:error, :replaced})
+          real_client(%{id: "c"}, secret: @secret),
+          real_server(%{site: "hq"}, [secret: @secret], {:error, :replaced})
         ),
         0
       )
@@ -717,9 +761,9 @@ defmodule Hermetic.HandshakeModelTest do
       },
       refused_mac: refused_mac,
       proof_covers: tuple_size(proof_said),
-      ready_covers: tuple_size(ready_said),
-      window_arity: tuple_size(elem(proof_said, 3)),
-      ready_window_arity: tuple_size(elem(ready_said, 1))
+      window_arity: tuple_size(elem(proof_said, 2)),
+      # Ready covers the server's window, and nothing else.
+      ready_window_arity: tuple_size(ready_said)
     }
   end
 
@@ -784,9 +828,20 @@ defmodule Hermetic.HandshakeModelTest do
                "#{where}: the client's proof covers #{model.proof_covers} items, the code's #{code.proof_covers}. " <>
                  @update
 
-        assert model.ready_covers == code.ready_covers,
-               "#{where}: ready covers #{model.ready_covers} items, the code's #{code.ready_covers}. " <>
-                 @update
+        assert model.ready_covers == "ws" and
+                 MapSet.subset?(model.ready_carries, MapSet.new(["ws", "<$wsn, $wsb>"])),
+               "#{where}: ready carries the server's window and its proof covers it, as the " <>
+                 "code's does. " <> @update
+
+        # T holds the versions the client said, the versions the server
+        # said and the pick, in that order, and they are what the welcome
+        # carries (transcript/7, and welcomed/2).
+        assert model.transcript_versions == ["vc", "vs", "v"],
+               "#{where}: T holds #{inspect(model.transcript_versions)} where the code's holds " <>
+                 "the client's versions, the server's and the pick. " <> @update
+
+        assert Enum.sort(model.welcome_versions) == [["'v1'", "vs"], ["'v2'", "vs"]],
+               "#{where}: a welcome carries the pick and the server's versions. " <> @update
 
         assert model.window_arity == code.window_arity and
                  model.window_arity == code.ready_window_arity,
@@ -795,25 +850,23 @@ defmodule Hermetic.HandshakeModelTest do
       end
 
       # The refusal's proof, checked under the label the model gives it,
-      # over T and "replaced" (code_facts got it from server/5).
+      # over T and "replaced" (code_facts got it from server/4).
       assert is_binary(code.refused_mac) and byte_size(code.refused_mac) == 32
     end
 
     test "the client says :here once it has ready, and the server registers only on reading it" do
-      # The model: both C_ready rules put 'here' on the wire with
+      # The model: C_ready puts 'here' on the wire with
       # ClientHere, and S_here reads it before ServerRegistered (over
       # TCP from the attacker, who hands a server every frame it reads).
       # With the control's flag it does not (tls-nohere must fail).
       for flags <- [[], ["TLS"], ["TLS", "IDENTITY"]] do
         model = @model |> File.read!() |> preprocess(flags)
 
-        assert length(
+        assert [_] =
                  Regex.scan(
                    ~r/ClientHere\(C, T\) \]->\s*\[ CUp\(b, C, k, T\), C2S\(b, 'here'\) \]/,
                    model
-                 )
-               ) ==
-                 2,
+                 ),
                @update
 
         assert [_] =
@@ -829,7 +882,7 @@ defmodule Hermetic.HandshakeModelTest do
 
       # The code: the frame is the bare atom. That it is a client's first
       # frame, and that a server registers on reading it and no sooner, is
-      # test/peer_core_test.exs "arriving (handshake revision 4)" on the
+      # test/peer_core_test.exs "arriving" on the
       # core and test/arriving_test.exs against real listeners.
       assert Hermetic.Test.Wire.here() == :here
     end
@@ -847,46 +900,71 @@ defmodule Hermetic.HandshakeModelTest do
 
   # ------------------------------------------------- attacks, against the code
 
-  # A server by hand: reads the hello, welcomes it under `secret` (nil
-  # for none) and `t_of` (how it makes T), then does `then`.
-  defp by_hand_server(contract, secret, opts \\ []) do
+  # A server by hand, speaking version 1 alone: reads the hello, welcomes
+  # it under `secret` (nil for none) and `t_of` (how it makes T), then
+  # does `then`. `pick:` and `versions:` say what its welcome says, where
+  # a test wants a server that lies.
+  defp by_hand_server(secret, opts \\ []) do
     t_of =
-      Keyword.get(opts, :transcript, fn name, cp, sp, cn, sn, b ->
-        Spec.transcript(4, name, cp, sp, cn, sn, b)
+      Keyword.get(opts, :transcript, fn name, cv, sv, v, cn, sn, b ->
+        Spec.transcript(5, name, cv, sv, v, cn, sn, b)
       end)
 
     then = Keyword.get(opts, :then, fn _t, _transport, _secret -> :ok end)
 
     fn transport ->
       {:ok, frame} = Transport.recv(transport, 2_000)
-      {:hello, 4, name, cprint, cnonce} = :erlang.binary_to_term(frame)
-      sprint = contract.__hermetic__(:fingerprint)
+      {:hello, 5, name, cversions, cnonce} = :erlang.binary_to_term(frame)
+      cversions = Spec.unpack(cversions)
+      sversions = Keyword.get(opts, :versions, [1])
+      version = Keyword.get(opts, :pick, 1)
       snonce = :crypto.strong_rand_bytes(32)
-      t = t_of.(name, cprint, sprint, cnonce, snonce, Transport.binding(transport))
+      binding = Transport.binding(transport)
+      t = t_of.(name, cversions, sversions, version, cnonce, snonce, binding)
       hello = :erlang.term_to_binary(%{site: "hq"})
-      welcome = {:welcome, sprint, hello, snonce, Spec.mac(secret, "server", t, hello)}
+
+      welcome =
+        {:welcome, version, Spec.pack(sversions), hello, snonce,
+         Spec.mac(secret, "server", t, hello)}
+
       :ok = Transport.send(transport, :erlang.term_to_binary(welcome))
 
       then.(
-        Spec.transcript(4, name, cprint, sprint, cnonce, snonce, Transport.binding(transport)),
+        Spec.transcript(5, name, cversions, sversions, version, cnonce, snonce, binding),
         transport,
         secret
       )
     end
   end
 
-  # A client by hand: says hello, reads the welcome, and sends what
-  # `prove.(t, bytes)` gives as {mac, bytes} for its proof.
-  defp by_hand_client(contract, prove, window \\ {1_000, 16_777_216}) do
+  # A client by hand, speaking `versions`: says hello, reads the welcome,
+  # and sends what `prove.(t, bytes)` gives as {mac, bytes} for its proof.
+  defp by_hand_client(prove, window \\ {1_000, 16_777_216}, versions \\ [1]) do
     fn transport ->
-      name = contract.__hermetic__(:name)
-      print = contract.__hermetic__(:fingerprint)
       cnonce = :crypto.strong_rand_bytes(32)
-      :ok = Transport.send(transport, :erlang.term_to_binary({:hello, 4, name, print, cnonce}))
+
+      :ok =
+        Transport.send(
+          transport,
+          :erlang.term_to_binary({:hello, 5, "demo", Spec.pack(versions), cnonce})
+        )
+
       {:ok, frame} = Transport.recv(transport, 2_000)
-      {:welcome, sprint, _hello, snonce, _mac} = :erlang.binary_to_term(frame)
-      t = Spec.transcript(4, name, print, sprint, cnonce, snonce, Transport.binding(transport))
-      bytes = :erlang.term_to_binary({%{id: "c"}, nil, "run", window})
+      {:welcome, version, sversions, _hello, snonce, _mac} = :erlang.binary_to_term(frame)
+
+      t =
+        Spec.transcript(
+          5,
+          "demo",
+          versions,
+          Spec.unpack(sversions),
+          version,
+          cnonce,
+          snonce,
+          Transport.binding(transport)
+        )
+
+      bytes = :erlang.term_to_binary({%{id: "c"}, "run", window})
       {mac, sent} = prove.(t, bytes)
       :ok = Transport.send(transport, :erlang.term_to_binary({:proof, mac, sent}))
       Transport.recv(transport, 2_000)
@@ -903,7 +981,7 @@ defmodule Hermetic.HandshakeModelTest do
 
   describe "tcp-conflate: a proof under one label passes for no other frame" do
     test "a ready, or a refusal, proven under the welcome's label is refused" do
-      ready = :erlang.term_to_binary({nil, {1_000, 16_777_216}})
+      ready = :erlang.term_to_binary({1_000, 16_777_216})
 
       for {answer, refused} <- [
             {fn t, s -> {:ready, ready, Spec.mac(s, "server", t, ready)} end, :server_not_proven},
@@ -915,8 +993,8 @@ defmodule Hermetic.HandshakeModelTest do
         {{client, _}, _} =
           pair(
             <<>>,
-            real_client(Greeting, %{id: "c"}, secret: @secret),
-            by_hand_server(Greeting, @secret, then: proof_then_answer(answer))
+            real_client(%{id: "c"}, secret: @secret),
+            by_hand_server(@secret, then: proof_then_answer(answer))
           )
 
         assert client == {:error, refused}
@@ -926,8 +1004,8 @@ defmodule Hermetic.HandshakeModelTest do
       {{client, _}, _} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, secret: @secret),
-          by_hand_server(Greeting, @secret,
+          real_client(%{id: "c"}, secret: @secret),
+          by_hand_server(@secret,
             then:
               proof_then_answer(fn t, s -> {:ready, ready, Spec.mac(s, "ready", t, ready)} end)
           )
@@ -943,28 +1021,27 @@ defmodule Hermetic.HandshakeModelTest do
         pair(
           <<>>,
           by_hand_client(
-            Greeting,
             fn t, bytes ->
-              changed = :erlang.term_to_binary({%{id: "c"}, nil, "run", {1_000_000, 16_777_216}})
+              changed = :erlang.term_to_binary({%{id: "c"}, "run", {1_000_000, 16_777_216}})
               {Spec.mac(@secret, "client", t, bytes), changed}
             end,
             {10, 1_000}
           ),
-          real_server(Greeting, %{site: "hq"}, secret: @secret)
+          real_server(%{site: "hq"}, secret: @secret)
         )
 
       assert {:refuse, {:refused, :not_allowed}, :not_allowed} = server
     end
 
     test "a window changed after the server proved it is refused by the client" do
-      proven = :erlang.term_to_binary({nil, {10, 1_000}})
-      changed = :erlang.term_to_binary({nil, {1_000_000, 16_777_216}})
+      proven = :erlang.term_to_binary({10, 1_000})
+      changed = :erlang.term_to_binary({1_000_000, 16_777_216})
 
       {{client, _}, _} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, secret: @secret),
-          by_hand_server(Greeting, @secret,
+          real_client(%{id: "c"}, secret: @secret),
+          by_hand_server(@secret,
             then:
               proof_then_answer(fn t, s -> {:ready, changed, Spec.mac(s, "ready", t, proven)} end)
           )
@@ -975,27 +1052,150 @@ defmodule Hermetic.HandshakeModelTest do
   end
 
   describe "tcp-revout: the revision is in T" do
-    test "a welcome proven over a revision 2 transcript (no revision in it) is refused" do
-      revision2 = fn name, cp, sp, cn, sn, b -> Spec.canonical({name, cp, sp, cn, sn, b}) end
+    test "a welcome proven over a transcript of another revision, or of none, is refused" do
+      revision2 = fn name, cv, sv, v, cn, sn, b ->
+        Spec.canonical({name, cv, sv, v, cn, sn, b})
+      end
 
-      {{client, _}, _} =
-        pair(
-          <<>>,
-          real_client(Greeting, %{id: "c"}, secret: @secret),
-          by_hand_server(Greeting, @secret, transcript: revision2)
-        )
+      revision4 = fn name, cv, sv, v, cn, sn, b ->
+        Spec.transcript(4, name, cv, sv, v, cn, sn, b)
+      end
 
-      assert client == {:error, :server_not_proven}
+      for other <- [revision2, revision4] do
+        {{client, _}, _} =
+          pair(
+            <<>>,
+            real_client(%{id: "c"}, secret: @secret),
+            by_hand_server(@secret, transcript: other)
+          )
 
-      # The same server by hand, with revision 4's T, is believed.
+        assert client == {:error, :server_not_proven}
+      end
+
+      # The same server by hand, with revision 5's T, is believed.
       {{_client, _}, frames} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, secret: @secret),
-          by_hand_server(Greeting, @secret)
+          real_client(%{id: "c"}, secret: @secret),
+          by_hand_server(@secret)
         )
 
-      assert [{:hello, 4, _, _, _}, {:proof, _, _}] = frames.client
+      assert [{:hello, 5, _, _, _}, {:proof, _, _}] = frames.client
+    end
+  end
+
+  describe "tcp-versout: the versions and the pick are in T (no downgrade)" do
+    # The real client and the real server, both speaking versions 1 and
+    # 2, with someone between them who holds no secret and rewrites
+    # frames as they pass, to make the two speak 1.
+    defp in_the_middle(secret, rewrite) do
+      opts = if secret, do: [secret: secret], else: []
+
+      through = fn t ->
+        to = t.socket.to
+        owner = self()
+        relay = spawn(fn -> relay(Process.monitor(owner), to, rewrite) end)
+        %{t | socket: %{t.socket | to: relay}}
+      end
+
+      {results, _frames} =
+        pair(
+          <<>>,
+          fn t ->
+            Handshake.client(
+              through.(t),
+              [connect_timeout: 1_000, protocol: "demo", versions: [1, 2]] ++ opts,
+              %{id: "c"},
+              "run"
+            )
+          end,
+          fn t ->
+            Handshake.server(
+              through.(t),
+              [protocol: "demo", versions: [1, 2]] ++ opts,
+              %{site: "hq"},
+              callbacks(:ok)
+            )
+          end
+        )
+
+      results
+    end
+
+    # Passes each frame on, rewritten, for as long as the side it sends
+    # for is there.
+    defp relay(owner, to, rewrite) do
+      receive do
+        {:scripted, ref, bytes} ->
+          frame = bytes |> :erlang.binary_to_term() |> rewrite.() |> :erlang.term_to_binary()
+          Kernel.send(to, {:scripted, ref, frame})
+          relay(owner, to, rewrite)
+
+        {:DOWN, ^owner, :process, _, _} ->
+          :ok
+      end
+    end
+
+    defp older_hello({:hello, 5, name, _versions, nonce}),
+      do: {:hello, 5, name, Spec.pack([1]), nonce}
+
+    defp older_hello(other), do: other
+
+    defp older_welcome({:welcome, _version, _versions, hello, nonce, mac}),
+      do: {:welcome, 1, Spec.pack([1]), hello, nonce, mac}
+
+    defp older_welcome(other), do: other
+
+    test "no_downgrade_server: a hello with the newest version taken out fails the server's proof" do
+      # The server picked 1 from the list it was shown, and proved a T
+      # that holds that list: not the T of the client, which said [1, 2].
+      assert {{:error, :server_not_proven}, _} = in_the_middle(@secret, &older_hello/1)
+    end
+
+    test "no_downgrade: a welcome whose pick and list were changed fails its proof" do
+      assert {{:error, :server_not_proven}, _} = in_the_middle(@secret, &older_welcome/1)
+
+      # And both at once, so that each side sees a consistent story.
+      assert {{:error, :server_not_proven}, _} =
+               in_the_middle(@secret, &(&1 |> older_hello() |> older_welcome()))
+    end
+
+    test "untouched, the same two speak the newest" do
+      assert {{:ok, %{version: 2}}, {:ok, %{version: 2}}} = in_the_middle(@secret, & &1)
+    end
+
+    test "the control's attack is real where nothing is proven: with no secret, the link is what keeps the versions" do
+      # No secret: every proof is nil, and the same rewriting gets both
+      # sides to version 1. So with `identity:` or `anyone: true` and no
+      # secret, what stands between the versions and someone in the
+      # middle is TLS (the model's tls-identity mode, identity_no_downgrade).
+      assert {{:ok, %{version: 1}}, {:ok, %{version: 1}}} =
+               in_the_middle(nil, &(&1 |> older_hello() |> older_welcome()))
+
+      # Half of it is caught even then: the client works the pick out
+      # again from the two lists it has.
+      assert {{:error, :wrong_version}, _} = in_the_middle(nil, &older_hello/1)
+    end
+
+    test "a server that holds the secret and picks an older version than it could is not believed" do
+      {{client, _}, _} =
+        pair(
+          <<>>,
+          real_client(%{id: "c"}, secret: @secret, versions: [1, 2]),
+          by_hand_server(@secret, versions: [1, 2], pick: 1)
+        )
+
+      assert client == {:error, :wrong_version}
+
+      # Nor one that picks a version the client never said.
+      {{client, _}, _} =
+        pair(
+          <<>>,
+          real_client(%{id: "c"}, secret: @secret, versions: [1, 2]),
+          by_hand_server(@secret, versions: [1, 2, 3], pick: 3)
+        )
+
+      assert client == {:error, :wrong_version}
     end
   end
 
@@ -1006,12 +1206,12 @@ defmodule Hermetic.HandshakeModelTest do
       {{_client, _}, frames} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "secret id"}, secret: [@new, @old]),
-          by_hand_server(Greeting, @old)
+          real_client(%{id: "secret id"}, secret: [@new, @old]),
+          by_hand_server(@old)
         )
 
-      assert [{:hello, 4, _, _, _}, {:proof, mac, bytes}] = frames.client
-      assert {%{id: "secret id"}, nil, _, _} = :erlang.binary_to_term(bytes)
+      assert [{:hello, 5, _, _, _}, {:proof, mac, bytes}] = frames.client
+      assert {%{id: "secret id"}, _, _} = :erlang.binary_to_term(bytes)
       assert is_binary(mac)
     end
 
@@ -1019,8 +1219,8 @@ defmodule Hermetic.HandshakeModelTest do
       {{client, _}, _} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, secret: [@new, @old]),
-          by_hand_server(Greeting, @old,
+          real_client(%{id: "c"}, secret: [@new, @old]),
+          by_hand_server(@old,
             then:
               proof_then_answer(fn t, s ->
                 {:refused, :replaced, Spec.mac(s, "refused", t, "replaced")}
@@ -1034,24 +1234,24 @@ defmodule Hermetic.HandshakeModelTest do
       {{client, _}, frames} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, secret: [@new]),
-          by_hand_server(Greeting, @old)
+          real_client(%{id: "c"}, secret: [@new]),
+          by_hand_server(@old)
         )
 
       assert client == {:error, :server_not_proven}
-      assert [{:hello, 4, _, _, _}] = frames.client
+      assert [{:hello, 5, _, _, _}] = frames.client
     end
 
     test "rotation_proof_agreement: a server takes a proof under its first secret only" do
       # The rest of a server's list is never used: a client that proves
       # with @old is refused by a server with [@new, @old].
-      server_with = fn secrets -> real_server(Greeting, %{site: "hq"}, secret: secrets) end
+      server_with = fn secrets -> real_server(%{site: "hq"}, secret: secrets) end
 
       for {secret, verdict} <- [{@new, :ok}, {@old, :refuse}] do
         {{_, server}, _} =
           pair(
             <<>>,
-            by_hand_client(Greeting, fn t, bytes ->
+            by_hand_client(fn t, bytes ->
               {Spec.mac(secret, "client", t, bytes), bytes}
             end),
             server_with.([@new, @old])
@@ -1065,8 +1265,8 @@ defmodule Hermetic.HandshakeModelTest do
       {{client, server}, _} =
         pair(
           <<>>,
-          real_client(Greeting, %{id: "c"}, secret: [@old, @new]),
-          real_server(Greeting, %{site: "hq"}, secret: [@new, @old])
+          real_client(%{id: "c"}, secret: [@old, @new]),
+          real_server(%{site: "hq"}, secret: [@new, @old])
         )
 
       assert {:ok, %{secret: 1}} = client
@@ -1089,8 +1289,8 @@ defmodule Hermetic.HandshakeModelTest do
       Hermetic.listen(
         opts ++
           [
-            contract: Greeting,
-            router: Hermetic.Test.GreetingRouter,
+            protocol: "greeting",
+            handler: Hermetic.Test.Greeter,
             transport: :tls,
             ip: "127.0.0.1",
             port: 0,
@@ -1104,7 +1304,7 @@ defmodule Hermetic.HandshakeModelTest do
       {:ok, peer} =
         Hermetic.connect(
           [
-            contract: Greeting,
+            protocol: "greeting",
             transport: :tls,
             host: "127.0.0.1",
             port: Hermetic.address(listener),

@@ -14,7 +14,7 @@ defmodule Hermetic.Round2ProtocolTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureLog
 
-  alias Hermetic.Test.{Greeting, GreetingRouter, V1, ServerRouter, Wire}
+  alias Hermetic.Test.{Greeter, ServerHandler, Wire}
 
   @secret :crypto.strong_rand_bytes(32)
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
@@ -22,7 +22,7 @@ defmodule Hermetic.Round2ProtocolTest do
   @tls Path.expand("support/tls", __DIR__)
 
   defp listen(opts) do
-    defaults = [contract: V1, router: ServerRouter, transport: :tcp, anyone: true, port: 0]
+    defaults = [protocol: "demo", handler: ServerHandler, transport: :tcp, anyone: true, port: 0]
 
     listener =
       start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
@@ -33,7 +33,7 @@ defmodule Hermetic.Round2ProtocolTest do
   end
 
   defp dial(port, opts) do
-    defaults = [contract: V1, transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
+    defaults = [protocol: "demo", transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
     start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
@@ -110,12 +110,12 @@ defmodule Hermetic.Round2ProtocolTest do
       # before decoding, and that frames are capped at max_hello.
       #
       # Attack: a stranger who knows nothing (no secret, not even the
-      # contract's name) connects and sends one frame of max_hello bytes
+      # protocol's name) connects and sends one frame of max_hello bytes
       # that is a list of 65,400 `[]`. `welcome/1` runs
       # `Codec.decode(frame)` (binary_to_term) on it before looking at
       # it. The same holds for the second frame: `{:proof, mac, theirs}`
       # is decoded whole before the proof is checked, and `mac` may be any
-      # term, so a stranger with the contract's name gets a second one.
+      # term, so a stranger with the protocol's name gets a second one.
       #
       # Impact: each frame of 64 KB becomes ~1 MB on the server peer's
       # heap (16x), from someone who proved nothing; times max_peers
@@ -171,10 +171,10 @@ defmodule Hermetic.Round2ProtocolTest do
       _client = dial(port, secret: @secret)
 
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
-      {:ok, {:hello, 4, _name, print, _nonce}} = Wire.recv_term(s)
+      {:ok, {:hello, 5, _name, versions, _nonce}} = Wire.recv_term(s)
 
       welcome =
-        {:welcome, print, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32),
+        {:welcome, 1, versions, :erlang.term_to_binary(%{}), :crypto.strong_rand_bytes(32),
          junk(65_000)}
 
       frame = :erlang.term_to_binary(welcome)
@@ -183,7 +183,7 @@ defmodule Hermetic.Round2ProtocolTest do
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
 
       blown_up =
-        for {:welcome, _, _, _, mac} <- decoded(), is_list(mac), do: bytes_in_memory(mac)
+        for {:welcome, _, _, _, _, mac} <- decoded(), is_list(mac), do: bytes_in_memory(mac)
 
       assert blown_up == [],
              "the client decoded an unproven server's #{byte_size(frame)}-byte welcome, " <>
@@ -202,16 +202,16 @@ defmodule Hermetic.Round2ProtocolTest do
       # proofs apart, though all three cover the same transcript.
       {_listener, port} =
         listen(
-          contract: Greeting,
-          router: GreetingRouter,
+          protocol: "greeting",
+          handler: Greeter,
           secret: @secret,
           hello: %{site: "here"},
           authenticate: fn h -> {:ok, h.id, %{tier: :free}} end
         )
 
       s = Wire.open(port)
-      :ok = Wire.send_term(s, Wire.hello("greeting", Wire.print(Greeting)))
-      {:ok, {:welcome, _print, server_hello, _nonce, server_mac}} = Wire.recv_term(s)
+      :ok = Wire.send_term(s, Wire.hello("greeting"))
+      {:ok, {:welcome, 1, _versions, server_hello, _nonce, server_mac}} = Wire.recv_term(s)
 
       # The server's proof over its own hello, as is; and over the bytes a
       # client would send, which it never made a proof of.
@@ -219,30 +219,31 @@ defmodule Hermetic.Round2ProtocolTest do
       assert {:ok, {:refused, :not_allowed}} = Wire.recv_term(s)
     end
 
-    test "a stranger learns the server's hello, its fingerprint, and whether a contract name is right" do
+    test "a stranger learns the server's hello, its versions, and whether a protocol name is right" do
       # Conceded in effect, not in words: the server proves itself first,
-      # so its welcome (its fingerprint, its hello, and a proof anyone can
+      # so its welcome (its versions, its hello, and a proof anyone can
       # test secret guesses against) goes to anyone who names the
-      # contract, and a wrong name is told `:wrong_contract`. security.md
+      # protocol, and a wrong name is told `:wrong_protocol`. security.md
       # says the client's hello is kept from a fake server; it says
       # nothing of the server's. Worth a line in "What it doesn't do".
       {_listener, port} =
         listen(
-          contract: Greeting,
-          router: GreetingRouter,
+          protocol: "greeting",
+          versions: [1, 3],
+          handler: Greeter,
           secret: @secret,
           hello: %{site: "secret-site"},
           authenticate: fn h -> {:ok, h.id, %{tier: :free}} end
         )
 
       s = Wire.open(port)
-      :ok = Wire.send_term(s, Wire.hello("guess", "x"))
-      assert {:ok, {:refused, :wrong_contract}} = Wire.recv_term(s)
+      :ok = Wire.send_term(s, Wire.hello("guess"))
+      assert {:ok, {:refused, :wrong_protocol}} = Wire.recv_term(s)
 
       s = Wire.open(port)
-      :ok = Wire.send_term(s, Wire.hello("greeting", "x"))
-      assert {:ok, {:welcome, print, hello, _nonce, _mac}} = Wire.recv_term(s)
-      assert print == Wire.print(Greeting)
+      :ok = Wire.send_term(s, Wire.hello("greeting"))
+      assert {:ok, {:welcome, 1, versions, hello, _nonce, _mac}} = Wire.recv_term(s)
+      assert Wire.unpack(versions) == [1, 3]
       assert :erlang.binary_to_term(hello) == %{site: "secret-site"}
     end
   end
@@ -263,8 +264,8 @@ defmodule Hermetic.Round2ProtocolTest do
 
       {_listener, port} =
         listen(
-          contract: Greeting,
-          router: GreetingRouter,
+          protocol: "greeting",
+          handler: Greeter,
           transport: :tls,
           socket: server_tls,
           secret: @secret,

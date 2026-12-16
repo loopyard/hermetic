@@ -6,15 +6,15 @@ defmodule Hermetic.EncryptedTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @secret String.duplicate("s", 32)
 
   defp listen(opts) do
     Hermetic.listen(
       [
-        contract: Greeting,
-        router: GreetingRouter,
+        protocol: "greeting",
+        handler: Greeter,
         transport: :tls,
         ip: "127.0.0.1",
         port: 0,
@@ -27,7 +27,7 @@ defmodule Hermetic.EncryptedTest do
   defp connect(listener, opts) do
     Hermetic.connect(
       [
-        contract: Greeting,
+        protocol: "greeting",
         transport: :tls,
         host: "127.0.0.1",
         port: Hermetic.address(listener),
@@ -107,7 +107,7 @@ defmodule Hermetic.EncryptedTest do
     assert %ArgumentError{message: message} =
              assert_raise(ArgumentError, fn ->
                Hermetic.connect(
-                 contract: Greeting,
+                 protocol: "greeting",
                  transport: :tls,
                  host: "127.0.0.1",
                  port: 1,
@@ -128,8 +128,8 @@ defmodule Hermetic.EncryptedTest do
     test "it is TLS, and a secret is all it takes" do
       {:ok, listener} =
         Hermetic.listen(
-          contract: Greeting,
-          router: GreetingRouter,
+          protocol: "greeting",
+          handler: Greeter,
           ip: "127.0.0.1",
           port: 0,
           secret: @secret,
@@ -139,7 +139,7 @@ defmodule Hermetic.EncryptedTest do
 
       {:ok, peer} =
         Hermetic.connect(
-          contract: Greeting,
+          protocol: "greeting",
           host: "127.0.0.1",
           port: Hermetic.address(listener),
           secret: @secret,
@@ -156,7 +156,7 @@ defmodule Hermetic.EncryptedTest do
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.listen(contract: Greeting, router: GreetingRouter, port: 0)
+                 Hermetic.listen(protocol: "greeting", handler: Greeter, port: 0)
                end)
 
       assert message =~ "secret:"
@@ -164,7 +164,7 @@ defmodule Hermetic.EncryptedTest do
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
                  Hermetic.connect(
-                   contract: Greeting,
+                   protocol: "greeting",
                    host: "127.0.0.1",
                    port: 1,
                    hello: %{id: "runner"}
@@ -222,7 +222,7 @@ defmodule Hermetic.EncryptedTest do
         assert %ArgumentError{} =
                  assert_raise(ArgumentError, fn ->
                    Hermetic.connect(
-                     contract: Greeting,
+                     protocol: "greeting",
                      host: "127.0.0.1",
                      port: 1,
                      hello: %{id: "runner"},

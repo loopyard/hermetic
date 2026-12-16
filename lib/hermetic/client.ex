@@ -7,8 +7,9 @@ defmodule Hermetic.Client do
       children = [
         {Hermetic.Client,
          name: Shop.Headquarters,
-         contract: Coffee.Protocol,
-         router: Coffee.Shop,
+         protocol: "coffee",
+         versions: [1, 2],
+         handler: Coffee.Shop,
          host: "hq.example",
          port: 4100,
          secret: {System, :fetch_env!, ["HQ_SECRET"]},

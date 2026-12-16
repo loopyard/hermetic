@@ -1,14 +1,3 @@
-defmodule Hermetic.Round2.Contract do
-  use Hermetic.Contract, name: :round2
-
-  hello([id: {:string, max: 32}], from: :client)
-
-  call(:hang, [], from: :client, reply: [done: []])
-  call(:echo, [n: :integer], from: :client, reply: [echo: [n: :integer]])
-  cast(:note, [text: :string], from: :client)
-  cast(:blob, [data: {:string, max: 500_000}], from: :server)
-end
-
 defmodule Hermetic.Round2.Handlers do
   @moduledoc false
 
@@ -32,29 +21,40 @@ defmodule Hermetic.Round2.Handlers do
 
   def on_up(_event, _measurements, _meta, _config), do: :ok
 
-  # Forwards connection events of the :round2 contract to a test.
+  # Forwards connection events of the protocol "round2" to a test.
   def forward(event, _measurements, %{name: "round2"} = meta, test),
     do: send(test, {:telemetry, event, meta.role, meta.reason})
 
   def forward(_event, _measurements, _meta, _test), do: :ok
 end
 
-defmodule Hermetic.Round2.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Round2.Contract, role: :server
-  call(:hang, Hermetic.Round2.Handlers, :hang, peer: true)
-  call(:echo, Hermetic.Round2.Handlers, :echo)
-  cast(:note, Hermetic.Round2.Handlers, :note, peer: true)
+defmodule Hermetic.Round2.ServerHandler do
+  @moduledoc false
+  # The listener's side of the protocol "round2".
+  @behaviour Hermetic.Handler
+  alias Hermetic.Round2.Handlers
+
+  @impl true
+  def handle_call(:hang, peer), do: Handlers.hang(peer)
+  def handle_call({:echo, n}, _peer) when is_integer(n), do: Handlers.echo(n)
+
+  @impl true
+  def handle_cast({:note, text}, peer) when is_binary(text), do: Handlers.note(text, peer)
 end
 
-defmodule Hermetic.Round2.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Round2.Contract, role: :client
-  cast(:blob, Hermetic.Round2.Handlers, :blob, peer: true)
+defmodule Hermetic.Round2.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_cast({:blob, data}, peer) when is_binary(data) and byte_size(data) <= 500_000,
+    do: Hermetic.Round2.Handlers.blob(data, peer)
 end
 
 defmodule Hermetic.Round2StressTest do
   @moduledoc """
   Round two of stress tests: the in-BEAM socket raced at its ends, the
-  Unix socket's path, the peer's life around `shared`, the listener's
+  Unix socket's path, the peer's life around `version`, the listener's
   newest-wins, and churn. Seventeen of these failed on af64406; each
   says the scenario, the impact, a severity and the fix, and now holds
   it. Timing-
@@ -65,7 +65,7 @@ defmodule Hermetic.Round2StressTest do
   use ExUnitProperties
 
   alias Hermetic.Transport
-  alias Hermetic.Round2.{Contract, ServerRouter, ClientRouter}
+  alias Hermetic.Round2.{ServerHandler, ClientHandler}
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -78,8 +78,8 @@ defmodule Hermetic.Round2StressTest do
     defaults =
       [
         transport: :memory,
-        contract: Contract,
-        router: ServerRouter,
+        protocol: "round2",
+        handler: ServerHandler,
         authenticate: fn hello -> {:ok, hello.id, %{test: test}} end
       ] ++ @fast_listener
 
@@ -91,8 +91,8 @@ defmodule Hermetic.Round2StressTest do
     defaults =
       [
         transport: :memory,
-        contract: Contract,
-        router: ClientRouter,
+        protocol: "round2",
+        handler: ClientHandler,
         hello: %{id: "c"},
         assigns: %{test: self()}
       ] ++ @fast
@@ -344,8 +344,7 @@ defmodule Hermetic.Round2StressTest do
           {:ok, t} = Transport.connect(:memory, nil, nil, [address: at], 1_000)
 
           big =
-            {:hello, 4, Contract.__hermetic__(:name), :binary.copy("x", 200_000),
-             :crypto.strong_rand_bytes(32)}
+            {:hello, 5, "round2", :binary.copy("x", 200_000), :crypto.strong_rand_bytes(32)}
 
           :ok = Transport.send(t, :erlang.term_to_binary(big))
 
@@ -648,8 +647,8 @@ defmodule Hermetic.Round2StressTest do
         Hermetic.Test.Listening.start(
           transport: :local,
           path: path,
-          contract: Contract,
-          router: ServerRouter
+          protocol: "round2",
+          handler: ServerHandler
         )
 
       case result do
@@ -679,7 +678,7 @@ defmodule Hermetic.Round2StressTest do
       {bad, examples} =
         trials(30, fn i ->
           path = Path.join(private_dir(), "race-#{i}.sock")
-          opts = [transport: :local, path: path, contract: Contract, router: ServerRouter]
+          opts = [transport: :local, path: path, protocol: "round2", handler: ServerHandler]
           Process.flag(:trap_exit, true)
 
           results =
@@ -718,7 +717,7 @@ defmodule Hermetic.Round2StressTest do
       {bad, examples} =
         trials(10, fn i ->
           path = Path.join(private_dir(), "busy-#{i}.sock")
-          base = [transport: :local, path: path, contract: Contract, router: ServerRouter]
+          base = [transport: :local, path: path, protocol: "round2", handler: ServerHandler]
           {:ok, first} = Hermetic.Test.Listening.start(base ++ [backlog: 1])
           acceptor = Hermetic.Test.Listening.acceptor(first)
           :erlang.suspend_process(acceptor)
@@ -759,7 +758,7 @@ defmodule Hermetic.Round2StressTest do
     test "a listener that stops removes only its own socket file" do
       dir = private_dir()
       path = Path.join(dir, "mine.sock")
-      base = [transport: :local, path: path, contract: Contract, router: ServerRouter]
+      base = [transport: :local, path: path, protocol: "round2", handler: ServerHandler]
       {:ok, first} = Hermetic.Test.Listening.start(base)
       # The path is taken over (here by hand, as clear/1 does above).
       File.rm!(path)
@@ -964,7 +963,7 @@ defmodule Hermetic.Round2StressTest do
              "statuses not alternating: #{inspect(statuses)}"
     end
 
-    test "info is consistent while calls race a reconnect: shared is nil iff not up" do
+    test "info is consistent while calls race a reconnect: version is nil iff not up" do
       at = address()
       listener = listen(address: at)
       client = dial(address: at)
@@ -978,7 +977,7 @@ defmodule Hermetic.Round2StressTest do
               :halt
             else
               {:ok, info} = Hermetic.info(client)
-              info.status == :up == (info.shared != nil)
+              info.status == :up == (info.version != nil)
             end
           end)
           |> Enum.take_while(&(&1 != :halt))
@@ -1071,6 +1070,9 @@ defmodule Hermetic.Round2StressTest do
       c = dial(address: at, hello: %{id: "warm"})
       assert eventually(fn -> up?(c) end)
       stop_supervised!(find_child_id(c))
+      # And what this test asks last: a module loaded after the count
+      # below would add its own atoms to it.
+      _ = Hermetic.Test.Listening.rules(listener)
       Process.sleep(100)
 
       procs = length(Process.list())
@@ -1084,8 +1086,8 @@ defmodule Hermetic.Round2StressTest do
             [
               transport: :memory,
               address: at,
-              contract: Contract,
-              router: ClientRouter,
+              protocol: "round2",
+              handler: ClientHandler,
               hello: %{id: "churn#{rem(i, 7)}"}
             ] ++ @fast
           )
@@ -1120,7 +1122,8 @@ defmodule Hermetic.Round2StressTest do
 
       assert :erlang.system_info(:atom_count) == atoms
       assert length(Port.list()) == ports
-      assert Registry.count(Hermetic.Memory) == registry
+      # No more than before: one going as the count was taken is not a leak.
+      assert Registry.count(Hermetic.Memory) <= registry
     end
 
     test "clients killed during their handshake leave nothing behind" do
@@ -1133,7 +1136,7 @@ defmodule Hermetic.Round2StressTest do
         {:ok, peer} =
           GenServer.start(
             Hermetic.Peer,
-            [transport: :memory, address: at, contract: Contract, hello: %{id: "k"}] ++ @fast
+            [transport: :memory, address: at, protocol: "round2", hello: %{id: "k"}] ++ @fast
           )
 
         Process.sleep(:rand.uniform(2) - 1)

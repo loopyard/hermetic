@@ -16,7 +16,7 @@ defmodule Hermetic.SecretsTest do
   import ExUnit.CaptureLog
 
   alias Hermetic.Authority
-  alias Hermetic.Test.{Greeting, GreetingRouter, Listening}
+  alias Hermetic.Test.{Greeter, Listening}
 
   @secret "secrets-test-0123456789-abcdefghijklmnopqrstuvwxyz"
 
@@ -35,8 +35,8 @@ defmodule Hermetic.SecretsTest do
   defp listener(opts) do
     opts ++
       [
-        contract: Greeting,
-        router: GreetingRouter,
+        protocol: "greeting",
+        handler: Greeter,
         transport: :tcp,
         port: 0,
         hello: %{site: "here"},
@@ -47,7 +47,13 @@ defmodule Hermetic.SecretsTest do
   defp client(port, opts),
     do:
       opts ++
-        [contract: Greeting, transport: :tcp, host: "127.0.0.1", port: port, hello: %{id: "shop"}]
+        [
+          protocol: "greeting",
+          transport: :tcp,
+          host: "127.0.0.1",
+          port: port,
+          hello: %{id: "shop"}
+        ]
 
   # Whether `term` holds `bytes` anywhere a printer would reach: in a
   # tuple, a list, a map or a binary. A function is opaque to a printer,
@@ -264,7 +270,8 @@ defmodule Hermetic.SecretsTest do
 
         {:ok, client} =
           Hermetic.connect(
-            [contract: Greeting, hello: %{id: "shop"}, secret: {__MODULE__, :secret, []}] ++ where
+            [protocol: "greeting", hello: %{id: "shop"}, secret: {__MODULE__, :secret, []}] ++
+              where
           )
 
         assert eventually(fn -> Hermetic.Test.Peers.info(client).status == :up end)

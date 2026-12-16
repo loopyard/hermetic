@@ -2,8 +2,8 @@ defmodule Hermetic.Transport.Memory do
   @moduledoc """
   A socket made of processes, for two peers in one BEAM.
 
-  It is for tests, and for two parts of one application that talk through
-  a contract inside one BEAM. It is no link between machines: use
+  It is for tests, and for two parts of one application that talk as two
+  peers inside one BEAM. It is no link between machines: use
   `:ssl`, or `:local` between programs on one machine.
 
   It behaves like a `:gen_tcp` socket with `packet: 4`: whole frames,
@@ -11,7 +11,7 @@ defmodule Hermetic.Transport.Memory do
   on, and a close the other end hears about. It is not one: nothing leaves
   the BEAM, and nothing keeps one process from another. Both ends trust
   the BEAM they share. That is the point: every layer above the socket
-  (the handshake, the codec, the contract, the router) runs as it would
+  (the handshake, the codec, the handler) runs as it would
   over a network, with nothing in between to fail or to wait on.
 
   As over TCP, a send waits while the other end holds more than a

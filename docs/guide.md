@@ -3,55 +3,57 @@
 This is how we use it between Loopyard's relays and its main server. The
 names are generic; the shape is the one in production.
 
-## 1. Put the contract in a package both depend on
+## 1. Agree on a name, a version and the messages
 
-The contract is the one thing both sides must hold byte for byte. Keep one
-copy, in a small Mix project both applications depend on by path (in a
-monorepo) or by git ref:
+Both sides give the same `protocol:` name and list the `versions:` they
+speak. Here the protocol is `"relay"`, at version 1, and these are its
+messages:
 
-    packages/relay_protocol/
-      mix.exs                      # depends on :hermetic
-      lib/relay/protocol.ex
+| who | says | and hears |
+|---|---|---|
+| a relay, when it connects | hello `%{node: node, region: region}` | |
+| a relay, in a call | `{:grant, key}` | `{:granted, expires_at}` or `:refused` |
+| a relay, in a call | `{:refresh, keys}` | `{:grants, [%{key: key, expires_at: at}]}` |
+| the mothership, in a cast | `{:revoke, key}` | |
+
+That table is for people. Hermetic reads none of it: it lets plain data
+through (binaries, numbers, atoms, and lists, tuples and maps of them, 16
+deep at most, within `max_frame_bytes:`) and hands each message to the
+clause that matches it. What a field must be is said in that clause's
+guards, on the side that receives it. Keep the names and limits both
+sides use in one small package both depend on, if you like, so they are
+written once:
 
 ```elixir
 defmodule Relay.Protocol do
-  use Hermetic.Contract
+  def name, do: "relay"
+  def versions, do: [1]
 
-  # Who a relay says it is. Checked before authenticate sees it.
-  hello [node: {:string, max: 64}, region: {:optional, {:string, max: 32}}], from: :client
-
-  call :grant, [key: {:string, max: 64}],
-    from: :client,
-    reply: [granted: [expires_at: :integer], refused: []]
-
-  call :refresh, [keys: {:list, {:string, max: 64}, max: 10_000}],
-    from: :client,
-    reply: [grants: [grants: {:list, {:map, [key: {:string, max: 64}, expires_at: :integer]}, max: 10_000}]]
-
-  cast :revoke, [key: {:string, max: 64}], from: :server
+  defguard is_key(key) when is_binary(key) and byte_size(key) <= 64
 end
 ```
 
-Give every string and list a `max:`. Defaults exist (64 KB, 1,000 items),
-but you know your data and they don't.
-
-A contract has no version number. To grow it, add messages: peers built
-before and after share the rest, and a message one side doesn't have is
-`{:error, :not_shared}` on the side that tries to send it. See
-[evolving.md](evolving.md).
+To grow it, add a clause: a side built before answers the new message
+`{:error, :not_understood}`. To change what a message means, add a
+version. See [evolving.md](evolving.md).
 
 ## 2. The side that listens
 
 ```elixir
-defmodule Mothership.Router do
-  use Hermetic.Router, contract: Relay.Protocol, role: :server
+defmodule Mothership.Handler do
+  @behaviour Hermetic.Handler
+  import Relay.Protocol, only: [is_key: 1]
 
-  call :grant, Mothership.Grants, :grant
-  call :refresh, Mothership.Grants, :refresh
+  @impl true
+  def handle_call({:grant, key}, _peer) when is_key(key), do: Mothership.Grants.grant(key)
+
+  def handle_call({:refresh, keys}, _peer) when is_list(keys) and length(keys) <= 10_000 do
+    # A list's items are checked here: a guard can't look inside one.
+    Mothership.Grants.refresh(Enum.filter(keys, fn key -> is_key(key) end))
+  end
 end
 
 defmodule Mothership.Grants do
-  @spec grant(String.t()) :: Relay.Protocol.grant_reply()
   def grant(key) do
     case Places.until(key) do
       nil -> :refused
@@ -67,36 +69,36 @@ defmodule Mothership.Grants do
 end
 ```
 
-A route names a message and the plain function that answers it, which
-gets the message's fields as arguments. When the router compiles, every
-message the relays may send has exactly one route, and each route is to a
-message they may send; a mistake is an error at that route's line. A
-behaviour with `handle_call/2` clauses can't be checked like that: a clause
-left out is a `FunctionClauseError` the first time a relay sends the
-message. And the functions stay ordinary ones, in the modules that own the
-work, called and tested without Hermetic; a route with `peer: true` also
-gets the peer, for the handlers that need to know who is asking. The
-router depends on its handlers only at run time: editing `Mothership.Grants`
-never recompiles it. A route to a function that doesn't exist, or of the
-wrong arity, is a warning once `Mothership.Grants` compiles, which
-`--warnings-as-errors` turns into a failed build.
+The handler's clauses are the list of what a relay may ask. A message
+none of them matches is answered `{:error, :not_understood}` and nothing
+of the mothership's runs for it; that is told from a
+`FunctionClauseError` raised deeper, in `Mothership.Grants`, which is the
+handler failing and answers `{:error, :raised}`. Nothing checks at
+compile time that a clause exists for each message: a clause left out
+shows as `:not_understood` the first time a relay sends it, so test each
+message through a real connection (section 4).
 
-Each contract has types for what it says: `Relay.Protocol.message()` is
-every message as you send it
-(`{:grant, String.t()} | {:refresh, [String.t()]} | {:revoke, String.t()}`),
-and each call has its own reply type, `Relay.Protocol.grant_reply()`
-(`{:granted, integer()} | :refused`), for a handler's `@spec`.
+The functions that do the work stay ordinary ones, in the modules that
+own it, called and tested without Hermetic. Each call runs in a process
+of its own and the handler keeps nothing between messages. Its second
+argument is the peer: who is asking (`peer.id`), what it said when it
+connected (`peer.hello`), this side's `peer.assigns`, and the version the
+two agreed on (`peer.version`).
 
 ```elixir
 # In the application's children:
 {Hermetic.Listener,
  name: Mothership.Relays,
- contract: Relay.Protocol,
- router: Mothership.Router,
+ protocol: "relay",
+ versions: [1],
+ handler: Mothership.Handler,
  port: 4900,
  ip: "fly-local-6pn",
  secret: {System, :fetch_env!, ["RELAY_SECRET"]},
- authenticate: fn hello -> {:ok, hello.node} end}
+ authenticate: fn
+   %{node: node} when is_binary(node) and byte_size(node) <= 64 -> {:ok, node}
+   _ -> {:error, :unauthorized}
+ end}
 ```
 
 `secret:` is given as `{module, function, arguments}`, as `:ssl` takes a
@@ -109,36 +111,54 @@ only. That network encrypts between machines already, and Hermetic encrypts
 anyway: with no `transport:` the link is TLS 1.3, proven by the secret, so a
 mistake in the network's setup doesn't put anything on the wire in the clear.
 (`transport: :tcp, network_encrypts: true` turns that off, for a
-network you trust to encrypt.) `authenticate:` runs after the secret is proven and the hello
-checked; the id it gives names the connection, and it may also give
-assigns (`{:ok, id, %{tier: :paid}}`) that handlers routed with `peer: true`
-receive as `peer.assigns`.
+network you trust to encrypt.) `authenticate:` runs after the secret is
+proven. The hello it is given is a map of plain data and nothing more,
+so it checks what it reads. The id it gives names the connection, and it
+may also give assigns (`{:ok, id, %{tier: :paid}}`) that the handler
+receives as `peer.assigns`.
 
 ## 3. The side that dials
 
 ```elixir
 {Hermetic.Client,
  name: Relay.Mothership,
- contract: Relay.Protocol,
- router: Relay.Router,
+ protocol: "relay",
+ versions: [1],
+ handler: Relay.Handler,
  host: "mothership.internal",
  port: 4900,
  secret: {System, :fetch_env!, ["RELAY_SECRET"]},
  hello: %{node: System.fetch_env!("FLY_MACHINE_ID"), region: System.get_env("FLY_REGION")}}
 ```
 
-It connects in the background and reconnects for as long as it runs.
+`Relay.Handler` has one clause, for the one message the mothership sends:
+
+```elixir
+defmodule Relay.Handler do
+  @behaviour Hermetic.Handler
+  import Relay.Protocol, only: [is_key: 1]
+
+  @impl true
+  def handle_cast({:revoke, key}, _peer) when is_key(key), do: Relay.Servers.close(key)
+end
+```
+
+The client connects in the background and reconnects for as long as it runs.
 Calls while it's down answer `{:error, :disconnected}` at once, and one cut off
 on its way is `{:error, :interrupted}`: the first never left, the second may
 have been granted, which here doesn't matter, since granting twice is harmless:
 
 ```elixir
 case Hermetic.call(Relay.Mothership, {:grant, key}, 3_000) do
-  {:ok, {:granted, until}} -> remember(key, until)
+  {:ok, {:granted, until}} when is_integer(until) -> remember(key, until)
   {:ok, :refused} -> refuse(key)
-  {:error, _why} -> use_what_we_had(key)
+  _ -> use_what_we_had(key)
 end
 ```
+
+A reply is plain data too, and nothing has checked it against what you
+expect: match the answers you know, and let the last clause take the
+rest.
 
 Write that last line first. The useful question is never "did it work",
 it's "what do we do while it doesn't".
@@ -162,7 +182,7 @@ A watch by name goes on when the client's supervisor starts it again.
 
 ## 4. Testing
 
-Test the real path: start a `Hermetic.Listener` with a router of your own
+Test the real path: start a `Hermetic.Listener` with a handler of your own
 in the test, and point the real client at it. Hand the test process to your
 handlers through assigns rather than a global:
 
@@ -174,7 +194,7 @@ test "a revoke closes the server at once" do
   listener =
     start_supervised!(
       {Hermetic.Listener,
-       contract: Relay.Protocol, router: FakeMothership.Router, port: 0, secret: secret,
+       protocol: "relay", handler: FakeMothership.Handler, port: 0, secret: secret,
        authenticate: fn hello -> {:ok, hello.node, %{test: test}} end}
     )
 
@@ -182,7 +202,7 @@ test "a revoke closes the server at once" do
   # listener on loopback.
   start_supervised!(
     {Hermetic.Client,
-     name: Relay.Mothership, contract: Relay.Protocol, router: Relay.Router,
+     name: Relay.Mothership, protocol: "relay", handler: Relay.Handler,
      host: "127.0.0.1", port: Hermetic.address(listener), secret: secret,
      hello: %{node: "test", region: "sjc"}}
   )
@@ -196,6 +216,7 @@ carries on with what it knew.
 
 ## 5. Deploying
 
-Deploy in any order: peers with different contracts speak what they
-share (see [evolving.md](evolving.md)). Keep the port off the public
+Deploy in any order while both sides list a version in common: the
+listener picks the highest both speak, and a message one side has no
+clause for is `:not_understood` (see [evolving.md](evolving.md)). Keep the port off the public
 internet: on Fly, no `[[services]]` entry for it.

@@ -247,6 +247,6 @@ defmodule Hermetic.Transport.Local do
 
   @doc "Always private: the folder's permissions are checked when it listens."
   @impl true
-  @spec private!(Transport.host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
+  @spec private!(Transport.host() | nil, keyword(), Hermetic.Transport.role()) :: :ok
   def private!(_where, _opts, _role), do: :ok
 end

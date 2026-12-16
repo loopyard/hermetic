@@ -249,7 +249,7 @@ defmodule Hermetic.Transport.TLS do
   # the server. Either would be encryption to whoever is at the other end,
   # so it takes `anyone: true` to say that is what is meant.
   @impl true
-  @spec private!(Transport.host() | nil, keyword(), Hermetic.Contract.role()) :: :ok
+  @spec private!(Transport.host() | nil, keyword(), Hermetic.Transport.role()) :: :ok
   def private!(_where, opts, role) do
     Options.bind_with_ip!(opts, role)
 

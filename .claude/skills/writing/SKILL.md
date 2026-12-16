@@ -16,8 +16,8 @@ know what problem this solves. The same page has to work for both.
   doesn't. "A call tells you whether it left", not "Call semantics".
 - **Show, don't tell.** Code that runs, a diagram, or a table, then one or
   two sentences. A paragraph that describes code should be the code.
-- **Tell it as a story.** The example goes in order: the contract both
-  sides agree on, what headquarters does, what each shop does, what happens
+- **Tell it as a story.** The example goes in order: what headquarters
+  answers, what each shop does, what happens
   when the Wi-Fi drops. Each block says who is doing it and why.
 - **Say who.** Not "we wanted". Name the thing: Loopyard's server, the
   machine agents that dial in, the flaky link between them.
@@ -39,7 +39,7 @@ know what problem this solves. The same page has to work for both.
 - A guarantee is "proved" only if a law or model that is tied to the code
   covers it; otherwise it is "tested". See the `proofs` skill.
 - Don't call it clustering, and don't call it RPC. It is two Elixir
-  applications talking through a contract.
+  applications talking over a connection that will break.
 - Don't imply an outside security review. There hasn't been one.
 - Status says what is true today: what has run in production and what has
   not.

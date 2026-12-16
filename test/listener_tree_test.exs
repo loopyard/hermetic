@@ -6,7 +6,7 @@ defmodule Hermetic.ListenerTreeTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Test.{Greeting, GreetingRouter, Listening}
+  alias Hermetic.Test.{Greeter, Listening}
 
   @moduletag :capture_log
 
@@ -17,8 +17,8 @@ defmodule Hermetic.ListenerTreeTest do
       {Hermetic.Listener,
        transport: :memory,
        address: {:tree, make_ref()},
-       contract: Greeting,
-       router: GreetingRouter,
+       protocol: "greeting",
+       handler: Greeter,
        hello: %{site: "here"},
        authenticate: authenticate},
       id: make_ref()
@@ -31,7 +31,7 @@ defmodule Hermetic.ListenerTreeTest do
         {Hermetic.Peer,
          transport: :memory,
          address: Hermetic.address(l),
-         contract: Greeting,
+         protocol: "greeting",
          hello: %{id: id},
          backoff_ms: {5, 20}},
         id: make_ref()

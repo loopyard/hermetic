@@ -56,13 +56,15 @@ A name covers every certificate that machine has ever been issued. To refuse one
 
 ## Renew a machine's certificate over its own connection
 
-The private key never leaves the machine. Add a call to your contract:
+The private key never leaves the machine. Add a clause to the server's handler:
 
 ```elixir
-call :renew, [public: {:binary, max: 65}], from: :client, reply: [issued: [certificate: {:binary, max: 2_048}]]
+def handle_call({:renew, public}, peer) when is_binary(public) and byte_size(public) <= 65 do
+  {:issued, Hermetic.Authority.certify(authority(), peer.id, public)}
+end
 ```
 
-The machine makes a new key and sends the public half.
+The machine makes a new key and sends the public half. The certificate that comes back is plain data like any reply, so the machine checks it is a binary before it keeps it.
 
 ```elixir
 %{key: key, public: public} = Hermetic.Authority.key()
@@ -71,11 +73,7 @@ identity = Hermetic.Authority.identity(certificate, key, Shop.Keys.identity().au
 # store it where Shop.Keys.identity/0 reads it, then restart the client
 ```
 
-The server signs it for the name the connection was authenticated as. Never sign for a name the machine asks for.
-
-```elixir
-def renew(public, peer), do: {:issued, Hermetic.Authority.certify(authority(), peer.id, public)}
-```
+The server signs it for the name the connection was authenticated as, `peer.id`. Never sign for a name the machine asks for.
 
 The old certificate keeps working until you refuse its fingerprint, so there is no moment without one.
 
@@ -110,7 +108,7 @@ A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a pa
 
 Hermetic logs through Elixir's `Logger`, which writes to the console unless your application sends it elsewhere. It never opens a file of its own.
 
-A peer can't make it log without limit. The first message a connection has refused is logged, and so is the first of your handlers on it to raise or give a reply the contract doesn't allow; after that they are counted. Every refusal is also a `:telemetry` event, which is the place to watch for a peer that keeps trying.
+A peer can't make it log without limit. The first message a connection has refused is logged, and so is the first of your handlers on it to raise or give a reply that is not plain data; after that they are counted. Every refusal is also a `:telemetry` event, which is the place to watch for a peer that keeps trying.
 
 ## Limits, and what happens at each
 

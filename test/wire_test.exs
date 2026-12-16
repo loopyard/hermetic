@@ -1,15 +1,3 @@
-defmodule Hermetic.WireTest.Contract do
-  use Hermetic.Contract, name: :wire
-
-  hello([id: {:string, max: 16}], from: :client)
-
-  cast(:blob, [data: {:binary, max: 2_000_000}], from: :either)
-  cast(:stuck, [], from: :client)
-  call(:slow, [ms: {:integer, min: 0, max: 600_000}], from: :client, reply: [done: []])
-  call(:quick, [], from: :client, reply: [done: []])
-  call(:ping, [], from: :server, reply: [done: []])
-end
-
 defmodule Hermetic.WireTest.Handlers do
   @moduledoc false
 
@@ -24,35 +12,42 @@ defmodule Hermetic.WireTest.Handlers do
       end
     end
   end
+end
+
+defmodule Hermetic.WireTest.ServerHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_cast({:blob, data}, peer) when is_binary(data),
+    do: Hermetic.WireTest.Handlers.blob(data, peer)
 
   # Never returns, as a handler stuck on a lock would.
-  def stuck(peer) do
+  def handle_cast(:stuck, peer) do
     if pid = peer.assigns[:test], do: send(pid, {:stuck, self()})
     Process.sleep(:infinity)
   end
 
-  def slow(ms, peer) do
+  @impl true
+  def handle_call({:slow, ms}, peer) when ms in 0..600_000 do
     if pid = peer.assigns[:test], do: send(pid, {:slow, self()})
     Process.sleep(ms)
     :done
   end
 
-  def quick, do: :done
-  def ping, do: :done
+  def handle_call(:quick, _peer), do: :done
 end
 
-defmodule Hermetic.WireTest.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.WireTest.Contract, role: :server
-  cast(:blob, Hermetic.WireTest.Handlers, :blob, peer: true)
-  cast(:stuck, Hermetic.WireTest.Handlers, :stuck, peer: true)
-  call(:slow, Hermetic.WireTest.Handlers, :slow, peer: true)
-  call(:quick, Hermetic.WireTest.Handlers, :quick)
-end
+defmodule Hermetic.WireTest.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.WireTest.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.WireTest.Contract, role: :client
-  cast(:blob, Hermetic.WireTest.Handlers, :blob, peer: true)
-  call(:ping, Hermetic.WireTest.Handlers, :ping)
+  @impl true
+  def handle_cast({:blob, data}, peer) when is_binary(data),
+    do: Hermetic.WireTest.Handlers.blob(data, peer)
+
+  @impl true
+  def handle_call(:ping, _peer), do: :done
 end
 
 defmodule Hermetic.WireTest do
@@ -67,7 +62,7 @@ defmodule Hermetic.WireTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.WireTest.{Contract, ServerRouter, ClientRouter}
+  alias Hermetic.WireTest.{ServerHandler, ClientHandler}
   alias Hermetic.Test.{Listening, Wire}
 
   @moduletag :capture_log
@@ -78,8 +73,8 @@ defmodule Hermetic.WireTest do
     test = self()
 
     [
-      contract: Contract,
-      router: ServerRouter,
+      protocol: "wire",
+      handler: ServerHandler,
       transport: :tcp,
       anyone: true,
       port: 0,
@@ -91,8 +86,8 @@ defmodule Hermetic.WireTest do
 
   defp client(port, opts) do
     [
-      contract: Contract,
-      router: ClientRouter,
+      protocol: "wire",
+      handler: ClientHandler,
       transport: :tcp,
       anyone: true,
       host: "127.0.0.1",
@@ -147,8 +142,8 @@ defmodule Hermetic.WireTest do
       ref,
       events,
       fn event, measurements, meta, _ ->
-        # This contract's connections only: others' can still be ending.
-        if meta.name == Contract.__hermetic__(:name),
+        # This protocol's connections only: others' can still be ending.
+        if meta.name == "wire",
           do: send(test, {:telemetry, event, measurements, meta})
       end,
       nil
@@ -224,7 +219,7 @@ defmodule Hermetic.WireTest do
     test "a sender that ignores the byte window is closed as :overloaded" do
       telemetry([[:hermetic, :connection, :down]])
       {_l, port} = listen(max_cast_bytes: 100_000)
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
       {_, data} = blob(40_000)
 
       for seq <- 1..3, do: :ok = Wire.send_term(s, {:cast, seq, {:blob, data}})
@@ -238,25 +233,25 @@ defmodule Hermetic.WireTest do
     test "each side announces both its limits under its proof, and the revision is in what the proofs cover" do
       secret = :crypto.strong_rand_bytes(32)
       {_l, port} = listen(secret: secret, max_casts: 7, max_cast_bytes: 12_345)
-      print = Wire.print(Contract)
       s = Wire.open(port)
       nonce = :crypto.strong_rand_bytes(32)
-      :ok = Wire.send_term(s, Wire.hello("wire", print, nonce))
-      {:ok, {:welcome, ^print, theirs, server_nonce, mac}} = Wire.recv_term(s)
+      :ok = Wire.send_term(s, Wire.hello("wire", [1], nonce))
+      {:ok, {:welcome, 1, versions, theirs, server_nonce, mac}} = Wire.recv_term(s)
+      assert Wire.unpack(versions) == [1]
 
       # T, written out from the docs: the revision first.
       transcript =
-        Hermetic.Canonical.encode({4, "wire", print, print, nonce, server_nonce, <<>>})
+        Hermetic.Canonical.encode({5, "wire", [1], [1], 1, nonce, server_nonce, <<>>})
 
       framed = [<<byte_size(transcript)::32>>, transcript]
       assert mac == :crypto.mac(:hmac, :sha256, secret, ["hermetic server", 0, framed, theirs])
 
       # Without the revision, the proof is not over the same T.
-      old = Hermetic.Canonical.encode({"wire", print, print, nonce, server_nonce, <<>>})
+      old = Hermetic.Canonical.encode({"wire", [1], [1], 1, nonce, server_nonce, <<>>})
       old = [<<byte_size(old)::32>>, old]
       refute mac == :crypto.mac(:hmac, :sha256, secret, ["hermetic server", 0, old, theirs])
 
-      said = :erlang.term_to_binary(Wire.said(%{id: "w"}, nil, "run", {3, 4_096}))
+      said = :erlang.term_to_binary(Wire.said(%{id: "w"}, "run", {3, 4_096}))
       proof = :crypto.mac(:hmac, :sha256, secret, ["hermetic client", 0, framed, said])
       :ok = Wire.send_term(s, {:proof, proof, said})
       {:ok, {:ready, bytes, ready_mac}} = Wire.recv_term(s)
@@ -264,7 +259,7 @@ defmodule Hermetic.WireTest do
       assert ready_mac ==
                :crypto.mac(:hmac, :sha256, secret, ["hermetic ready", 0, framed, bytes])
 
-      assert {nil, {7, 12_345}} = :erlang.binary_to_term(bytes)
+      assert {7, 12_345} = :erlang.binary_to_term(bytes)
       :gen_tcp.close(s)
     end
 
@@ -272,10 +267,10 @@ defmodule Hermetic.WireTest do
       {_l, port} = listen()
 
       for window <- [1_000, {0, 10}, {10, 0}, {10, -1}, {1_000_001, 10}, {10, 1.5}, {10}, nil] do
-        bytes = :erlang.term_to_binary(Wire.said(%{id: "w"}, nil, "run", window))
+        bytes = :erlang.term_to_binary(Wire.said(%{id: "w"}, "run", window))
         s = Wire.open(port)
-        :ok = Wire.send_term(s, Wire.hello("wire", Wire.print(Contract)))
-        {:ok, {:welcome, _, _, _, _}} = Wire.recv_term(s)
+        :ok = Wire.send_term(s, Wire.hello("wire"))
+        {:ok, {:welcome, _, _, _, _, _}} = Wire.recv_term(s)
         :ok = Wire.send_term(s, {:proof, nil, bytes})
         assert {:ok, {:refused, :bad_hello}} = Wire.recv_term(s), inspect(window)
         :gen_tcp.close(s)
@@ -413,7 +408,7 @@ defmodule Hermetic.WireTest do
 
       c =
         connect(port,
-          router: nil,
+          handler: nil,
           socket: [sndbuf: 8_192],
           max_frame_bytes: 2_100_000,
           send_timeout: 1_500,
@@ -527,7 +522,7 @@ defmodule Hermetic.WireTest do
 
     test "a call carries what is left of its caller's time, and its handler is stopped when that runs out" do
       {l, port} = listen()
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
 
       # By hand, so no cancel follows: the deadline alone stops it.
       :ok = Wire.send_term(s, {:call, 0, {:slow, 60_000}, 300})
@@ -547,17 +542,17 @@ defmodule Hermetic.WireTest do
       {_l, port} = listen()
 
       for left <- [-1, 1.5, "10", :infinity, [], {1}] do
-        {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+        {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
         :ok = Wire.send_term(s, {:call, 0, :quick, left})
         assert {:error, :closed} = answer(s), inspect(left)
       end
 
       # The old form, with no deadline, is no envelope either.
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
       :ok = Wire.send_term(s, {:call, 0, :quick})
       assert {:error, :closed} = answer(s)
 
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
 
       for {ref, left} <- [{1, nil}, {2, 2 ** 70}] do
         :ok = Wire.send_term(s, {:call, ref, :quick, left})
@@ -567,7 +562,7 @@ defmodule Hermetic.WireTest do
 
     test "a call that arrives with nothing left of its caller's time is not run, and nothing is said of it" do
       {_l, port} = listen()
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
 
       # 0 is an envelope, and its caller has stopped waiting: as at any
       # deadline that is the caller's, it is told nothing.
@@ -588,7 +583,7 @@ defmodule Hermetic.WireTest do
 
     test "a call number said again is never run again" do
       {_l, port} = listen()
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
 
       :ok = Wire.send_term(s, {:call, 5, {:slow, 0}, nil})
       assert {:ok, {:reply, 5, :done}} = answer(s)
@@ -604,7 +599,7 @@ defmodule Hermetic.WireTest do
 
     test "a cancel for a call not running, or ended, is ignored" do
       {_l, port} = listen()
-      {s, {:ready, nil}} = Wire.handshake(port, contract: Contract, hello: %{id: "w"})
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "wire", hello: %{id: "w"})
 
       :ok = Wire.send_term(s, {:cancel, 99})
       :ok = Wire.send_term(s, {:call, 0, :quick, nil})

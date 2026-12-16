@@ -6,7 +6,7 @@ defmodule Hermetic.ListenerTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -19,8 +19,8 @@ defmodule Hermetic.ListenerTest do
 
   defp listen(opts) do
     defaults = [
-      contract: Greeting,
-      router: GreetingRouter,
+      protocol: "greeting",
+      handler: Greeter,
       transport: :tcp,
       anyone: true,
       port: 0,
@@ -38,7 +38,7 @@ defmodule Hermetic.ListenerTest do
 
   defp dial(port, opts) do
     defaults = [
-      contract: Greeting,
+      protocol: "greeting",
       transport: :tcp,
       anyone: true,
       host: "localhost",
@@ -120,7 +120,7 @@ defmodule Hermetic.ListenerTest do
         |> Task.async_stream(
           fn i ->
             {s, ready} =
-              Hermetic.Test.Wire.handshake(port, contract: Greeting, hello: %{id: "c#{i}"})
+              Hermetic.Test.Wire.handshake(port, protocol: "greeting", hello: %{id: "c#{i}"})
 
             # Keep it open once this task is done.
             :ok = :gen_tcp.controlling_process(s, test)
@@ -131,7 +131,7 @@ defmodule Hermetic.ListenerTest do
         )
         |> Enum.map(fn {:ok, result} -> result end)
 
-      assert Enum.all?(results, fn {_s, answer} -> answer == {:ready, nil} end)
+      assert Enum.all?(results, fn {_s, answer} -> answer == {:ready, 1} end)
       # Each is the listener's once its :here is read.
       assert length(Hermetic.Test.Listening.peers(listener, 100)) == 100
       Enum.each(results, fn {s, _} -> :gen_tcp.close(s) end)

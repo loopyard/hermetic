@@ -22,7 +22,7 @@ defmodule Hermetic.SoakTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.Whole.{Contract, ServerRouter, ClientRouter, Ledger, Leaks, Proxy, Crashes}
+  alias Hermetic.Test.Whole.{Client, Server, Ledger, Leaks, Proxy, Crashes}
 
   @moduletag :soak
   @moduletag timeout: :infinity
@@ -250,8 +250,8 @@ defmodule Hermetic.SoakTest do
     opts =
       [
         transport: :tcp,
-        contract: Contract,
-        router: ServerRouter,
+        protocol: "whole",
+        handler: Server,
         anyone: true,
         port: port,
         handshake_timeout: 1_000,
@@ -414,8 +414,8 @@ defmodule Hermetic.SoakTest do
     opts =
       [
         transport: :tcp,
-        contract: Contract,
-        router: ClientRouter,
+        protocol: "whole",
+        handler: Client,
         anyone: true,
         host: "127.0.0.1",
         port: w.port,
@@ -538,7 +538,15 @@ defmodule Hermetic.SoakTest do
     started =
       for _ <- 1..k do
         n = System.unique_integer([:positive, :monotonic])
-        {how, ms} = if kind in [:c2s, :s2c], do: how(), else: {:answer, 0}
+
+        {how, ms} =
+          case kind do
+            kind when kind in [:c2s, :s2c] -> how()
+            # No clause of the server's handler matches it.
+            :invalid -> {:not_understood, 0}
+            :extra -> {:answer, 0}
+          end
+
         timeout = if kind in [:c2s, :s2c], do: timeout(), else: 400
 
         message =

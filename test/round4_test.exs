@@ -1,44 +1,31 @@
-defmodule Hermetic.Round4.Contract do
-  use Hermetic.Contract, name: :round4
-
-  hello([id: {:string, max: 32}], from: :client)
-
-  call(:hang, [], from: :client, reply: [done: []])
-  call(:quick, [], from: :client, reply: [done: []])
-  cast(:tick, [n: :integer], from: :client)
-  cast(:blob, [data: {:string, max: 600_000}], from: :server)
-end
-
-defmodule Hermetic.Round4.Handlers do
+defmodule Hermetic.Round4.ServerHandler do
   @moduledoc false
+  # The listener's side of the protocol "round4".
+  @behaviour Hermetic.Handler
 
   # Never answers; tells the test where it runs.
-  def hang(peer) do
+  @impl true
+  def handle_call(:hang, peer) do
     send(peer.assigns.test, {:hanging, self()})
     Process.sleep(:infinity)
   end
 
-  def quick, do: :done
+  def handle_call(:quick, _peer), do: :done
 
   # A cast that takes a while: tells the test which process handled it.
-  def tick(n, peer) do
+  @impl true
+  def handle_cast({:tick, n}, peer) when is_integer(n) do
     send(peer.assigns.test, {:tick, n, self()})
     Process.sleep(100)
   end
-
-  def blob(_data, _peer), do: :ok
 end
 
-defmodule Hermetic.Round4.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Round4.Contract, role: :server
-  call(:hang, Hermetic.Round4.Handlers, :hang, peer: true)
-  call(:quick, Hermetic.Round4.Handlers, :quick)
-  cast(:tick, Hermetic.Round4.Handlers, :tick, peer: true)
-end
+defmodule Hermetic.Round4.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.Round4.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Round4.Contract, role: :client
-  cast(:blob, Hermetic.Round4.Handlers, :blob, peer: true)
+  @impl true
+  def handle_cast({:blob, data}, _peer) when is_binary(data), do: :ok
 end
 
 defmodule Hermetic.Round4Test do
@@ -57,8 +44,8 @@ defmodule Hermetic.Round4Test do
   import ExUnit.CaptureLog
 
   alias Hermetic.Transport
-  alias Hermetic.Test.{V1, ServerRouter, Wire}
-  alias Hermetic.Round4.{Contract, ClientRouter}
+  alias Hermetic.Test.Wire
+  alias Hermetic.Round4.{ServerHandler, ClientHandler}
 
   @secret "round4-secret-0123456789-abcdefghijklmnop"
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
@@ -71,14 +58,14 @@ defmodule Hermetic.Round4Test do
 
     extra ++
       [
-        contract: Contract,
-        router: Hermetic.Round4.ServerRouter,
+        protocol: "round4",
+        handler: ServerHandler,
         authenticate: fn hello -> {:ok, hello.id, %{test: test}} end
       ] ++ @fast_listener
   end
 
   defp client(extra),
-    do: extra ++ [contract: Contract, router: ClientRouter, hello: %{id: "c"}] ++ @fast
+    do: extra ++ [protocol: "round4", handler: ClientHandler, hello: %{id: "c"}] ++ @fast
 
   defp eventually(fun, tries \\ 100) do
     cond do
@@ -421,7 +408,7 @@ defmodule Hermetic.Round4Test do
 
       {:ok, c} =
         Hermetic.Peer.start_link(
-          contract: V1,
+          protocol: "demo",
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
@@ -480,10 +467,10 @@ defmodule Hermetic.Round4Test do
             try do
               Hermetic.listen([
                 {"region", "sjc"},
-                contract: V1,
+                protocol: "demo",
                 transport: :tcp,
                 anyone: true,
-                router: ServerRouter,
+                handler: ServerHandler,
                 port: 0,
                 secret: @secret
               ])
@@ -525,14 +512,15 @@ defmodule Hermetic.Round4Test do
       Process.flag(:trap_exit, true)
 
       bad = [
-        [contract: V1, router: ServerRouter, port: 0, heartbeat_ms: :often],
-        [contract: V1, router: ServerRouter, port: 0, ip: 12],
-        [contract: V1, router: ServerRouter, port: -1],
-        [contract: V1, router: ServerRouter, port: 0, max_peers: -5],
-        [contract: V1, router: ServerRouter, transport: :local, path: "/nonexistent/r4/s"],
-        [contract: V1, router: ServerRouter, port: 0, transport: :bogus],
-        [contract: V1, router: Hermetic.Test.ClientRouter, port: 0],
-        [contract: V1, router: ServerRouter, port: 0, hello: %{nope: 1}]
+        [protocol: "demo", handler: ServerHandler, port: 0, heartbeat_ms: :often],
+        [protocol: "demo", handler: ServerHandler, port: 0, ip: 12],
+        [protocol: "demo", handler: ServerHandler, port: -1],
+        [protocol: "demo", handler: ServerHandler, port: 0, max_peers: -5],
+        [protocol: "demo", handler: ServerHandler, transport: :local, path: "/nonexistent/r4/s"],
+        [protocol: "demo", handler: ServerHandler, port: 0, transport: :bogus],
+        [protocol: "demo", handler: NoSuchHandlerModule, port: 0],
+        [protocol: "demo", handler: ServerHandler, port: 0, versions: []],
+        [protocol: "demo", handler: ServerHandler, port: 0, hello: %{pid: self()}]
       ]
 
       for opts <- bad do
@@ -566,7 +554,7 @@ defmodule Hermetic.Round4Test do
           capture_log(fn ->
             result =
               try do
-                Hermetic.connect([contract: V1, secret: @secret] ++ opts ++ [transport: :tcp])
+                Hermetic.connect([protocol: "demo", secret: @secret] ++ opts ++ [transport: :tcp])
               catch
                 kind, reason -> {kind, reason}
               end

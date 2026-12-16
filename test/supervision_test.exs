@@ -6,7 +6,7 @@ defmodule Hermetic.SupervisionTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Test.{Greeting, GreetingRouter}
+  alias Hermetic.Test.Greeter
 
   @secret String.duplicate("s", 32)
 
@@ -22,8 +22,8 @@ defmodule Hermetic.SupervisionTest do
     do:
       opts ++
         [
-          contract: Greeting,
-          router: GreetingRouter,
+          protocol: "greeting",
+          handler: Greeter,
           transport: :memory,
           secret: {__MODULE__, :secret, []},
           hello: %{site: "hq"},
@@ -34,7 +34,7 @@ defmodule Hermetic.SupervisionTest do
     do:
       opts ++
         [
-          contract: Greeting,
+          protocol: "greeting",
           transport: :memory,
           secret: {__MODULE__, :secret, []},
           hello: %{id: "shop"}

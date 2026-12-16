@@ -8,17 +8,14 @@ defmodule Hermetic.PeerCoreTest do
 
   alias Hermetic.Codec
   alias Hermetic.Peer.Core
-  alias Hermetic.Test.V1
-
-  @done %{shared: :all, their_hello: %{}, window: {1_000, 1_000_000}, id: :shop, assigns: %{}}
+  @done %{version: 1, their_hello: %{}, window: {1_000, 1_000_000}, id: :shop, assigns: %{}}
 
   defp config(role, over) do
     Map.merge(
       %{
         role: role,
-        name: :demo,
-        contract: V1,
-        router: :a_router,
+        name: "demo",
+        handler: :a_handler,
         assigns: %{},
         now: 0,
         rand: :rand.seed_s(:exsss, {1, 2, 3}),
@@ -115,7 +112,7 @@ defmodule Hermetic.PeerCoreTest do
                {:telemetry, :connection, meta, [:up, nil]}
              ] = effects
 
-      assert meta == %{name: :demo, role: :client, id: nil, shared: :all}
+      assert meta == %{name: "demo", role: :client, id: nil, version: 1}
       assert Core.phase(core) == :up
       assert core.up_at == 7
       assert core.conn == 1
@@ -234,26 +231,17 @@ defmodule Hermetic.PeerCoreTest do
              ] = effects
     end
 
-    test "is never sent when it is late, not allowed, not shared, or there is no room" do
+    test "is never sent when it is late, not plain data, or there is no room" do
       core = up(:client)
       never = fn core, request -> Core.handle(core, request) |> elem(1) end
 
       assert never.(core, call(:a, {:grant, "h"}, 100, 101)) ==
                [{:reply, {:a, :tag}, {:error, :timeout}}]
 
-      assert [{:reply, _, {:error, {:invalid, _}}}] = never.(core, call(:a, {:grant, 1}))
-      assert [{:reply, _, {:error, {:invalid, _}}}] = never.(core, call(:a, {:revoke, "h"}))
-
-      {some, _} =
-        go(new(:client), [
-          :start,
-          {:connected, %{@done | shared: MapSet.new([:slow])}},
-          {:armed, 0}
-        ])
-
-      assert never.(some, call(:a, {:grant, "h"})) == [
-               {:reply, {:a, :tag}, {:error, :not_shared}}
-             ]
+      for not_plain <- [{:grant, self()}, {:grant, make_ref()}, [1 | 2], %URI{}] do
+        assert never.(core, call(:a, not_plain)) ==
+                 [{:reply, {:a, :tag}, {:error, {:invalid, :not_plain}}}]
+      end
 
       {full, _} = go(up(:client, max_waiting: 1), [call(:a, {:grant, "h"})])
       assert never.(full, call(:b, {:grant, "h"})) == [{:reply, {:b, :tag}, {:error, :busy}}]
@@ -289,7 +277,8 @@ defmodule Hermetic.PeerCoreTest do
       assert answer.({:fail, 0, :busy}) == [a: {:error, {:remote, :busy}}]
       assert answer.({:fail, 0, :timeout}) == [a: {:error, :timeout}]
       assert answer.({:fail, 0, :disconnected}) == [a: {:error, :failed}]
-      assert answer.({:reply, 0, {:nonsense, 1}}) == [a: {:error, :bad_reply}]
+      assert answer.({:fail, 0, :not_understood}) == [a: {:error, :not_understood}]
+      assert answer.({:reply, 0, {:nonsense, self()}}) == [a: {:error, :bad_reply}]
     end
 
     test "that times out is told so, and the other side is told to stop" do
@@ -325,7 +314,7 @@ defmodule Hermetic.PeerCoreTest do
       {core, effects} = Core.handle(up(:server), data({:call, 0, {:grant, "h"}, 300}))
 
       assert [
-               {:start_handler, 0, 0, %{name: :grant}, {:grant, "h"}},
+               {:start_handler, 0, 0, :grant, {:grant, "h"}},
                {:start_timer, {:handler_timeout, 0}, 300},
                {:read_next, false}
              ] = effects
@@ -393,7 +382,7 @@ defmodule Hermetic.PeerCoreTest do
       assert {_, [{:read_next, false}]} = Core.handle(core, data({:cancel, 0}))
     end
 
-    test "is refused when its number was said before, or the contract does not allow it" do
+    test "is refused when its number was said before, or it is not plain data" do
       {core, _} = go(up(:server), [data({:call, 3, {:grant, "h"}, nil})])
       {core, effects} = Core.handle(core, data({:call, 3, {:grant, "h"}, nil}))
 
@@ -406,19 +395,56 @@ defmodule Hermetic.PeerCoreTest do
                effects
 
       # Only the first refusal on a connection is logged.
-      {_, effects} = Core.handle(core, data({:call, 4, {:revoke, "h"}, nil}))
+      {_, effects} = Core.handle(core, data({:call, 4, {:grant, self()}, nil}))
 
-      assert [{:send, {:fail, 4, :refused}, _}, {:telemetry, :refused, _, [:call, _]}, _] =
+      assert [{:send, {:fail, 4, :refused}, _}, {:telemetry, :refused, _, [:call, :not_plain]}, _] =
                effects
     end
 
-    test "is told :no_route when this side has no router" do
-      {_, effects} = Core.handle(up(:server, router: nil), data({:call, 0, {:grant, "h"}, nil}))
-      assert [{:send, {:fail, 0, :no_route}, _}, {:read_next, false}] = effects
+    test "is told :not_understood when this side has no handler" do
+      {_, effects} = Core.handle(up(:server, handler: nil), data({:call, 0, {:grant, "h"}, nil}))
+
+      assert [
+               {:send, {:fail, 0, :not_understood}, _},
+               {:log, :warning, _},
+               {:telemetry, :refused, _, [:call, :no_handler]},
+               {:read_next, false}
+             ] = effects
+    end
+
+    test "one no clause of the handler matched is refused, not a failure of this side's" do
+      complaint = {:call, :grant, :not_understood, nil}
+      {core, _} = go(up(:server), [data({:call, 0, {:grant, "h"}, nil})])
+
+      {core, effects} =
+        Core.handle(core, {:answer, 0, {:fail, 0, :not_understood}, complaint})
+
+      assert [
+               {:cancel_timer, {:handler_timeout, 0}},
+               {:send, {:fail, 0, :not_understood}, _},
+               {:log, :warning, text},
+               {:telemetry, :refused, _, [:call, :not_understood]}
+             ] = effects
+
+      assert text =~ "refused a call: :not_understood"
+      # A cast no clause matched is acknowledged as handled, and counted.
+      {core, _} = go(core, [data({:cast, 1, {:note, "one"}})])
+      {_, effects} = Core.handle(core, {:handled, 1, {:cast, :note, :not_understood, nil}})
+
+      assert {:telemetry, :refused, core_meta, [:cast, :not_understood]} =
+               List.keyfind(effects, :telemetry, 0)
+
+      assert core_meta.version == 1
+      refute Enum.any?(effects, &match?({:log, _, _}, &1))
+    end
+
+    test "a message that is not an atom or a tuple of one has no name, and is run all the same" do
+      {_, effects} = Core.handle(up(:server), data({:call, 0, %{"ask" => 1}, nil}))
+      assert [{:start_handler, 0, 0, nil, %{"ask" => 1}}, _timer, _read] = effects
     end
 
     test "a handler that failed is logged once, and counted every time" do
-      complaint = {:call, :grant, :bad_reply, :no_such_reply}
+      complaint = {:call, :grant, :bad_reply, :not_plain}
 
       {core, _} =
         go(up(:server), [
@@ -431,7 +457,7 @@ defmodule Hermetic.PeerCoreTest do
       assert [_, _, {:log, :error, text}, {:telemetry, :failed, _, [:call, :grant, :bad_reply]}] =
                effects
 
-      assert text =~ "grant gave a reply the contract does not allow"
+      assert text =~ "grant gave a reply that is not plain data"
       {_, effects} = Core.handle(core, {:answer, 1, {:fail, 1, :bad_reply}, complaint})
       assert [_, _, {:telemetry, :failed, _, _}] = effects
     end
@@ -512,8 +538,8 @@ defmodule Hermetic.PeerCoreTest do
       assert [{:cancel_timer, {:cast_timeout, 1}}, {:send, {:ack, 2}, _}] = effects
     end
 
-    test "one the contract does not allow still takes its number and its turn" do
-      {_, effects} = Core.handle(up(:server), data({:cast, 1, {:revoke, "h"}}))
+    test "one that is not plain data still takes its number and its turn" do
+      {_, effects} = Core.handle(up(:server), data({:cast, 1, {:revoke, self()}}))
       assert [{:start_timer, _, _}, {:inbox, {:skip, 1}}, {:log, :warning, _}, _, _] = effects
     end
 
@@ -643,7 +669,7 @@ defmodule Hermetic.PeerCoreTest do
                {:tell, [:w], {:unacknowledged, [{:note, "one"}, {:note, "two"}]}},
                {:telemetry, :unacknowledged, _, [2]},
                {:tell, [:w], :down},
-               {:telemetry, :connection, %{shared: :all}, [:down, :closed]},
+               {:telemetry, :connection, %{version: 1}, [:down, :closed]},
                {:start_timer, :connect, _}
              ] = effects
 
@@ -652,8 +678,8 @@ defmodule Hermetic.PeerCoreTest do
 
       assert Core.phase(core) == :backing_off
 
-      assert Core.info(core, 0) |> Map.take([:pending, :unacknowledged, :send_queue, :shared]) ==
-               %{pending: 0, unacknowledged: 0, send_queue: 0, shared: nil}
+      assert Core.info(core, 0) |> Map.take([:pending, :unacknowledged, :send_queue, :version]) ==
+               %{pending: 0, unacknowledged: 0, send_queue: 0, version: nil}
 
       assert core.syncs == %{}
       # Numbers go on: an answer to an old call can't be taken for a new one's.
@@ -874,7 +900,7 @@ defmodule Hermetic.PeerCoreTest do
     end
   end
 
-  describe "arriving (handshake revision 4)" do
+  describe "arriving (since handshake revision 4)" do
     # A server whose handshake is done: its client has its :ready.
     defp arriving(over \\ []) do
       new(:server, over)
@@ -1115,8 +1141,8 @@ defmodule Hermetic.PeerCoreTest do
                status: :up,
                role: :client,
                id: nil,
-               contract: V1,
-               shared: :all,
+               protocol: "demo",
+               version: 1,
                hello: %{},
                pending: 1,
                running: 0,

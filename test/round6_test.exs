@@ -1,26 +1,18 @@
-defmodule Hermetic.Round6.Contract do
-  use Hermetic.Contract, name: :round6
-
-  hello([id: {:string, max: 32}], from: :client)
-
-  call(:quick, [], from: :client, reply: [done: []])
-  cast(:blob, [data: {:string, max: 600_000}], from: :server)
-end
-
-defmodule Hermetic.Round6.Handlers do
+defmodule Hermetic.Round6.ServerHandler do
   @moduledoc false
-  def quick, do: :done
-  def blob(_data), do: :ok
+  # The listener's side of the protocol "round6".
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call(:quick, _peer), do: :done
 end
 
-defmodule Hermetic.Round6.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Round6.Contract, role: :server
-  call(:quick, Hermetic.Round6.Handlers, :quick)
-end
+defmodule Hermetic.Round6.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.Round6.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Round6.Contract, role: :client
-  cast(:blob, Hermetic.Round6.Handlers, :blob)
+  @impl true
+  def handle_cast({:blob, data}, _peer) when is_binary(data), do: :ok
 end
 
 defmodule Hermetic.Round6Test do
@@ -37,7 +29,7 @@ defmodule Hermetic.Round6Test do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Round6.{Contract, ClientRouter}
+  alias Hermetic.Round6.{ServerHandler, ClientHandler}
 
   @secret "round6-secret-0123456789-abcdefghijklmnop"
   @fast [heartbeat_ms: 100, dead_after_ms: 1_500, backoff_ms: {10, 50}]
@@ -48,8 +40,8 @@ defmodule Hermetic.Round6Test do
   defp server(extra) do
     extra ++
       [
-        contract: Contract,
-        router: Hermetic.Round6.ServerRouter,
+        protocol: "round6",
+        handler: ServerHandler,
         secret: @secret,
         authenticate: fn hello -> {:ok, hello.id, %{}} end
       ] ++ @fast_listener
@@ -58,7 +50,7 @@ defmodule Hermetic.Round6Test do
   defp client(extra),
     do:
       extra ++
-        [contract: Contract, router: ClientRouter, hello: %{id: "x"}, secret: @secret] ++ @fast
+        [protocol: "round6", handler: ClientHandler, hello: %{id: "x"}, secret: @secret] ++ @fast
 
   defp eventually(fun, tries \\ 150) do
     cond do

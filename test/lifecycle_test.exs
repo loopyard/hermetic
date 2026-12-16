@@ -1,53 +1,36 @@
-defmodule Hermetic.Lifecycle.Contract do
-  use Hermetic.Contract, name: :review
-
-  hello([id: {:string, max: 16}], from: :client)
-
-  call(:ask, [n: :integer, ms: {:integer, min: 0, max: 10_000}],
-    from: :server,
-    reply: [echo: [n: :integer]]
-  )
-
-  call(:linked_crash, [], from: :client, reply: [done: []])
-  call(:grant, [host: {:string, max: 64}], from: :client, reply: [granted: [n: :integer]])
-  cast(:die, [], from: :client)
-  cast(:note, [text: :string], from: :client)
-end
-
-defmodule Hermetic.Lifecycle.Handlers do
+defmodule Hermetic.Lifecycle.ServerHandler do
   @moduledoc false
-  def ask(n, ms, peer) do
-    if pid = peer.assigns[:test], do: send(pid, {:asked, n})
-    Process.sleep(ms)
-    {:echo, n}
-  end
+  @behaviour Hermetic.Handler
 
   # A handler that uses a linked helper which crashes (Task.async, a
   # linked GenServer, ...). The exit signal kills the handler process.
-  def linked_crash do
+  @impl true
+  def handle_call(:linked_crash, _peer) do
     spawn_link(fn -> exit(:helper_crashed) end)
     Process.sleep(:infinity)
   end
 
-  def grant(host), do: {:granted, byte_size(host)}
+  def handle_call({:grant, host}, _peer) when is_binary(host) and byte_size(host) <= 64,
+    do: {:granted, byte_size(host)}
 
   # A cast handler that ends its own process in a way try/catch cannot see.
-  def die, do: Process.exit(self(), :kill)
+  @impl true
+  def handle_cast(:die, _peer), do: Process.exit(self(), :kill)
 
-  def note(text, peer), do: if(pid = peer.assigns[:test], do: send(pid, {:noted, text}))
+  def handle_cast({:note, text}, peer) when is_binary(text),
+    do: if(pid = peer.assigns[:test], do: send(pid, {:noted, text}))
 end
 
-defmodule Hermetic.Lifecycle.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Lifecycle.Contract, role: :server
-  call(:linked_crash, Hermetic.Lifecycle.Handlers, :linked_crash)
-  call(:grant, Hermetic.Lifecycle.Handlers, :grant)
-  cast(:die, Hermetic.Lifecycle.Handlers, :die)
-  cast(:note, Hermetic.Lifecycle.Handlers, :note, peer: true)
-end
+defmodule Hermetic.Lifecycle.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.Lifecycle.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Lifecycle.Contract, role: :client
-  call(:ask, Hermetic.Lifecycle.Handlers, :ask, peer: true)
+  @impl true
+  def handle_call({:ask, n, ms}, peer) when is_integer(n) and ms in 0..10_000 do
+    if pid = peer.assigns[:test], do: send(pid, {:asked, n})
+    Process.sleep(ms)
+    {:echo, n}
+  end
 end
 
 defmodule Hermetic.LifecycleTest do
@@ -60,8 +43,8 @@ defmodule Hermetic.LifecycleTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Lifecycle.{Contract, ServerRouter, ClientRouter}
-  alias Hermetic.Test.{V1, Proxy}
+  alias Hermetic.Lifecycle.{ServerHandler, ClientHandler}
+  alias Hermetic.Test.Proxy
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 30}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -72,8 +55,8 @@ defmodule Hermetic.LifecycleTest do
     opts =
       Keyword.merge(
         [
-          contract: Contract,
-          router: ServerRouter,
+          protocol: "review",
+          handler: ServerHandler,
           transport: :tcp,
           anyone: true,
           port: 0,
@@ -90,8 +73,8 @@ defmodule Hermetic.LifecycleTest do
     opts =
       Keyword.merge(
         [
-          contract: Contract,
-          router: ClientRouter,
+          protocol: "review",
+          handler: ClientHandler,
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
@@ -285,8 +268,8 @@ defmodule Hermetic.LifecycleTest do
 
     {_listener, port} =
       listen(
-        contract: V1,
-        router: Hermetic.Test.ServerRouter,
+        protocol: "demo",
+        handler: Hermetic.Test.ServerHandler,
         transport: :tls,
         socket: server_tls
       )
@@ -296,8 +279,8 @@ defmodule Hermetic.LifecycleTest do
     Process.sleep(50)
 
     opts = [
-      contract: V1,
-      router: Hermetic.Test.ClientRouter,
+      protocol: "demo",
+      handler: Hermetic.Test.ClientHandler,
       host: "127.0.0.1",
       port: port,
       transport: :tls,

@@ -43,36 +43,49 @@ defmodule Hermetic.Options do
   # Hermetic itself, never given. `limit`: in docs/operations.md's table.
   @schema [
     # ---- what is said ----
-    contract: %{
+    protocol: %{
       side: :both,
-      check: :contract,
+      check: :protocol,
       default: nil,
       group: "What is said",
       doc:
-        "the contract this side speaks (`Hermetic.Contract`); required. When the other " <>
-          "side's differs, the two speak what both describe alike, and a message the other " <>
-          "side doesn't share is `{:error, :not_shared}`, never sent"
+        "the name of what the two applications speak, a string of 1 to 255 bytes such " <>
+          "as `\"coffee\"` (an atom is taken as its name); required. Both sides give the " <>
+          "same one: a listener refuses a client that names another (`:wrong_protocol`)"
     },
-    router: %{
+    versions: %{
       side: :both,
-      check: :router,
+      check: :versions,
+      default: [1],
+      group: "What is said",
+      doc:
+        "the versions of the protocol this side speaks, positive integers, at most 32 of " <>
+          "them. When two sides connect they speak the highest version both list, which " <>
+          "`handler:` is told as `peer.version` and `Hermetic.info/1` as `:version`; with " <>
+          "none in common the listener refuses the client (`:no_common_version`)"
+    },
+    handler: %{
+      side: :both,
+      check: :handler,
       default: nil,
       group: "What is said",
-      doc: "the `Hermetic.Router` for the messages the other side sends"
+      doc:
+        "the `Hermetic.Handler` for the messages the other side sends. Without one, a " <>
+          "call from the other side is answered `:not_understood` and a cast is dropped"
     },
     hello: %{
       side: :both,
       check: :map,
       default: %{},
       group: "What is said",
-      doc: "what the other side sees of this one, as the contract describes it"
+      doc: "what the other side sees of this one when they connect: a map of plain data"
     },
     assigns: %{
       side: :both,
       check: :any,
       default: %{},
       group: "What is said",
-      doc: "anything, kept on this side and given to handlers routed with `peer: true`"
+      doc: "anything, kept on this side and given to the handler as `peer.assigns`"
     },
     # ---- who may say it ----
     secret: %{
@@ -105,7 +118,8 @@ defmodule Hermetic.Options do
       group: "Who may say it",
       doc:
         "on a listener, `fn hello -> {:ok, id} | {:ok, id, assigns} | {:error, reason} " <>
-          "end`, run once the client's hello passed the contract and it proved the secret; " <>
+          "end`, run once the client proved the secret; its hello is a map of plain data " <>
+          "and nothing more, so check what you read from it; " <>
           "on a client, `fn server_hello -> :ok | {:error, reason} end`, to check this is " <>
           "the server meant, before this side's hello goes. Taking two arguments, it is " <>
           "also given who the link says the other end is (`Hermetic.Listener`)"
@@ -402,7 +416,9 @@ defmodule Hermetic.Options do
     max_send_queue: :max_send_queue_bytes,
     call_timeout: :call_handler_timeout,
     cast_timeout: :cast_handler_timeout,
-    unencrypted: :network_encrypts
+    unencrypted: :network_encrypts,
+    contract: :protocol,
+    router: :handler
   }
 
   # `inspect/1` of it never shows a secret or a key.
@@ -519,6 +535,8 @@ defmodule Hermetic.Options do
       check!(key, @specs[key].check, value)
     end
 
+    ours = Enum.map(ours, &as_said/1)
+
     role = if side == :listener, do: :server, else: :client
 
     options =
@@ -545,6 +563,15 @@ defmodule Hermetic.Options do
 
   defp keyword?(opts),
     do: is_list(opts) and Enum.all?(opts, &match?({key, _} when is_atom(key), &1))
+
+  # One form for what goes on the wire: a protocol named by an atom is
+  # named by its text (a module's without `Elixir.`), and versions go
+  # smallest first.
+  defp as_said({:protocol, name}) when is_atom(name) and name != nil, do: {:protocol, named(name)}
+  defp as_said({:versions, versions}), do: {:versions, Enum.sort(versions)}
+  defp as_said(other), do: other
+
+  defp named(name), do: name |> Atom.to_string() |> String.replace_prefix("Elixir.", "")
 
   defp links_own(link) when is_atom(link) and link not in [nil, :tls, :tcp, :local, :memory] do
     if Code.ensure_loaded?(link) and function_exported?(link, :options, 0),
@@ -609,7 +636,7 @@ defmodule Hermetic.Options do
   defp derived(:port, _get, :listener), do: 0
   defp derived(:port, _get, _side), do: nil
 
-  # What only the options together, the contract, or the link can say.
+  # What only the options together or the link can say.
   defp check_together!(o, side) do
     unless o.dead_after_ms > o.heartbeat_ms,
       do: raise(ArgumentError, "dead_after_ms: must be longer than heartbeat_ms:")
@@ -626,7 +653,7 @@ defmodule Hermetic.Options do
 
     kind = o.transport
     if side == :listener, do: private!(o)
-    check_contract!(o)
+    check_said!(o)
     unless deferred?(o), do: secrets!(o.secret)
 
     if side == :client do
@@ -676,34 +703,17 @@ defmodule Hermetic.Options do
         )
   end
 
-  defp check_contract!(o) do
-    contract = o.contract
-    if contract == nil, do: raise(ArgumentError, "missing option contract:")
-    role = o.role
+  defp check_said!(o) do
+    if o.protocol == nil, do: raise(ArgumentError, "missing option protocol:")
 
-    case Hermetic.Codec.hello(contract.__hermetic__(:hello)[role], o.hello) do
+    case Hermetic.Codec.hello(o.hello) do
       :ok ->
         :ok
 
-      {:error, reason} ->
+      {:error, _} ->
         raise ArgumentError,
-              "hello #{inspect(o.hello)} doesn't fit #{inspect(contract)}'s hello from the " <>
-                "#{role} (#{inspect(reason)}); a contract that describes none takes %{}"
-    end
-
-    router = o.router
-
-    if router do
-      unless router.__hermetic_role__() == role,
-        do: raise(ArgumentError, "#{inspect(router)} is for the #{router.__hermetic_role__()}")
-
-      unless router.__hermetic_contract__() == contract,
-        do:
-          raise(
-            ArgumentError,
-            "#{inspect(router)} routes #{inspect(router.__hermetic_contract__())}, " <>
-              "not #{inspect(contract)}"
-          )
+              "hello: must be a map of plain data (binaries, numbers, atoms, and lists, " <>
+                "tuples and maps of them), got #{inspect(o.hello)}"
     end
 
     :ok
@@ -713,17 +723,43 @@ defmodule Hermetic.Options do
 
   defp check!(_key, :any, _value), do: :ok
 
-  defp check!(key, :contract, value) do
-    unless is_atom(value) and Code.ensure_loaded?(value) and
-             function_exported?(value, :__hermetic__, 1),
-           do: raise(ArgumentError, "#{key}: must be a Hermetic.Contract, got #{inspect(value)}")
+  defp check!(_key, :protocol, nil), do: :ok
+
+  defp check!(key, :protocol, value) do
+    {_versions, _version, max} = Hermetic.Handshake.limits()
+    name = if is_atom(value) and not is_boolean(value), do: named(value), else: value
+
+    unless is_binary(name) and name != "" and byte_size(name) <= max,
+      do: bad!(key, value, "a string of 1 to #{max} bytes, or an atom")
   end
 
-  defp check!(key, :router, value) do
-    unless value == nil or
-             (is_atom(value) and Code.ensure_loaded?(value) and
-                function_exported?(value, :__hermetic_role__, 0)),
-           do: raise(ArgumentError, "#{key}: must be a Hermetic.Router, got #{inspect(value)}")
+  defp check!(key, :versions, value) do
+    {most, biggest, _name} = Hermetic.Handshake.limits()
+
+    unless is_list(value) and value != [] and List.improper?(value) == false and
+             length(value) <= most and
+             Enum.all?(value, &(is_integer(&1) and &1 >= 1 and &1 <= biggest)) and
+             Enum.uniq(value) == value,
+           do:
+             raise(
+               ArgumentError,
+               "#{key}: must be a list of 1 to #{most} different positive integers, such " <>
+                 "as [1, 2], got #{inspect(value)}"
+             )
+  end
+
+  defp check!(key, :handler, value) do
+    unless value == nil or (is_atom(value) and Code.ensure_loaded?(value)),
+      do: raise(ArgumentError, "#{key}: must be a module, got #{inspect(value)}")
+
+    unless value == nil or function_exported?(value, :handle_call, 2) or
+             function_exported?(value, :handle_cast, 2),
+           do:
+             raise(
+               ArgumentError,
+               "#{key}: #{inspect(value)} has neither handle_call/2 nor handle_cast/2 " <>
+                 "(see Hermetic.Handler)"
+             )
   end
 
   defp check!(key, :map, value) do
@@ -815,7 +851,7 @@ defmodule Hermetic.Options do
                     is_atom(elem(value, 1)) and is_list(elem(value, 2)))),
        do: :ok
 
-  # A value: checked with the link and the contract (check_together!/2).
+  # A value: checked with the link (check_together!/2).
   defp check!(_key, check, _value) when check in [:secret, :identity], do: :ok
 
   # The value of a limit is safe to show: it is a limit, never the secret.

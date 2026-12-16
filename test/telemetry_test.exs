@@ -1,38 +1,20 @@
-defmodule Hermetic.TelemetryTest.Contract do
-  use Hermetic.Contract, name: :telemetry_test
-
-  hello([id: {:string, max: 16}], from: :client)
-
-  call(:echo, [n: {:integer, min: 0, max: 100}], from: :client, reply: [echoed: [n: :integer]])
-  call(:boom, [], from: :client, reply: [done: []])
-  call(:hold, [], from: :client, reply: [done: []])
-  cast(:note, [n: {:integer, min: 0, max: 100}], from: :client)
-  cast(:crash, [], from: :client)
-end
-
-defmodule Hermetic.TelemetryTest.Handlers do
+defmodule Hermetic.TelemetryTest.Handler do
   @moduledoc false
+  @behaviour Hermetic.Handler
 
-  def echo(n), do: {:echoed, n}
-  def boom, do: raise("boom")
+  @impl true
+  def handle_call({:echo, n}, _peer) when n in 0..100, do: {:echoed, n}
+  def handle_call(:boom, _peer), do: raise("boom")
 
   # Tells the test it runs, then waits for good.
-  def hold(peer) do
+  def handle_call(:hold, peer) do
     send(peer.assigns.test, {:holding, self()})
     Process.sleep(:infinity)
   end
 
-  def note(n, peer), do: send(peer.assigns.test, {:noted, n})
-  def crash, do: raise("crash")
-end
-
-defmodule Hermetic.TelemetryTest.Router do
-  use Hermetic.Router, contract: Hermetic.TelemetryTest.Contract, role: :server
-  call(:echo, Hermetic.TelemetryTest.Handlers, :echo)
-  call(:boom, Hermetic.TelemetryTest.Handlers, :boom)
-  call(:hold, Hermetic.TelemetryTest.Handlers, :hold, peer: true)
-  cast(:note, Hermetic.TelemetryTest.Handlers, :note, peer: true)
-  cast(:crash, Hermetic.TelemetryTest.Handlers, :crash)
+  @impl true
+  def handle_cast({:note, n}, peer) when n in 0..100, do: send(peer.assigns.test, {:noted, n})
+  def handle_cast(:crash, _peer), do: raise("crash")
 end
 
 defmodule Hermetic.TelemetryTest do
@@ -42,7 +24,7 @@ defmodule Hermetic.TelemetryTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.TelemetryTest.{Contract, Router}
+  alias Hermetic.TelemetryTest.Handler
 
   @moduletag :capture_log
 
@@ -62,8 +44,8 @@ defmodule Hermetic.TelemetryTest do
       id,
       @events,
       fn event, measurements, meta, _ ->
-        # This contract's connections only.
-        if meta.name == Contract.__hermetic__(:name),
+        # This protocol's connections only.
+        if meta.name == "telemetry_test",
           do: send(test, {:event, event, measurements, meta})
       end,
       nil
@@ -73,8 +55,8 @@ defmodule Hermetic.TelemetryTest do
 
     {:ok, l} =
       Hermetic.listen(
-        contract: Contract,
-        router: Router,
+        protocol: "telemetry_test",
+        handler: Handler,
         transport: :tcp,
         anyone: true,
         port: 0,
@@ -85,7 +67,7 @@ defmodule Hermetic.TelemetryTest do
 
     {:ok, c} =
       Hermetic.connect(
-        contract: Contract,
+        protocol: "telemetry_test",
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",
@@ -124,7 +106,7 @@ defmodule Hermetic.TelemetryTest do
              role: :client,
              # A client's connection has no id: the server gives one.
              id: nil,
-             shared: :all,
+             version: 1,
              message: :echo,
              telemetry_span_context: context
            } = start_meta

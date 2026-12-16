@@ -1,94 +1,16 @@
-defmodule Hermetic.Test.Whole.Contract do
-  @moduledoc false
-  # The contract the whole-connection tests speak: calls and casts both
-  # ways, each numbered by the test so its handler can say it ran.
-  use Hermetic.Contract, name: :whole
-
-  hello([id: {:string, max: 16}], from: :client)
-
-  call(
-    :ask,
-    [
-      n: :integer,
-      how: {:one_of, [:answer, :slow, :raise, :bad, :hang]},
-      ms: {:integer, min: 0, max: 20_000}
-    ],
-    from: :client,
-    reply: [echo: [n: :integer]]
-  )
-
-  call(
-    :ask_back,
-    [
-      n: :integer,
-      how: {:one_of, [:answer, :slow, :raise, :bad, :hang]},
-      ms: {:integer, min: 0, max: 20_000}
-    ],
-    from: :server,
-    reply: [echo: [n: :integer]]
-  )
-
-  call(:extra, [n: :integer], from: :client, reply: [echo: [n: :integer]])
-  cast(:note, [n: :integer, ms: {:integer, min: 0, max: 20_000}], from: :client)
-  cast(:tell, [n: :integer, ms: {:integer, min: 0, max: 20_000}], from: :server)
-  cast(:extra_note, [n: :integer], from: :client)
-end
-
-defmodule Hermetic.Test.Whole.ContractB do
-  @moduledoc false
-  # The same contract but for :extra and :extra_note, which take a field
-  # more: a client speaking this shares everything else with a server
-  # speaking Hermetic.Test.Whole.Contract.
-  use Hermetic.Contract, name: :whole
-
-  hello([id: {:string, max: 16}], from: :client)
-
-  call(
-    :ask,
-    [
-      n: :integer,
-      how: {:one_of, [:answer, :slow, :raise, :bad, :hang]},
-      ms: {:integer, min: 0, max: 20_000}
-    ],
-    from: :client,
-    reply: [echo: [n: :integer]]
-  )
-
-  call(
-    :ask_back,
-    [
-      n: :integer,
-      how: {:one_of, [:answer, :slow, :raise, :bad, :hang]},
-      ms: {:integer, min: 0, max: 20_000}
-    ],
-    from: :server,
-    reply: [echo: [n: :integer]]
-  )
-
-  call(:extra, [n: :integer, tag: {:string, max: 8}], from: :client, reply: [echo: [n: :integer]])
-  cast(:note, [n: :integer, ms: {:integer, min: 0, max: 20_000}], from: :client)
-  cast(:tell, [n: :integer, ms: {:integer, min: 0, max: 20_000}], from: :server)
-  cast(:extra_note, [n: :integer, tag: {:string, max: 8}], from: :client)
-end
-
 defmodule Hermetic.Test.Whole.Handlers do
   @moduledoc false
-  # Every handler writes down that it ran, first thing, in the test's
-  # table (`peer.assigns.tab`, a duplicate bag): {{:ran, n}, peer} for a
-  # call, {{:handled, n}, peer, order} for a cast.
+  # What the whole-connection tests speak, the protocol "whole": calls
+  # and casts both ways, each numbered by the test so its handler can say
+  # it ran. Every handler writes down that it ran, first thing, in the
+  # test's table (`peer.assigns.tab`, a duplicate bag): {{:ran, n}, peer}
+  # for a call, {{:handled, n}, peer, order} for a cast.
 
-  def ask(n, how, ms, peer), do: run(n, how, ms, peer)
-  def ask_back(n, how, ms, peer), do: run(n, how, ms, peer)
+  defguard ask?(n, how, ms)
+           when is_integer(n) and how in [:answer, :slow, :raise, :bad, :hang] and
+                  is_integer(ms) and ms in 0..20_000
 
-  def extra(n, peer), do: run(n, :answer, 0, peer)
-  def extra(n, _tag, peer), do: run(n, :answer, 0, peer)
-
-  def note(n, ms, peer), do: handle(n, ms, peer)
-  def tell(n, ms, peer), do: handle(n, ms, peer)
-  def extra_note(n, peer), do: handle(n, 0, peer)
-  def extra_note(n, _tag, peer), do: handle(n, 0, peer)
-
-  defp run(n, how, ms, peer) do
+  def run(n, how, ms, peer) do
     :ets.insert(peer.assigns.tab, {{:ran, n}, peer.pid})
 
     case how do
@@ -98,8 +20,9 @@ defmodule Hermetic.Test.Whole.Handlers do
       :raise ->
         raise "whole: a handler that raises"
 
+      # Not plain data: its caller is told :bad_reply.
       :bad ->
-        {:not_in_the_contract, n}
+        {:not_plain, n, self()}
 
       slow when slow in [:slow, :hang] ->
         Process.sleep(ms)
@@ -107,37 +30,46 @@ defmodule Hermetic.Test.Whole.Handlers do
     end
   end
 
-  defp handle(n, ms, peer) do
+  def handle(n, ms, peer) do
     :ets.insert(peer.assigns.tab, {{:handled, n}, peer.pid, System.unique_integer([:monotonic])})
     if ms > 0, do: Process.sleep(ms)
     :ok
   end
 end
 
-defmodule Hermetic.Test.Whole.ServerRouter do
+defmodule Hermetic.Test.Whole.Server do
   @moduledoc false
-  use Hermetic.Router, contract: Hermetic.Test.Whole.Contract, role: :server
+  # The listener's side of "whole". It understands :extra and
+  # :extra_note with one field, as version 1 of the protocol has them; a
+  # client that says them with a tag as well (as `ClientB`'s tests do) is
+  # told :not_understood.
+  @behaviour Hermetic.Handler
+  import Hermetic.Test.Whole.Handlers
 
-  call(:ask, Hermetic.Test.Whole.Handlers, :ask, peer: true)
-  call(:extra, Hermetic.Test.Whole.Handlers, :extra, peer: true)
-  cast(:note, Hermetic.Test.Whole.Handlers, :note, peer: true)
-  cast(:extra_note, Hermetic.Test.Whole.Handlers, :extra_note, peer: true)
+  @impl true
+  def handle_call({:ask, n, how, ms}, peer) when ask?(n, how, ms), do: run(n, how, ms, peer)
+  def handle_call({:extra, n}, peer) when is_integer(n), do: run(n, :answer, 0, peer)
+
+  @impl true
+  def handle_cast({:note, n, ms}, peer) when is_integer(n) and ms in 0..20_000,
+    do: handle(n, ms, peer)
+
+  def handle_cast({:extra_note, n}, peer) when is_integer(n), do: handle(n, 0, peer)
 end
 
-defmodule Hermetic.Test.Whole.ClientRouter do
+defmodule Hermetic.Test.Whole.Client do
   @moduledoc false
-  use Hermetic.Router, contract: Hermetic.Test.Whole.Contract, role: :client
+  # The dialing side of "whole".
+  @behaviour Hermetic.Handler
+  import Hermetic.Test.Whole.Handlers
 
-  call(:ask_back, Hermetic.Test.Whole.Handlers, :ask_back, peer: true)
-  cast(:tell, Hermetic.Test.Whole.Handlers, :tell, peer: true)
-end
+  @impl true
+  def handle_call({:ask_back, n, how, ms}, peer) when ask?(n, how, ms),
+    do: run(n, how, ms, peer)
 
-defmodule Hermetic.Test.Whole.ClientRouterB do
-  @moduledoc false
-  use Hermetic.Router, contract: Hermetic.Test.Whole.ContractB, role: :client
-
-  call(:ask_back, Hermetic.Test.Whole.Handlers, :ask_back, peer: true)
-  cast(:tell, Hermetic.Test.Whole.Handlers, :tell, peer: true)
+  @impl true
+  def handle_cast({:tell, n, ms}, peer) when is_integer(n) and ms in 0..20_000,
+    do: handle(n, ms, peer)
 end
 
 defmodule Hermetic.Test.Whole.Ledger do
@@ -153,7 +85,7 @@ defmodule Hermetic.Test.Whole.Ledger do
   upto, handled}` it put there itself when a `sync/2` said `:ok`.
   """
 
-  @never_sent [:disconnected, :busy, :not_shared, :refused, :no_route]
+  @never_sent [:disconnected, :busy, :not_understood, :refused]
   @errors [
     :timeout,
     :interrupted,
@@ -163,8 +95,7 @@ defmodule Hermetic.Test.Whole.Ledger do
     :raised,
     :bad_reply,
     :failed,
-    :no_route,
-    :not_shared
+    :not_understood
   ]
 
   def new, do: %{calls: %{}, casts: [], killed: MapSet.new()}
@@ -242,10 +173,13 @@ defmodule Hermetic.Test.Whole.Ledger do
           "#{what} said :raised, but its handler (#{c.how}) does not raise"
 
         {:error, :bad_reply} when c.how != :bad ->
-          "#{what} said :bad_reply, but its handler (#{c.how}) answers within the contract"
+          "#{what} said :bad_reply, but its handler (#{c.how}) answers plain data"
 
-        {:error, reason} when reason in [:failed, :refused, :no_route] ->
-          "#{what} said #{inspect(reason)}, which honest peers with full routers never say"
+        {:error, :not_understood} when c.how != :not_understood ->
+          "#{what} said :not_understood, but its handler has a clause for it"
+
+        {:error, reason} when reason in [:failed, :refused] ->
+          "#{what} said #{inspect(reason)}, which honest peers with handlers never say"
 
         {:error, reason} when reason in @errors ->
           nil
@@ -269,8 +203,18 @@ defmodule Hermetic.Test.Whole.Ledger do
   defp casts(ledger, events, handled) do
     sent = Enum.reverse(ledger.casts)
     by_n = Map.new(sent, &{&1.n, &1})
-    ok = Enum.filter(sent, &(&1.result == :ok))
+    # Taken by cast/2. One no clause of the other side's handler matches
+    # (`understood?: false`) is taken too, and then dropped there: it is
+    # acknowledged, and never handled.
+    taken = Enum.filter(sent, &(&1.result == :ok))
+    ok = Enum.filter(taken, &Map.get(&1, :understood?, true))
     ok_by_sender = Enum.group_by(ok, & &1.sender, & &1.n)
+    taken_by_sender = Enum.group_by(taken, & &1.sender, & &1.n)
+
+    dropped =
+      for c <- taken,
+          not Map.get(c, :understood?, true),
+          do: c.n
 
     positions =
       Map.new(ok_by_sender, fn {pid, ns} -> {pid, ns |> Enum.with_index() |> Map.new()} end)
@@ -299,6 +243,11 @@ defmodule Hermetic.Test.Whole.Ledger do
 
     unknown =
       for n <- handled_ns, not Map.has_key?(by_n, n), do: "cast #{n} was handled, never cast"
+
+    misunderstood =
+      for n <- dropped,
+          MapSet.member?(handled_set, n),
+          do: "cast #{n} was handled, but no clause of the other side's handler matches it"
 
     # Handled on one connection: in the order sent, none skipped. A
     # connection is the server peer: the one that handled it (casts from
@@ -339,7 +288,7 @@ defmodule Hermetic.Test.Whole.Ledger do
 
     back =
       Enum.flat_map(handed_by_sender, fn {pid, ns} ->
-        oks = MapSet.new(Map.get(ok_by_sender, pid, []))
+        oks = MapSet.new(Map.get(taken_by_sender, pid, []))
 
         [
           if(ns != Enum.sort(ns) or ns != Enum.uniq(ns),
@@ -367,7 +316,9 @@ defmodule Hermetic.Test.Whole.Ledger do
           do:
             "cast #{c.n} (#{c.dir}, by #{inspect(c.sender)}) was taken (:ok) and then neither handled nor handed back (L5)"
 
-    dupes ++ not_ok ++ unknown ++ order ++ back ++ vanished ++ syncs(events, ok_by_sender)
+    dupes ++
+      not_ok ++
+      unknown ++ misunderstood ++ order ++ back ++ vanished ++ syncs(events, ok_by_sender)
   end
 
   # After sync/2 said :ok, every cast sent before it was handled by then,

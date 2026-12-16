@@ -1,42 +1,30 @@
-defmodule Hermetic.Round3.Contract do
-  use Hermetic.Contract, name: :round3
-
-  hello([id: {:string, max: 32}], from: :client)
-
-  call(:hang, [], from: :client, reply: [done: []])
-  call(:slow, [ms: :integer, n: :integer], from: :client, reply: [slow: [n: :integer]])
-  cast(:note, [data: {:string, max: 600_000}], from: :client)
-  cast(:blob, [data: {:string, max: 600_000}], from: :server)
-end
-
-defmodule Hermetic.Round3.Handlers do
+defmodule Hermetic.Round3.ServerHandler do
   @moduledoc false
+  # The listener's side of the protocol "round3".
+  @behaviour Hermetic.Handler
 
   # Never answers; tells the test (or a collector) where it runs.
-  def hang(peer) do
+  @impl true
+  def handle_call(:hang, peer) do
     if pid = peer.assigns[:test], do: send(pid, {:hanging, self()})
     Process.sleep(:infinity)
   end
 
-  def slow(ms, n) do
+  def handle_call({:slow, ms, n}, _peer) when is_integer(ms) and is_integer(n) do
     Process.sleep(ms)
     {:slow, n}
   end
 
-  def note(_data, _peer), do: :ok
-  def blob(_data, _peer), do: :ok
+  @impl true
+  def handle_cast({:note, data}, _peer) when is_binary(data), do: :ok
 end
 
-defmodule Hermetic.Round3.ServerRouter do
-  use Hermetic.Router, contract: Hermetic.Round3.Contract, role: :server
-  call(:hang, Hermetic.Round3.Handlers, :hang, peer: true)
-  call(:slow, Hermetic.Round3.Handlers, :slow)
-  cast(:note, Hermetic.Round3.Handlers, :note, peer: true)
-end
+defmodule Hermetic.Round3.ClientHandler do
+  @moduledoc false
+  @behaviour Hermetic.Handler
 
-defmodule Hermetic.Round3.ClientRouter do
-  use Hermetic.Router, contract: Hermetic.Round3.Contract, role: :client
-  cast(:blob, Hermetic.Round3.Handlers, :blob, peer: true)
+  @impl true
+  def handle_cast({:blob, data}, _peer) when is_binary(data), do: :ok
 end
 
 defmodule Hermetic.Round3StressTest do
@@ -52,7 +40,7 @@ defmodule Hermetic.Round3StressTest do
   use ExUnit.Case, async: false
 
   alias Hermetic.Transport
-  alias Hermetic.Round3.{Contract, ServerRouter, ClientRouter}
+  alias Hermetic.Round3.{ServerHandler, ClientHandler}
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -65,14 +53,14 @@ defmodule Hermetic.Round3StressTest do
 
     extra ++
       [
-        contract: Contract,
-        router: ServerRouter,
+        protocol: "round3",
+        handler: ServerHandler,
         authenticate: fn hello -> {:ok, hello.id, %{test: test}} end
       ] ++ @fast_listener
   end
 
   defp client(extra),
-    do: extra ++ [contract: Contract, router: ClientRouter, hello: %{id: "c"}] ++ @fast
+    do: extra ++ [protocol: "round3", handler: ClientHandler, hello: %{id: "c"}] ++ @fast
 
   defp eventually(fun, tries \\ 100) do
     cond do
