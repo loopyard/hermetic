@@ -73,7 +73,10 @@ defmodule Hermetic.SimulationTest do
             :handed_back,
             :progress,
             :caller_died,
-            :frame_lost
+            :frame_lost,
+            {:parts, :call},
+            {:parts, :cast},
+            {:parts, :reply}
           ] do
         assert Map.get(totals, key, 0) > 0, "no run reached #{inspect(key)}: #{stats(results)}"
       end

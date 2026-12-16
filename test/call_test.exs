@@ -33,6 +33,8 @@ defmodule Hermetic.CallTest.ServerHandler do
   end
 
   def handle_call(:quick, _peer), do: :done
+  def handle_call({:size, bytes}, _peer) when is_binary(bytes), do: {:size, byte_size(bytes)}
+  def handle_call({:give, n}, _peer) when n in 0..1_000_000, do: :binary.copy("z", n)
 end
 
 defmodule Hermetic.CallTest do
@@ -597,6 +599,34 @@ defmodule Hermetic.CallTest do
 
       assert_receive {:telemetry, [:hermetic, :handler, :timeout], %{count: 1},
                       %{what: :call, message: :slow, role: :server}}
+    end
+  end
+
+  describe "a big message comes in parts (#47)" do
+    test "a call in parts is run once whole, and a call sent between its parts is answered first" do
+      {_l, port} = listen()
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "call", hello: %{id: "w"})
+      big = :binary.copy("x", 300_000)
+      :ok = Wire.send_parts(s, {:call, 0, {:size, big}, nil}, [{:call, 1, :quick, nil}])
+      assert {:ok, {:reply, 1, :done}} = answer(s)
+      assert {:ok, {:reply, 0, {:size, 300_000}}} = answer(s)
+    end
+
+    test "a reply of more than 64 KB comes as its length, then its parts" do
+      {_l, port} = listen()
+      {s, {:ready, 1}} = Wire.handshake(port, protocol: "call", hello: %{id: "w"})
+      :ok = Wire.send_term(s, {:call, 0, {:give, 200_000}, nil})
+      assert {:ok, {:reply, 0, n}} = answer(s)
+      bytes = parts(s, n)
+      assert :erlang.binary_to_term(bytes) == :binary.copy("z", 200_000)
+    end
+
+    defp parts(_s, 0), do: <<>>
+
+    defp parts(s, n) do
+      case answer(s) do
+        {:ok, {:part, part}} when byte_size(part) <= n -> part <> parts(s, n - byte_size(part))
+      end
     end
   end
 

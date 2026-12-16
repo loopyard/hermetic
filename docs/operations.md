@@ -205,6 +205,8 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 
 Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`.
 
+A big message does not hold up the small ones behind it. A call's message, a cast's message or a reply of more than 64 KB goes in parts of 64 KB, and the writer sends frames handed to it meanwhile between two parts, so a ping, an acknowledgement, a cancel or a small call waits for one part of a big message, not all of it (docs/wire.md, "A big message comes in parts"). A call whose caller stops waiting before its turn to be written is dropped, never sent.
+
 A big frame on a slow link is not a dead connection. Over TCP, TLS and `:local` the writer writes a frame 64 KB at a time, so `send_timeout` is spent on each 64 KB: no write, the frame's own or a heartbeat's after it, waits on more than one slice to drain. The reader counts bytes of a frame still on its way as heard, so `dead_after_ms` is how long nothing at all arrives, not how long a frame takes. A 96 MB frame on a 1 Mbit/s uplink takes over twelve minutes and stays up; a reader that stops reading is still cut off within `send_timeout`, and a link that goes silent within `dead_after_ms`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
 
 When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.
@@ -219,12 +221,12 @@ Each limit above bounds one thing a connection holds. Added up, with the default
 | The other side's calls being handled, as they came (`max_call_bytes`) | 16 MB |
 | This side's casts not yet acknowledged, kept as the frames they went as (`max_cast_bytes`) | 16 MB |
 | Frames waiting to be written: replies and acknowledgements go past `max_send_queue_bytes` up to twice it | 16 MB |
-| The frame being read, and the socket's buffer | 2 MB |
-| In all | about 66 MB |
+| The frame being read, a reply coming in parts, and the socket's buffer | 3 MB |
+| In all | about 67 MB |
 
 That counts frames as they are on the wire. A message decoded is usually about as big, often smaller (a big binary is shared, not copied), but a frame built to expand can decode to about 16 times its size (a list of empty lists), and that is the size it has in the process that handles it. So a peer that means harm can make each frame it is allowed to have waiting cost up to 16 times its bytes.
 
-With `max_frame_bytes: 96 MB`, as Loopyard's server has, the byte limits default to one frame each, so the same table is about 670 MB a connection before any expansion. Multiply by `max_peers` (1,000) for the most a listener could be made to hold, and set `max_peers`, `max_call_bytes` and `max_cast_bytes` so that product fits the machine. `max_peers_per_address` keeps one address from taking them all.
+With `max_frame_bytes: 96 MB`, as Loopyard's server has, the byte limits default to one frame each, so the same table is about 770 MB a connection before any expansion. Multiply by `max_peers` (1,000) for the most a listener could be made to hold, and set `max_peers`, `max_call_bytes` and `max_cast_bytes` so that product fits the machine. `max_peers_per_address` keeps one address from taking them all.
 
 Nothing bounds the whole listener yet, across its connections; see issue #48.
 

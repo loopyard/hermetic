@@ -40,7 +40,11 @@ defmodule Hermetic.Peer do
   #                        {:reply, ref, reply} | {:fail, ref, reason}
   #                        {:cast, seq, message}
   #                        (a message and a reply each as the bytes of
-  #                        its own term: Hermetic.Codec.frame/1)
+  #                        its own term: Hermetic.Codec.frame/1; one of
+  #                        more than 64 KB as its length, and then:)
+  #                        {:part, bytes}  (the next bytes of the oldest
+  #                        message coming in parts; other frames go
+  #                        between them: Hermetic.Peer.Writer)
   #                        {:ack, seq}
   #                        {:ping | :pong, sent, handled}
   #     server -> client   {:replaced, proof} (another connection took this identity;
@@ -248,7 +252,8 @@ defmodule Hermetic.Peer do
         handshake_timeout: opts.handshake_timeout,
         linger: @linger_ms,
         flush: @flush_ms,
-        big_frame: @big_frame
+        big_frame: @big_frame,
+        max_frame: opts.max_frame_bytes
       })
 
     Process.flag(:trap_exit, true)
@@ -345,13 +350,23 @@ defmodule Hermetic.Peer do
   defp fired(state, tag), do: %{state | timers: Map.delete(state.timers, tag)}
 
   # Handed to the writer, in the order made: the peer never writes to the
-  # socket itself.
-  defp effect({:send, _envelope, bytes}, %{writer: writer} = state) when writer != nil do
-    Writer.write(writer, bytes)
+  # socket itself. A call goes with when its caller stops waiting, past
+  # which the writer drops it rather than send it.
+  defp effect({:send, envelope, bytes}, %{writer: writer} = state) when writer != nil do
+    Writer.write(writer, bytes, deadline(envelope))
     state
   end
 
   defp effect({:send, _envelope, _bytes}, state), do: state
+
+  # A message in parts: the frame that says so, then the message.
+  defp effect({:send_parts, envelope, bytes, body}, %{writer: writer} = state)
+       when writer != nil do
+    Writer.parts(writer, bytes, body, deadline(envelope))
+    state
+  end
+
+  defp effect({:send_parts, _envelope, _bytes, _body}, state), do: state
 
   # Said to itself, so the connection ends after what is being handled.
   defp effect(:outbox_over, state) do
@@ -1260,6 +1275,11 @@ defmodule Hermetic.Peer do
       pid: self()
     }
   end
+
+  # When the caller of a call stops waiting, as the core worked out `left`
+  # from it a moment ago; nil for anything else.
+  defp deadline({:call, _ref, _message, left}) when is_integer(left), do: now() + left
+  defp deadline(_envelope), do: nil
 
   # The secret this connection was proven with, by its place in `secret:`.
   defp secret(state), do: Enum.at(Handshake.secrets(state.opts), state.secret || 0)

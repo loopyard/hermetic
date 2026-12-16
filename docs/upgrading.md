@@ -1,6 +1,25 @@
 # Upgrading
 
-For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first parts are what changed since revision 5 without changing the wire; then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part changes the wire of revision 5 before it is deployed anywhere; the parts after it are what changed since revision 5 without changing the wire; then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+
+## Big messages go in parts (a wire change, still revision 5)
+
+One big frame used to hold up everything behind it on its connection ([#47](https://github.com/loopyard/hermetic/issues/47)). Loopyard sends frames of up to 96 MB, and on a link of a few Mbit/s a call of a kilobyte behind one waited minutes and timed out, though it had never left; heartbeats, acknowledgements and cancels waited too. Now a call's message, a cast's message or a reply of more than 64 KB goes in parts of 64 KB, after a frame that says how long it is, and the frames made after it go between the parts. A small call behind a 6 MB cast on a 500 KB/s link is answered in a fraction of a second, where it used to time out after twelve.
+
+This changes what is on the wire, and the revision stays 5: no revision 5 build is deployed yet. Both ends move together. A build from before this change that is sent a message in parts closes the connection as `:not_an_envelope`; a build with it takes whole messages of any size from one without it. Deploy the server and its clients from the same Hermetic.
+
+Nothing to change in your code. What you may see:
+
+| Before | Now |
+|---|---|
+| A call behind a big message waited for all of it, and could time out without having left | It waits for one part of it, 64 KB |
+| A call whose caller timed out while it waited to be written was still sent, then cancelled | It is dropped by the writer, never sent; its caller is told `:timeout` at its time, as before |
+| A call of the other side's ran when its whole frame had come, and `call_handler_timeout:` counted from then | The same: a call in parts takes its slot and its bytes against `max_call_bytes:` when its frame comes, and its handler starts, with its deadline, when its last part does |
+| A cast arriving whole was handed to the inbox at once | A cast in parts, and any cast after it, is handed on once it is whole; `cast_handler_timeout:` counts from then |
+| `max_frame_bytes:` bounded a frame | It bounds a message, whether it comes whole or in parts; parts are 64 KB, so no frame on the wire after the handshake is bigger than that, but a reply or a message of 64 KB or less |
+| `bytes_in` and `bytes_out` in `Hermetic.info/1` counted frames | `bytes_out` counts a message in parts as its frame and its message; `bytes_in` counts the frames as they come, parts included |
+
+A receiver holds at most one message in parts at a time as it comes in, and the rest are counted where they would be counted whole: a cast in the window (`max_cast_bytes:`), a call in `max_call_bytes:`. So the memory a connection can be made to hold grows by at most one reply of `max_frame_bytes:` ([operations](operations.md#how-much-memory-a-connection-can-hold)).
 
 ## Big messages cost their own process (no wire change)
 

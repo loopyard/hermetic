@@ -43,7 +43,8 @@ defmodule Hermetic.PeerCoreTest do
         handshake_timeout: 10_000,
         linger: 1_000,
         flush: 500,
-        big_frame: 65_536
+        big_frame: 65_536,
+        max_frame: 1_048_576
       },
       Map.new(over)
     )
@@ -770,6 +771,204 @@ defmodule Hermetic.PeerCoreTest do
       {core, _} = Core.handle(core, data({:call, 2, {:grant, "h"}, nil}))
       {_, effects} = Core.handle(core, {:answer, 2, {:reply, 2, Codec.encode(:ok)}, nil})
       assert [{:reply, 2, :ok}] = sent(effects)
+    end
+  end
+
+  describe "a message in parts (#47)" do
+    # `bytes` of a message, as the frame that says it comes in parts and
+    # then its parts, 65,536 bytes each but the last, as the writer sends
+    # them.
+    defp in_parts(envelope, bytes) do
+      parts = for <<part::binary-size(65_536) <- bytes>>, do: part
+      rest = binary_part(bytes, length(parts) * 65_536, rem(byte_size(bytes), 65_536))
+      parts = if rest == <<>>, do: parts, else: parts ++ [rest]
+      [wire(envelope) | for(part <- parts, do: wire({:part, part}))]
+    end
+
+    defp wire(envelope), do: {:data, :erlang.term_to_binary(envelope), 0}
+
+    defp big(n \\ 200_000), do: {:note, :binary.copy("x", n)}
+
+    test "a call, a cast or a reply of more than 64 KB is said as its length, and handed over whole" do
+      client = up(:client, max_send_queue: 10_000_000, max_cast_bytes: 10_000_000)
+      bytes = Codec.encode(big())
+      n = byte_size(bytes)
+
+      {client, effects} = Core.handle(client, call(:a, big(), 1_000))
+
+      assert [{:send_parts, {:call, 0, ^n, 1_000} = head, frame, ^bytes}] =
+               for({:send_parts, _, _, _} = e <- effects, do: e)
+
+      assert frame == :erlang.term_to_binary(head)
+      size = byte_size(frame) + n
+      assert client.outbox.queued - byte_size(Codec.encode(:here)) == size
+
+      {client, effects} = Core.handle(client, cast(:b, big()))
+
+      assert [{:send_parts, {:cast, 1, ^n}, frame, ^bytes}] =
+               for({:send_parts, _, _, _} = e <- effects, do: e)
+
+      # What the window counts is the frame and the message.
+      assert client.sending.used == byte_size(frame) + n
+
+      # A message of 64 KB goes whole.
+      {_client, effects} = Core.handle(client, cast(:c, {:note, :binary.copy("x", 65_000)}))
+      assert [{:cast, 2, {:note, _}}] = sent(effects)
+
+      # A reply too.
+      {server, _} = Core.handle(up(:server), data({:call, 0, :give, nil}))
+
+      {_server, effects} =
+        Core.handle(server, {:answer, 0, {:reply, 0, Codec.encode(big())}, nil})
+
+      assert [{:send_parts, {:reply, 0, ^n}, _, ^bytes}] =
+               for({:send_parts, _, _, _} = e <- effects, do: e)
+    end
+
+    test "a message in parts is held to the other side's max_frame as a whole" do
+      client = %{up(:client) | their_frame: 150_000}
+      {_client, effects} = Core.handle(client, call(:a, big()))
+      assert replies(effects) == [{:a, {:error, {:invalid, :too_big}}}]
+      assert for({:send_parts, _, _, _} = e <- effects, do: e) == []
+    end
+
+    test "a call in parts takes its slot when its frame comes, and runs when its last part does" do
+      bytes = Codec.encode(big())
+      [head | parts] = in_parts({:call, 0, byte_size(bytes), 2_000}, bytes)
+      {server, effects} = Core.handle(up(:server, max_calls: 1), head)
+      assert for({:start_handler, _, _, _, _} = e <- effects, do: e) == []
+
+      # Its slot is taken: the next call is busy.
+      {server, effects} = Core.handle(server, data({:call, 1, :ping, nil}))
+      assert sent(effects) == [{:fail, 1, :busy}]
+
+      {server, effects} = go(server, parts)
+
+      assert [{:start_handler, 0, 0, :note, ^bytes}] =
+               for({:start_handler, _, _, _, _} = e <- effects, do: e)
+
+      assert {:start_timer, {:handler_timeout, 0}, 2_000} in effects
+      assert server.running_bytes == byte_size(elem(head, 1)) + byte_size(bytes)
+      assert :queue.is_empty(server.parts)
+    end
+
+    test "a call cancelled while its parts come is not run, and its slot is free" do
+      bytes = Codec.encode(big())
+      [head | parts] = in_parts({:call, 0, byte_size(bytes), nil}, bytes)
+      {server, _} = Core.handle(up(:server), head)
+      {server, effects} = Core.handle(server, data({:cancel, 0}))
+      refute Enum.any?(effects, &match?({:cancel_timer, _}, &1))
+      assert server.running_bytes == 0
+
+      {server, effects} = go(server, parts)
+      assert for({:start_handler, _, _, _, _} = e <- effects, do: e) == []
+      assert server.bodiless == %{}
+    end
+
+    test "a call turned away has its parts read and dropped" do
+      bytes = Codec.encode(big())
+      [head | parts] = in_parts({:call, 0, byte_size(bytes), nil}, bytes)
+      {server, effects} = Core.handle(up(:server, handler: nil), head)
+      assert sent(effects) == [{:fail, 0, :not_understood}]
+      {server, effects} = go(server, parts)
+      assert ended(effects) == []
+      assert :queue.is_empty(server.parts)
+    end
+
+    test "a cast in parts counts against the window from its frame, and the casts after it wait for it" do
+      bytes = Codec.encode(big())
+      [head | parts] = in_parts({:cast, 1, byte_size(bytes)}, bytes)
+      server = up(:server, max_cast_bytes: 300_000)
+      {server, effects} = Core.handle(server, head)
+      assert for({:inbox, _} = e <- effects, do: e) == []
+      assert server.receiving.used == byte_size(elem(head, 1)) + byte_size(bytes)
+
+      # Whole, and after it: held until it is whole.
+      {server, effects} = Core.handle(server, data({:cast, 2, {:note, "after"}}))
+      assert for({:inbox, _} = e <- effects, do: e) == []
+
+      # A heartbeat counts both: they have come.
+      {server, effects} = Core.handle(server, data({:ping, 2, 0}))
+      assert ended(effects) == []
+
+      {server, effects} = go(server, parts)
+
+      assert [{:inbox, {:cast, 1, ^bytes}}, {:inbox, {:cast, 2, _}}] =
+               for({:inbox, _} = e <- effects, do: e)
+
+      # Handled from when it was handed on: its clock, then the next's.
+      assert {:start_timer, {:cast_timeout, _}, 7_000} =
+               Enum.find(effects, &match?({:start_timer, {:cast_timeout, _}, _}, &1))
+
+      {_server, effects} = Core.handle(server, {:handled, 1, nil})
+      assert Enum.any?(effects, &match?({:start_timer, {:cast_timeout, _}, _}, &1))
+    end
+
+    test "a cast in parts past the byte window closes, as a whole one would" do
+      bytes = Codec.encode(big())
+      [head | _] = in_parts({:cast, 1, byte_size(bytes)}, bytes)
+      {_server, effects} = Core.handle(up(:server, max_cast_bytes: 100_000), head)
+      assert ended(effects) == [{:down, :overloaded}]
+    end
+
+    test "a reply in parts goes to its caller once whole; to one that timed out, nowhere" do
+      bytes = Codec.encode(big())
+      {client, _} = go(up(:client), [call(:a, :give, 1_000), call(:b, :give, 1_000)])
+      [head | parts] = in_parts({:reply, 0, byte_size(bytes)}, bytes)
+      {client, effects} = go(client, [head | Enum.drop(parts, -1)])
+      assert replies(effects) == []
+      {client, effects} = go(client, [List.last(parts)])
+      assert replies(effects) == [{:a, {:ok, big()}}]
+
+      [head | parts] = in_parts({:reply, 1, byte_size(bytes)}, bytes)
+      {client, _} = Core.handle(client, head)
+      {client, effects} = Core.handle(client, {:call_timeout, 1})
+      assert replies(effects) == [{:b, {:error, :timeout}}]
+      {_client, effects} = go(client, parts)
+      assert replies(effects) == []
+      assert ended(effects) == []
+    end
+
+    test "messages in parts come one after another, in the order said" do
+      one = Codec.encode(big(100_000))
+      two = Codec.encode({:other, :binary.copy("y", 100_000)})
+      [h1 | p1] = in_parts({:cast, 1, byte_size(one)}, one)
+      [h2 | p2] = in_parts({:cast, 2, byte_size(two)}, two)
+      server = up(:server, max_cast_bytes: 1_000_000)
+      {_server, effects} = go(server, [h1, h2 | p1 ++ p2])
+
+      assert [{:inbox, {:cast, 1, ^one}}, {:inbox, {:cast, 2, ^two}}] =
+               for({:inbox, _} = e <- effects, do: e)
+    end
+
+    test "what a receiver refuses of parts closes the connection" do
+      server = up(:server, max_cast_bytes: 10_000_000)
+      bytes = Codec.encode(big())
+      [head | [part | _]] = in_parts({:cast, 1, byte_size(bytes)}, bytes)
+
+      # A part of nothing, an empty one, one longer than what is left.
+      assert ended(elem(Core.handle(server, wire({:part, "x"})), 1)) ==
+               [{:down, :not_an_envelope}]
+
+      {open, _} = Core.handle(server, head)
+      assert ended(elem(Core.handle(open, wire({:part, ""})), 1)) == [{:down, :not_an_envelope}]
+      over = wire({:part, :binary.copy("x", byte_size(bytes) + 1)})
+      assert ended(elem(Core.handle(open, over), 1)) == [{:down, :not_an_envelope}]
+      assert ended(elem(Core.handle(open, part), 1)) == []
+
+      # A length that is no length; one past this side's max_frame.
+      for n <- [0, -1, 1.0] do
+        assert ended(elem(Core.handle(server, wire({:cast, 1, n})), 1)) ==
+                 [{:down, :not_an_envelope}]
+      end
+
+      assert ended(elem(Core.handle(server, wire({:cast, 1, 1_048_577})), 1)) ==
+               [{:down, :too_big}]
+
+      # More messages said to come in parts than may be at once.
+      calls = for ref <- 0..64, do: wire({:call, ref, 70_000, nil})
+      {_server, effects} = go(up(:server, max_calls: 100), calls)
+      assert ended(effects) == [{:down, :overloaded}]
     end
   end
 

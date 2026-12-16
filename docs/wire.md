@@ -71,6 +71,11 @@ two need not be configured alike. `max_hello_bytes` is not sent: during
 the handshake the only things of any size are the two hellos, so each
 must fit under 65,536 bytes unless both ends are known to take more.
 
+A message of more than 65,536 bytes does not go in one frame: its frame
+says how long it is, and the message follows in frames of its own, so
+that the frames after it don't wait for all of it (see "A big message
+comes in parts"). `max_frame_bytes` still bounds the whole message.
+
 What else closes a connection: there is no goodbye frame. A peer just
 closes the socket. It does so on a frame it refuses (see "What a
 receiver refuses"), on nothing heard for `dead_after_ms`, on a write that
@@ -294,7 +299,8 @@ ETF bytes of their own term, inside the frame that carries them (see
 "After the handshake"), and are decoded and checked on their own. Nothing else about a message is checked:
 which messages exist, what their fields are and how big each may be is
 for the application that receives them, clause by clause. How big a
-message may be in all is the frame's cap.
+message may be in all is the frame's cap, whether it comes in one frame
+or in parts.
 
 A receiver that has no clause for a message it was sent says so: see
 `:not_understood` under "A call carries its number and its deadline".
@@ -511,11 +517,12 @@ after `:here` without waiting.
 | Frame | From | Fields |
 |---|---|---|
 | `:here` | client | none; the first frame after `ready`, and only then |
-| `{:call, ref, message, left}` | either | `ref` the call's number; `message` the ETF bytes of the message, plain data; `left` milliseconds its caller still waits, or `nil` |
+| `{:call, ref, message, left}` | either | `ref` the call's number; `message` the ETF bytes of the message, plain data, or their length, an integer, when they come in parts; `left` milliseconds its caller still waits, or `nil` |
 | `{:cancel, ref}` | either | the caller of `ref` stopped waiting |
-| `{:reply, ref, reply}` | either | `reply` the ETF bytes of the reply, plain data |
+| `{:reply, ref, reply}` | either | `reply` the ETF bytes of the reply, plain data, or their length when they come in parts |
 | `{:fail, ref, reason}` | either | `reason` an atom (see "Reasons on the wire") |
-| `{:cast, seq, message}` | either | `seq` the cast's number; `message` the ETF bytes of the message, plain data |
+| `{:cast, seq, message}` | either | `seq` the cast's number; `message` the ETF bytes of the message, plain data, or their length when they come in parts |
+| `{:part, bytes}` | either | the next bytes, a binary of at least 1 byte, of the oldest message still coming in parts |
 | `{:ack, seq}` | either | every cast up to `seq` has been handled |
 | `{:ping, sent, handled}` | either | `sent` casts this side has sent on this connection; `handled` the highest of the other side's casts it has handled |
 | `{:pong, sent, handled}` | either | the answer to a ping, the same fields from the answering side |
@@ -534,6 +541,60 @@ nothing else on the connection is touched. The frame's cap, the 16
 levels and plain data hold of the message as they would of a term in
 the frame, and a cast's size is still the length of its whole frame.
 
+### A big message comes in parts
+
+A message, a reply or a cast's message whose bytes are more than 65,536
+is not put in its frame. Its length goes there instead, an integer
+where the binary would be, and its bytes follow in `{:part, bytes}`
+frames. Other frames go between the parts, so what waits behind a big
+message is at most one part of it, never the whole:
+
+```text
+{:cast, 7, 6000000}         cast 7's message is 6,000,000 bytes, in parts
+{:part, bytes}              its first 65,536 bytes
+{:ack, 12}                  any other frame can come between two parts
+{:call, 41, message, 5000}  a small call, whole: run as soon as it comes
+{:part, bytes}              the next 65,536 bytes of cast 7's message
+...                         and so on, to the last of the 6,000,000
+```
+
+A cast of 6 MB on a link of 500 KB/s takes twelve seconds. Sent in one
+frame, a call of a few bytes behind it waited all twelve, and its
+caller was told `:timeout` though the call had never left; heartbeats,
+acknowledgements and cancels waited too. In parts, the call waits for a
+part.
+
+What holds:
+
+- **Parts are of one message at a time, in order.** A part belongs to
+  the oldest message whose frame said it comes in parts and that is not
+  yet whole. A side may say a second message comes in parts before the
+  first is whole; its parts follow the first's last.
+- **Everything but the parts is read in the order it was written**, as
+  if each message had come whole where its frame came. A call in parts
+  takes its number, a handler's slot and its bytes against
+  `max_call_bytes` when its frame comes, and its handler starts, with
+  its deadline, when its last part comes. A cast in parts takes its
+  number and its bytes against the window when its frame comes, and is
+  handled once whole, in its turn: a cast after it waits for it. A
+  ping's `sent` counts it from its frame. A reply in parts goes to its
+  caller once whole; until then the call still waits, and can time out.
+- **A message in parts counts as its frame and its length together**:
+  the size the other side's `max_frame`, the byte window and
+  `max_call_bytes` hold it to.
+- **At most 64 messages are said to come in parts and not yet whole**,
+  each way. A sender with 64 under way holds the next, and every frame
+  after it, until one is whole.
+- **A part is 1 byte or more, and no more than the message still
+  needs.** Hermetic sends 65,536 bytes a part, and a message of 65,536
+  bytes or less whole; a receiver takes a message whole at any size up
+  to its `max_frame`, and parts of any size.
+
+A call or a cast in parts that is refused (`:busy`, `:refused`, no
+handler, a number said before) is answered as one that came whole, when
+its frame comes; its parts are read and dropped. A reply in parts to a
+call no one waits on any more is read and dropped once whole.
+
 ### A call carries its number and its deadline
 
 `ref` is an integer, and the numbers a side sends on one connection
@@ -543,7 +604,9 @@ The receiver runs a number at most once: one not above every number it
 has seen on this connection is answered `{:fail, ref, :refused}`.
 
 `left` is what is left of the caller's time, in whole milliseconds,
-when the call is sent. Hermetic never sends a call with nothing left.
+when the call is sent. Hermetic never sends a call with nothing left,
+nor one whose caller stopped waiting while it waited behind other
+frames to be written: such a call never left.
 The receiver stops the handler at `left` or at its own `call_timeout`
 (60 s), whichever comes first. It tells the caller `{:fail, ref,
 :timeout}` only when its own limit came first; at `left`, the caller
@@ -582,7 +645,8 @@ first two were answered: the call ran, and only its answer is lost.
 Each side said in the handshake the largest frame it reads, and a frame
 over it would close the connection. So the sender checks the length of
 each frame it is about to send, the ETF bytes without the 4-byte prefix,
-against what the other side said:
+against what the other side said; for a message in parts, the length of
+its frame and of the message together:
 
 | A frame over the other side's `max_frame` | The sender |
 |---|---|
@@ -601,8 +665,9 @@ connection as `:gap`.
 Each side said in the handshake how many casts, and how many bytes of
 them, it will hold unhandled. A cast's size is the length of its frame:
 the length prefix's value, the ETF bytes, not counting the 4 bytes of
-the prefix. A sender keeps within the smaller of the other side's window
-and its own limits:
+the prefix. A cast in parts counts its frame's length and its message's
+together, from when its frame is sent or read. A sender keeps within
+the smaller of the other side's window and its own limits:
 
 | Sender, before a cast of `size` bytes | Then |
 |---|---|
@@ -660,6 +725,9 @@ closes the connection as `:not_an_envelope`.
 | What arrives | What the receiver does |
 |---|---|
 | A frame over its `max_frame_bytes`, which a sender that keeps to this page never sends | closes |
+| A message in parts whose frame and length together are over its `max_frame_bytes` | closes (`:too_big`) |
+| A 65th message said to come in parts while 64 are not yet whole | closes (`:overloaded`) |
+| A part when no message is coming in parts, an empty one, or one longer than what the message still needs; a length that is not an integer of at least 1 | closes (`:not_an_envelope`) |
 | Bytes that are not one ETF term, a compressed term, or an atom it doesn't know in the envelope itself | closes (`:not_a_term`, `:compressed`) |
 | Any term not in the table above, a field of the wrong kind (a `ref` that is not an integer, a message or a reply that is not a binary, a `left` that is negative or not an integer or `nil`), `:here` again, `{:replaced, _}` sent to a server | closes (`:not_an_envelope`) |
 | A cast out of order, a heartbeat whose `sent` is wrong | closes (`:gap`) |
@@ -715,7 +783,7 @@ All byte strings are hex. Each is checked by `test/wire_doc_test.exs`.
 | `canonical.example` | `Hermetic.Canonical.encode/1` of the worked example |
 | `versions.example` | what the real client sends for `versions: [1, 2]` |
 | `revisions.example` | what this build says it speaks |
-| `frame.hello`, `frame.hello.later`, `frame.refused.handshake`, `frame.call`, `frame.cast` | `:erlang.term_to_binary/1`, and the same bytes made and taken by the real handshake and `Hermetic.Peer.Core` |
+| `frame.hello`, `frame.hello.later`, `frame.refused.handshake`, `frame.call`, `frame.cast`, `frame.cast.parts`, `frame.part` | `:erlang.term_to_binary/1`, and the same bytes made and taken by the real handshake, `Hermetic.Peer.Core` and its writer |
 | `hs.*` | case "tcp, one version" of `formal/handshake/vectors.json`, recomputed from the formulas above |
 | `tls.exporter.*` | a real TLS 1.3 connection through `Hermetic.Transport.TLS` |
 
@@ -756,6 +824,36 @@ On the wire it is preceded by its length, `00000025`. The first cast,
 ```
 
 This cast counts 27 bytes against the byte window.
+
+A cast whose message is 100,000 bytes goes in parts. Its frame, the
+first cast on the connection:
+
+```text
+83 68 03
+  77 04 63617374          cast
+  61 01                   seq 1
+  62 000186a0             the message's length, 100,000: it comes in parts
+```
+
+```vector frame.cast.parts
+83680377046361737461016200
+0186a0
+```
+
+It counts 100,016 bytes against the byte window, its frame's 16 and its
+message's 100,000. Two parts follow, of 65,536 bytes and of 34,464. A
+part of the three bytes `01 02 03`:
+
+```text
+83 68 02
+  77 04 70617274          part
+  6d 00000003 010203      the bytes
+```
+
+```vector frame.part
+836802770470617274
+6d00000003010203
+```
 
 The handshake, from `formal/handshake/vectors.json`, case "tcp, one
 version": both sides speaking revision `5` alone, protocol `demo`, both
@@ -826,15 +924,19 @@ bytes.
 6. **The other side's `max_frame`.** Never send a frame longer than the
    other side said it reads.
 7. **The cast window in frame bytes.** A cast's size is its ETF length
-   without the 4-byte prefix; numbers start at 1 on every connection;
-   acknowledge only what was handled; a ping's `sent` comes after the
-   casts it counts.
+   without the 4-byte prefix (in parts: its frame's and its message's);
+   numbers start at 1 on every connection; acknowledge only what was
+   handled; a ping's `sent` comes after the casts it counts.
 8. **`:here`, then numbered calls with a deadline.** `:here` first and
    once; call numbers that only grow; `left` in milliseconds or `nil`,
    never negative; answer every ping.
 9. **A message and a reply as bytes of their own.** Encode the term,
    then put the binary in the frame. A receiver decodes it alone, and
    one it can't decode fails that message, never the connection.
+10. **Big messages in parts, one at a time.** Its length in its frame,
+    then its parts, after any earlier message's; take everything else in
+    order as it comes, and run or hand on the message once whole. Take
+    whole messages of any size too.
 
 ## Where it is in the code
 
@@ -848,5 +950,6 @@ bytes.
 | Handshake frames read as bytes | `lib/hermetic/frame.ex` |
 | Handshake and proofs | `lib/hermetic/handshake.ex` |
 | Frames after the handshake | `lib/hermetic/peer/core.ex` |
+| Writing them, a message in parts a part at a time | `lib/hermetic/peer/writer.ex` |
 | Cast numbering, window, acknowledgements | `lib/hermetic/casts.ex` |
 | The handshake's model and vectors | `formal/handshake/` |
