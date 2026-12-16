@@ -1733,7 +1733,7 @@ defmodule Hermetic.HandshakeModelTest do
             host: "127.0.0.1",
             port: Hermetic.address(listener),
             hello: %{id: "c"}
-          ] ++ opts
+          ] ++ opts ++ if(Keyword.has_key?(opts, :identity), do: [server: "hq"], else: [])
         )
 
       peer_ref = Hermetic.watch(peer)
@@ -1783,6 +1783,18 @@ defmodule Hermetic.HandshakeModelTest do
       {:ok, real} = as_server.(context.hq)
       assert identity_up?(real, identity: context.shop)
       GenServer.stop(real)
+    end
+
+    test "identity_pinned_server (control tls-identity-nopin): a client takes only the server it names",
+         context do
+      # Another server under the same root, with a server certificate of
+      # its own: a client that means "hq" refuses it, and only one that
+      # takes any name (server: :any, the control) is served by it.
+      other = Hermetic.Authority.issue(context.authority, "branch", :server)
+      {:ok, listener} = identity_listen(identity: other)
+      refute identity_up?(listener, identity: context.shop, server: "hq")
+      assert identity_up?(listener, identity: context.shop, server: :any)
+      GenServer.stop(listener)
     end
   end
 end
