@@ -785,8 +785,6 @@ defmodule Hermetic.PeerCoreTest do
       [wire(envelope) | for(part <- parts, do: wire({:part, part}))]
     end
 
-    defp wire(envelope), do: {:data, :erlang.term_to_binary(envelope), 0}
-
     defp big(n \\ 200_000), do: {:note, :binary.copy("x", n)}
 
     test "a call, a cast or a reply of more than 64 KB is said as its length, and handed over whole" do

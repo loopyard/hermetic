@@ -71,7 +71,7 @@ defmodule Hermetic.Test.Wire do
           {{kind, n, byte_size(bytes)}, bytes}
       end
 
-    [first | rest] = for <<part::binary-size(size) <- bytes>>, do: part
+    [first | rest] = for <<part::binary-size(^size) <- bytes>>, do: part
     tail = binary_part(bytes, (length(rest) + 1) * size, rem(byte_size(bytes), size))
     rest = if tail == <<>>, do: rest, else: rest ++ [tail]
     :ok = :gen_tcp.send(s, :erlang.term_to_binary(head))
