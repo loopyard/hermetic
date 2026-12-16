@@ -1,8 +1,8 @@
 # Working on Hermetic
 
 Hermetic lets two Elixir applications that don't trust each other call, cast
-and watch the connection over a bad network, through a contract both sides
-share. It is two nodes talking. It is not clustering, not distributed
+and watch the connection over a bad network, each answering what it wrote
+a clause for. It is two nodes talking. It is not clustering, not distributed
 Erlang, and not RPC: a call ends as *never sent*, *answered*, or *unknown*,
 and the caller is told which.
 
@@ -23,7 +23,7 @@ when a module has no layer: a new module is given one there.
 
 | Layer | Modules | May call |
 |---|---|---|
-| Contract: what may be said | `Contract`, `Codec`, `Canonical`, `Router` | nothing of the others |
+| Said: what may be said | `Codec`, `Canonical`, `Handler` | nothing of the others |
 | Rules: what must happen | `Casts`, `Calls`, `Running`, `Outbox`, `Backoff`, `Listener.Registry`, `Listener.Admission`, `Frame` | nothing of ours at all |
 | Core: what a connection decides | `Peer.Core` | the rules, and `Codec` to ask what may be said |
 | Link: what carries frames | `Transport.*`, `Authority` | nothing of the others |

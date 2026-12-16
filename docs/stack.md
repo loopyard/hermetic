@@ -7,14 +7,13 @@ under it for one thing, and is tested on its own (see
 | layer | its job | module |
 |---|---|---|
 | peer | `call`, `cast`, `watch`: one GenServer per connection, with heartbeats, reconnects and limits | `Hermetic`, `Hermetic.Client`, `Hermetic.Peer` |
-| router | which function answers which message | `Hermetic.Router` |
-| contract | what may cross: every message, field and reply, with sizes, and a fingerprint of all of it | `Hermetic.Contract` |
-| codec | bytes to terms and back, refusing anything the contract doesn't describe; never makes an atom | `Hermetic.Codec` |
-| handshake | whether the two contracts match and what they share, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Handshake` |
+| handler | what a side understands: a module whose clauses answer calls and take casts; what no clause matches is not understood | `Hermetic.Handler` |
+| codec | bytes to terms and back, refusing anything that is not plain data; never makes an atom | `Hermetic.Codec` |
+| handshake | whether the two speak the same protocol and which version of it, who is who, and proof of the shared secret, tied to the connection under it | `Hermetic.Handshake` |
 | link | whole frames, in order, capped in size, from one end to the other | `Hermetic.Transport` (the behaviour), one module per link: `Hermetic.Transport.InMemory` (`:memory`), `.Local` (`:local`), `.TCP` (`:tcp`), `.TLS` (`:tls`) |
 
 The layers above the link are the same whatever the link is. A peer in
-the same BEAM goes through the same handshake, codec and contract as one
+the same BEAM goes through the same handshake, codec and handler as one
 across an ocean. What changes is the link, and what keeps it private.
 
 ## Links, by how much you trust what's between
@@ -26,13 +25,13 @@ and does less.
 release and you trust it, a function call is the fastest and simplest
 thing there is.
 
-**Same BEAM, through the contract: `transport: :memory`
+**Same BEAM, through a connection: `transport: :memory`
 (`Hermetic.Transport.InMemory`).** For when you
 want the boundary without the distance: a part that might move to its
 own machine later, or tests of the layers above the link with nothing in
 between to fail or wait on. Each end of a connection is a process;
 frames are binaries copied between them. This is a pinky promise: the
-two sides share a BEAM, so either can reach around the contract if it
+two sides share a BEAM, so either can reach around the connection if it
 wants (`:sys`, `:erlang.process_info`, a named process). Nothing stops
 it. Use it with code you trust. It reaches one node only: nodes in an
 Erlang cluster already trust each other completely, so between them use
@@ -41,8 +40,8 @@ Erlang's own messaging.
 **Same machine, separate programs: `transport: :local`
 (`Hermetic.Transport.Local`).** You trust the
 machine and the user account, but not the other program: it runs as its
-own OS process, can crash on its own, and reaches you only through the
-contract. The link is a Unix socket in a folder only its owner can open,
+own OS process, can crash on its own, and reaches you only through your
+handler. The link is a Unix socket in a folder only its owner can open,
 so the operating system decides who can reach it. Not encrypted;
 nothing leaves the machine. Add a `secret:` to prove which program
 answered.
@@ -75,15 +74,15 @@ socket; the handshake reads keying material from the TLS session to tie
 its proof to it (`Hermetic.Transport.binding/1`); nothing above notices.
 That's how a stronger link can be added later (mutual TLS, a
 WebSocket for networks that only carry HTTPS) without changing a
-contract, a router or a test above the link.
+handler or a test above the link.
 
 ## A link of your own
 
 A link is a module that implements the `Hermetic.Transport` behaviour,
 and `transport:` takes one as readily as it takes `:tcp`. Pass the same
 module to a listener and to a client, and the two peers run the whole
-stack over it: the handshake, the codec, the contract and the router
-never learn the difference. That is how a WebSocket link, for networks
+stack over it: the handshake, the codec and the handlers never learn
+the difference. That is how a WebSocket link, for networks
 that only carry HTTPS, can live outside this library.
 
 The callbacks deal in the link's own sockets: dial, listen, accept,

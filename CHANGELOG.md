@@ -4,6 +4,17 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md).
 
+### Handlers and versions: revision 5
+
+The wire changed. A revision 4 peer is refused `:handshake` by a revision 5 one, in either direction, and gets no call or cast through; both ends move together. Revision 5 has not run in production.
+
+- `Hermetic.Contract` and `Hermetic.Router` are deleted (#60). Each side gives `handler:`, a module with `handle_call(message, peer)`, `handle_cast(message, peer)` or both (`Hermetic.Handler`). A message no clause matches is answered `{:error, :not_understood}` (a call) or dropped (a cast), with a `[:hermetic, :refused]` event.
+- `protocol:` and `versions:` replace `contract:` and its fingerprint (#43). The hello says the protocol's name and the versions the client speaks; the server picks the highest in common, or refuses `:no_common_version` or `:wrong_protocol`. The handshake's proofs cover the name, both lists and the pick. The version is `peer.version` in a handler and `version:` in `Hermetic.info/1`.
+- Hermetic no longer checks a message's fields. It still bounds a frame, decodes safely, and lets only plain data through, at most 16 deep; a struct is not plain data. Types, sizes, reply shapes, hello fields and direction are for the handler's clauses to check. The whole list is in upgrading.
+- Gone with the contract: `{:error, :not_shared}`, `{:error, :no_route}`, the field reasons of `{:invalid, _}` (only `:not_plain` and `:too_big` remain), fingerprints and their pin tests, generated types, `Hermetic.Codec.valid?/2`.
+- Not done from #43: the handshake's own revision is still not negotiated (one revision, the other refused), there are no capability bits, a refused old peer is not told what to upgrade to, and `max_frame_bytes` is not announced in the handshake.
+- Proofs: the Tamarin model is of revision 5, with new lemmas that neither side ends on a lower version than the two lists allow. The Lean laws about contract shapes are deleted with the code they were about; the law that the plain-data check never raises stays. The TLA+ models are unchanged.
+
 ### The wire: revision 2 to 4
 
 Both ends move together. A peer on another revision is refused at the hello.
@@ -21,7 +32,7 @@ Both ends move together. A peer on another revision is refused at the hello.
 
 ### Calls and handlers
 
-- A call says whether it left: `:disconnected`, `:busy` and `:not_shared` were never sent; `:timeout` and `:interrupted` may have run.
+- A call says whether it left: `:disconnected` and `:busy` were never sent; `:timeout` and `:interrupted` may have run.
 - A late call or cast is never sent.
 - Handlers have deadlines: a call's handler stops at its caller's deadline or `call_timeout:`; a cast's handler past `cast_timeout:` closes the connection as `:stuck`.
 - A caller waiting when its peer stops is answered `:interrupted`.
@@ -66,7 +77,7 @@ Each renamed or changed function, with what to write instead, is in upgrading.
 - A bad timeout to `call/3`, `cast/3` or `sync/2` raises `ArgumentError`.
 - A call the other side turns away at its `max_calls` is `{:error, {:remote, :busy}}`; `{:error, :busy}` is only this side's, and means nothing was sent. The frame is unchanged.
 - `stop/1` exits when the process crashed while stopping, instead of answering `:ok`.
-- The docs publish only the modules an application calls or configures, in groups; the rest are `@moduledoc false`. `Hermetic` and `Hermetic.Contract` have doctests.
+- The docs publish only the modules an application calls or configures, in groups; the rest are `@moduledoc false`. `Hermetic` has doctests.
 
 ### Package
 

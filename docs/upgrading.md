@@ -1,10 +1,110 @@
-# Upgrading to handshake revision 4
+# Upgrading
 
-For whoever moves an application from an older Hermetic to this one. It was written for Loopyard, which pinned commit `07da4c6` (revision 2), and says what changes for an application like it.
+For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part is the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+
+## Revision 4 to 5: handlers and versions
+
+The contract is gone. In its place each side has a callback module, and the two agree on a protocol's name and a version number in the handshake. This changes the wire, so both ends move together: a revision 4 peer that dials a revision 5 listener is refused `:handshake`, and so is a revision 5 client that dials a revision 4 listener. Neither gets a call or a cast through, and a refused client keeps dialing at its backoff. Deploy the server and its clients in one step, and expect clients not yet updated to log the refusal until they are.
+
+### 1. Delete the contract and the routers, and write a handler
+
+A handler is a module with `handle_call/2`, `handle_cast/2` or both. Each takes the message as it was sent and the peer.
+
+```elixir
+# Before
+defmodule Shop.Protocol do
+  use Hermetic.Contract
+  hello [shop: {:string, max: 32}], from: :client
+  call :charge, [card: {:string, max: 19}, cents: {:integer, min: 1, max: 50_000}],
+    from: :client, reply: [approved: [balance: :integer], declined: [reason: :atom]]
+end
+
+defmodule Shop.Router do
+  use Hermetic.Router, contract: Shop.Protocol, role: :server
+  call :charge, Shop.Cards, :charge, peer: true
+end
+
+# After
+defmodule Shop.Handler do
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_call({:charge, card, cents}, peer)
+      when is_binary(card) and byte_size(card) <= 19 and cents in 1..50_000 do
+    Shop.Cards.charge(card, cents, peer)
+  end
+end
+```
+
+What `handle_call/2` returns is the reply: the caller gets `{:ok, reply}`. What `handle_cast/2` returns is ignored. There is no state kept for a connection between messages; what a handler needs to know about the peer is in `peer.id`, `peer.hello`, `peer.assigns` and `peer.version`. Each message still runs in a process of its own, under `max_calls`, the cast window and the handler deadlines, as before.
+
+A message no clause matches is "not understood": a call is answered `{:error, :not_understood}` and a cast is dropped, with a `[:hermetic, :refused]` event either way. Only a missing clause of `handle_call/2` or `handle_cast/2` itself counts. A `FunctionClauseError` raised deeper, in a function the handler calls, is a handler that failed, as any other raise is (`{:error, :raised}`). So do not write a catch-all clause unless you mean to answer everything.
+
+### 2. Change the options
+
+| Old | New |
+|---|---|
+| `contract: Shop.Protocol` | `protocol: "shop"`, a name of 1 to 255 bytes (an atom is taken as its name), and `versions: [1]`, the versions this side speaks: 1 to 32 different whole numbers from 1 to 2,147,483,647. `versions:` defaults to `[1]` |
+| `router: Shop.Router` | `handler: Shop.Handler` |
+
+`contract:` and `router:` are refused at start, and the error names the new option. A side that only calls and casts, and answers nothing, needs no `handler:`.
+
+The two sides must say the same `protocol:`. The server picks the highest version both speak, and both ends prove they saw the same name, the same two lists and the same pick, so nobody between them can move a connection to a lower version than the two would have chosen. The version reaches the handler as `peer.version` and `Hermetic.info/1` as `version:`.
+
+| A client sees | When |
+|---|---|
+| `:wrong_protocol` | the listener's `protocol:` is another name |
+| `:no_common_version` | the two lists share no number |
+| `:handshake` | the other end is on another handshake revision |
+
+### 3. Check in your clauses what the contract checked for you
+
+This is what the change costs. The contract checked every message on both sides before your code saw it. Now Hermetic checks only this:
+
+- a frame is at most `max_frame_bytes:`, and a hello at most `max_hello_bytes:`;
+- it decodes safely: no new atoms are made, and no function, pid, port or reference is let through;
+- a message, a reply and a hello are plain data: numbers, binaries, atoms, lists, tuples and maps of them, at most 16 deep. A struct is not plain data: turn it into a map before sending it.
+
+Everything else is yours to check, in the guards and bodies of your clauses:
+
+| The contract did | Now |
+|---|---|
+| Refused a message whose name it did not list | A message no clause matches is `:not_understood`. Any atom the receiving BEAM already knows can arrive |
+| Checked each field's type: integer, string, boolean, `one_of`, list, map, tuple | Not checked. Guard on it |
+| Bounded a string's or binary's bytes, a list's or map's items, an integer's range (64 bits by default) | Not bounded, short of the frame. Guard on `byte_size/1`, `length/1`, a range |
+| Checked a string was valid UTF-8 | Not checked. `String.valid?/1` where it matters |
+| Checked a reply against the shapes the call allowed, on both sides | Only that it is plain data: a handler that returns a pid or a struct fails the call as `:bad_reply`. The caller must check what it gets |
+| Checked the hello's fields before `authenticate:` ran | Only that it is a map of plain data. `authenticate:` must match on what it reads, and refuse what it does not expect |
+| Refused a message sent in the wrong direction (`from:`) | Each side understands what its own handler has clauses for |
+| Refused a call or cast before sending when the other side's contract lacked it (`{:error, :not_shared}`) | Gone. It is sent, and the other side answers `:not_understood`. Branch on `peer.version` or `Hermetic.info/1`'s `version:` to know beforehand |
+| Checked an outgoing message against the contract (`{:error, {:invalid, reason}}`) | Only `{:invalid, :not_plain}` and `{:invalid, :too_big}` remain |
+| Compared fingerprints, so two builds of one contract that differed anywhere were told apart | The version number is what you say it is. Change the meaning of a message without a new number and nothing notices |
+| Generated types for messages and replies, and checked at compile time that a router's functions existed | Gone. `@impl true` and the compiler's checks on your clauses are what is left |
+| Pin tests on a contract's fingerprint | Gone, with `Hermetic.Contract.fingerprint/1` |
+
+### 4. Change what you match on
+
+| Old | New |
+|---|---|
+| `{:error, :no_route}` | `{:error, :not_understood}` |
+| `{:error, :not_shared}` | gone; see above |
+| `{:error, {:invalid, reason}}` with a field's reason | `{:invalid, :not_plain}` or `{:invalid, :too_big}` |
+| `Hermetic.info/1`: `contract:`, `shared:` | `protocol:`, `version:` |
+| Telemetry metadata `:shared` | `:version` |
+| `[:hermetic, :refused]` reasons | `:not_plain`, `:not_understood`, `:no_handler` |
+| `Hermetic.Contract`, `Hermetic.Router`, `Hermetic.Codec.valid?/2` | deleted |
+
+### 5. Changing the protocol later
+
+Adding a message needs no new version: write the clause, and an older peer answers `:not_understood`. Changing what a message means does: add a number to `versions:` on both sides, branch on `peer.version`, and drop the old number once nothing speaks it. More in [evolving](evolving.md).
+
+To find Loopyard's uses: `Hermetic.Contract`, `Hermetic.Router`, `contract:`, `router:`, `:no_route`, `:not_shared`, `shared:`, `fingerprint(`, and any type from a generated contract.
+
+# From revision 2 to 4
 
 ## Both ends move together
 
-The handshake's revision is 4. A peer on any other revision is refused at the hello with `:handshake`, and a client so refused keeps dialing at its backoff. Nothing else gets through: no call, no cast, not even a message telling it that it is out of date.
+The handshake's revision was 4 at the end of this move (it is 5 now, above). A peer on any other revision is refused at the hello with `:handshake`, and a client so refused keeps dialing at its backoff. Nothing else gets through: no call, no cast, not even a message telling it that it is out of date.
 
 So an application that tells old clients to update *over Hermetic* can no longer do that across this change. Loopyard's server casts `{:unwelcome, version}` to a runner it finds too old; a runner still on revision 2 will never hear it. Before deploying the server, decide how a machine with an old runner finds out. Its log will say the handshake was refused, over and over.
 
@@ -59,8 +159,8 @@ Loopyard makes no calls today. For when it does:
 
 | Answer | The handler |
 |---|---|
-| `{:error, :disconnected}`, `:busy`, `:not_shared`, `{:invalid, _}` | did not run: nothing was sent |
-| `{:error, :refused}`, `{:remote, :busy}`, `:no_route` | did not run: the other side turned it away |
+| `{:error, :disconnected}`, `:busy`, `{:invalid, _}` | did not run: nothing was sent |
+| `{:error, :refused}`, `{:remote, :busy}`, `:not_understood` | did not run: the other side turned it away |
 | `{:error, :timeout}`, `:interrupted` | may have run |
 | `{:error, :raised}`, `:bad_reply` | ran, and failed |
 
@@ -85,7 +185,7 @@ Limits and what happens at each are in [operations](operations.md).
 
 ## After revision 4: API changes (no wire change)
 
-These change what an application writes, not what goes on the wire: a peer with them talks to one without them, both at handshake revision 4. Each row is old → new.
+These change what an application writes, not what goes on the wire: a peer with them talked to one without them, both at handshake revision 4. Each row is old → new.
 
 | Old | New | Why |
 |---|---|---|

@@ -9,32 +9,12 @@
 
 Mix.install([{:hermetic, path: Path.expand("..", __DIR__)}])
 
-defmodule Coffee.Protocol do
-  # Both sides hold this, unchanged. In real life it lives in a package
-  # both depend on, so there is only ever one copy.
-  use Hermetic.Contract
-
-  # Which shop is calling. Checked before headquarters looks at it.
-  hello [shop: {:string, max: 32}], from: :client
-
-  call :charge, [card: {:string, max: 19}, cents: {:integer, min: 1, max: 50_000}],
-    from: :client,
-    reply: [
-      approved: [balance: :integer],
-      declined: [reason: {:one_of, [:no_such_card, :not_enough]}]
-    ]
-
-  cast :price, [item: {:string, max: 32}, cents: {:integer, min: 0, max: 10_000}],
-    from: :server
-end
-
 defmodule Coffee.GiftCards do
   use Agent
 
   def start_link(_),
     do: Agent.start_link(fn -> %{"6012 0000 0000 0042" => 2_000} end, name: __MODULE__)
 
-  # Answers a call. `peer` because the route says `peer: true`.
   def charge(card, cents, peer) do
     IO.puts("  headquarters: #{peer.id} charges #{money(cents)} to #{card}")
 
@@ -53,18 +33,27 @@ defmodule Coffee.GiftCards do
 end
 
 defmodule Coffee.Headquarters do
-  use Hermetic.Router, contract: Coffee.Protocol, role: :server
-  call :charge, Coffee.GiftCards, :charge, peer: true
-end
+  # What headquarters understands. The guards are the checks: a message
+  # no clause matches is answered {:error, :not_understood}, and nothing
+  # of headquarters' runs for it.
+  @behaviour Hermetic.Handler
 
-defmodule Coffee.Menu do
-  # Answers a cast from headquarters. The shop's own assigns say whom to tell.
-  def price(item, cents, peer), do: send(peer.assigns.till, {:price, item, cents})
+  @impl true
+  def handle_call({:charge, card, cents}, peer)
+      when is_binary(card) and byte_size(card) <= 19 and cents in 1..50_000 do
+    Coffee.GiftCards.charge(card, cents, peer)
+  end
 end
 
 defmodule Coffee.Shop do
-  use Hermetic.Router, contract: Coffee.Protocol, role: :client
-  cast :price, Coffee.Menu, :price, peer: true
+  # What the shop understands from headquarters. Its own assigns say
+  # whom to tell.
+  @behaviour Hermetic.Handler
+
+  @impl true
+  def handle_cast({:price, item, cents}, peer) when is_binary(item) and cents in 0..10_000 do
+    send(peer.assigns.till, {:price, item, cents})
+  end
 end
 
 # Where the secret comes from. Each side names where to read it; it is
@@ -78,12 +67,18 @@ System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
       Coffee.GiftCards,
       {Hermetic.Listener,
        name: Coffee.Shops,
-       contract: Coffee.Protocol,
-       router: Coffee.Headquarters,
+       protocol: "coffee",
+       versions: [1],
+       handler: Coffee.Headquarters,
        port: 4100,
        ip: "127.0.0.1",
        secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
-       authenticate: fn hello -> {:ok, hello.shop} end}
+       # Which shop is calling. The hello is plain data and nothing more
+       # until this has looked at it.
+       authenticate: fn
+         %{shop: shop} when is_binary(shop) and byte_size(shop) <= 32 -> {:ok, shop}
+         _ -> {:error, :unauthorized}
+       end}
     ],
     strategy: :one_for_one
   )
@@ -94,8 +89,9 @@ System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
     [
       {Hermetic.Client,
        name: Coffee.HQ,
-       contract: Coffee.Protocol,
-       router: Coffee.Shop,
+       protocol: "coffee",
+       versions: [1],
+       handler: Coffee.Shop,
        host: "127.0.0.1",
        port: 4100,
        secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
@@ -114,6 +110,7 @@ card = "6012 0000 0000 0042"
 IO.puts("shop: a latte, $4.50: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 450}))}")
 IO.puts("shop: a bag of beans, $18: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 1_800}))}")
 IO.puts("shop: a card nobody issued: #{inspect(Hermetic.call(Coffee.HQ, {:charge, "1234", 450}))}")
+IO.puts("shop: a refund, which nobody wrote: #{inspect(Hermetic.call(Coffee.HQ, {:refund, card, 450}))}")
 
 IO.puts("headquarters: lattes are $5.25 from now on")
 {:ok, 1} = Hermetic.broadcast(Coffee.Shops, {:price, "latte", 525})

@@ -20,7 +20,7 @@ run all of them before merging to `main`.
 | Models | `formal/tla/run.sh` (about 35 minutes; `run.sh Casts` for one family; `JAVA=...` picks the Java) | Java |
 | Handshake | `formal/handshake/run.sh` (about 25 minutes; name a mode to run one) | `tamarin-prover` 1.12.0 |
 | Example | `elixir examples/coffee.exs` | |
-| Fuzz, longer | `FUZZ_RUNS=1000 mix test test/fuzz_test.exs test/shapes_attack_test.exs` | |
+| Fuzz, longer | `FUZZ_RUNS=1000 mix test test/fuzz_test.exs` | |
 
 Elixir 1.20 on OTP 29. If the `erl` on your PATH is another one, put the
 right one first (`export PATH=/opt/homebrew/bin:$PATH` on a Homebrew Mac,
