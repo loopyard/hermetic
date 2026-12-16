@@ -30,6 +30,7 @@ defmodule Hermetic.LayersTest do
     Hermetic.Casts,
     Hermetic.Frame,
     Hermetic.Listener.Admission,
+    Hermetic.Listener.Addresses,
     Hermetic.Listener.Registry,
     Hermetic.Outbox,
     Hermetic.Running

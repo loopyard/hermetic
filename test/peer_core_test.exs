@@ -21,6 +21,7 @@ defmodule Hermetic.PeerCoreTest do
         rand: :rand.seed_s(:exsss, {1, 2, 3}),
         max_waiting: 10,
         max_calls: 2,
+        max_call_bytes: 1_000_000,
         max_casts: 4,
         max_cast_bytes: 10_000,
         max_send_queue: 10_000,
@@ -112,7 +113,7 @@ defmodule Hermetic.PeerCoreTest do
                {:telemetry, :connection, meta, [:up, nil]}
              ] = effects
 
-      assert meta == %{name: "demo", role: :client, id: nil, version: 1}
+      assert meta == %{name: "demo", role: :client, id: nil, version: 1, up_at: 7}
       assert Core.phase(core) == :up
       assert core.up_at == 7
       assert core.conn == 1
@@ -131,8 +132,11 @@ defmodule Hermetic.PeerCoreTest do
       {core, effects} = Core.handle(core, {:not_connected, :econnrefused})
 
       assert [{:log, :debug, "hermetic: demo: could not connect: :econnrefused"}, timer] = effects
-      assert {:start_timer, :connect, 100} = timer
+      # Even the first wait is spread, from min to twice it.
+      assert {:start_timer, :connect, first} = timer
+      assert first in 100..200
       assert core.attempt == 1
+      assert %{failed_dials: 1, dial_error: :econnrefused} = Core.info(core, 0)
       assert Core.phase(core) == :backing_off
 
       {core, effects} = Core.handle(core, :connect)
@@ -142,8 +146,21 @@ defmodule Hermetic.PeerCoreTest do
       assert {^core, []} = Core.handle(core, :connect)
 
       {core, [_, {:start_timer, :connect, wait}]} = Core.handle(core, {:not_connected, :nxdomain})
-      assert wait in 100..200
+      assert wait in 100..400
       assert core.attempt == 2
+    end
+
+    test "clients that lost a server at once do not all dial again after the same wait" do
+      firsts =
+        for seed <- 1..50 do
+          core = Core.new(%{config(:client, []) | rand: :rand.seed_s(:exsss, seed)})
+          {core, _} = Core.handle(core, :start)
+          {_, [_, {:start_timer, :connect, wait}]} = Core.handle(core, {:not_connected, :closed})
+          wait
+        end
+
+      assert Enum.all?(firsts, &(&1 in 100..200))
+      assert length(Enum.uniq(firsts)) > 10
     end
 
     test "a client turned away as replaced stops dialing, and its watchers hear" do
@@ -243,11 +260,21 @@ defmodule Hermetic.PeerCoreTest do
                  [{:reply, {:a, :tag}, {:error, {:invalid, :not_plain}}}]
       end
 
+      # Turned away busy, and :telemetry is told at which limit.
       {full, _} = go(up(:client, max_waiting: 1), [call(:a, {:grant, "h"})])
-      assert never.(full, call(:b, {:grant, "h"})) == [{:reply, {:b, :tag}, {:error, :busy}}]
+
+      assert [
+               {:reply, {:b, :tag}, {:error, :busy}},
+               {:telemetry, :busy, _, [:call, :max_waiting]}
+             ] =
+               never.(full, call(:b, {:grant, "h"}))
 
       {queued, _} = go(up(:client, max_send_queue: 10), [call(:a, {:grant, "h"})])
-      assert never.(queued, call(:b, {:grant, "h"})) == [{:reply, {:b, :tag}, {:error, :busy}}]
+
+      assert [
+               {:reply, {:b, :tag}, {:error, :busy}},
+               {:telemetry, :busy, _, [:call, :max_send_queue_bytes]}
+             ] = never.(queued, call(:b, {:grant, "h"}))
     end
 
     test "is answered once: its timer and monitor go, and a second answer finds nothing" do
@@ -328,7 +355,34 @@ defmodule Hermetic.PeerCoreTest do
 
       # At max_calls: busy, and nothing is started.
       {_, effects} = Core.handle(core, data({:call, 2, {:grant, "h"}, nil}))
-      assert [{:send, {:fail, 2, :busy}, _}, {:read_next, false}] = effects
+
+      assert [
+               {:send, {:fail, 2, :busy}, _},
+               {:telemetry, :busy, _, [:call_in, :max_calls]},
+               {:read_next, false}
+             ] = effects
+    end
+
+    test "is answered busy past max_call_bytes, and its bytes are let go as it ends" do
+      frame = fn ref -> data({:call, ref, {:grant, String.duplicate("h", 40)}, nil}) end
+      size = byte_size(elem(frame.(0), 1))
+      core = up(:server, max_calls: 10, max_call_bytes: 2 * size)
+
+      {core, _} = go(core, [frame.(0), frame.(1)])
+      assert Core.info(core, 0).running_bytes == 2 * size
+
+      {_, effects} = Core.handle(core, frame.(2))
+
+      assert [
+               {:send, {:fail, 2, :busy}, _},
+               {:telemetry, :busy, _, [:call_in, :max_call_bytes]},
+               {:read_next, false}
+             ] = effects
+
+      # One answers, one is cancelled: nothing is held.
+      {core, _} = Core.handle(core, {:answer, 0, {:reply, 0, :ok}, nil})
+      {core, _} = Core.handle(core, data({:cancel, 1}))
+      assert %{running: 0, running_bytes: 0} = Core.info(core, 0)
     end
 
     test "is answered when its handler answers: once" do
@@ -495,13 +549,18 @@ defmodule Hermetic.PeerCoreTest do
                Core.handle(core, {:gone, {:sync, 0}})
 
       assert gone.syncs == %{}
-      assert {_, [{:reply, _, {:error, :busy}}]} = Core.handle(core, sync(:t, 500))
+
+      assert {_, [{:reply, _, {:error, :busy}}, {:telemetry, :busy, _, [:sync, :max_waiting]}]} =
+               Core.handle(core, sync(:t, 500))
+
       assert {_, [{:reply, _, {:error, :timeout}}]} = Core.handle(gone, sync(:t, 0))
     end
 
     test "are refused past the window, and one too big for it could never be sent" do
       {core, _} = go(up(:client, max_casts: 1), [cast(:a, {:note, "one"})])
-      assert {_, [{:reply, _, {:error, :busy}}]} = Core.handle(core, cast(:a, {:note, "two"}))
+
+      assert {_, [{:reply, _, {:error, :busy}}, {:telemetry, :busy, _, [:cast, :cast_window]}]} =
+               Core.handle(core, cast(:a, {:note, "two"}))
 
       assert {_, [{:reply, _, {:error, {:invalid, :too_big}}}]} =
                Core.handle(up(:client, max_cast_bytes: 10), cast(:a, {:note, "one"}))
@@ -570,8 +629,19 @@ defmodule Hermetic.PeerCoreTest do
   describe "liveness" do
     test "each heartbeat is timed again and pings with what was sent and handled" do
       {core, _} = go(up(:client), [cast(:a, {:note, "one"})])
-      {_, effects} = Core.handle(core, {:heartbeat, 100})
-      assert [{:start_timer, :heartbeat, 100}, {:send, {:ping, 1, 0}, _}] = effects
+      {core, effects} = Core.handle(core, {:heartbeat, 100})
+
+      assert [
+               {:start_timer, :heartbeat, 100},
+               {:send, {:ping, 1, 0}, _},
+               {:telemetry, :stats, _, [%{unacknowledged: 1, send_queue: queued}]}
+             ] = effects
+
+      assert queued > 0
+
+      # Its pong, 30 ms on, is the round trip.
+      {core, _} = Core.handle(core, data({:pong, 0, 0}, 130))
+      assert %{rtt_ms: 30, quiet_ms: 0} = Core.info(core, 130)
 
       # Before it is up there is only the timer.
       {core, _} = Core.handle(new(:client), :start)
@@ -1155,6 +1225,59 @@ defmodule Hermetic.PeerCoreTest do
       {core, _} = Core.handle(core, {:written, queue})
       assert Core.info(core, 40).send_queue == 0
       assert sent([]) == []
+    end
+
+    test "info says what the connection holds, and how its life has gone" do
+      {core, _} = go(up(:client), [cast(:a, {:note, "one"}), data({:cast, 1, {:note, "x"}}, 5)])
+      info = Core.info(core, 40)
+
+      assert %{
+               phase: :up,
+               unhandled: 1,
+               unacknowledged: 1,
+               cast_window: %{casts: 4, bytes: 10_000},
+               syncs: 0,
+               running_bytes: 0,
+               up_ms: 40,
+               rtt_ms: nil,
+               connections: 1,
+               failed_dials: 0,
+               last_down: nil,
+               dial_error: nil
+             } = info
+
+      assert info.unacknowledged_bytes > 0
+      assert info.bytes_in > 0 and info.bytes_out > info.unacknowledged_bytes
+
+      {core, _} = Core.handle(core, {:link_down, :closed})
+
+      assert %{
+               phase: :backing_off,
+               up_ms: nil,
+               cast_window: nil,
+               unhandled: 0,
+               last_down: :closed,
+               connections: 1
+             } = Core.info(core, 50)
+
+      {core, _} = go(core, [:connect, {:connected, @done}, {:armed, 60}])
+      assert %{connections: 2, bytes_in: 0, last_down: :closed} = Core.info(core, 60)
+    end
+
+    test "a kick ends the connection as a dropped one: a client dials again, a server stops" do
+      kick = {:request, {:k, :tag}, :kick, 0}
+      {core, effects} = Core.handle(up(:client), kick)
+      assert [{:reply, {:k, :tag}, :ok} | _] = effects
+      assert ended(effects) == [down: :kicked]
+      assert Core.phase(core) == :backing_off
+      assert %{last_down: :kicked} = Core.info(core, 0)
+
+      {_, effects} = Core.handle(up(:server), kick)
+      assert ended(effects) == [down: :kicked]
+      assert :stop_soon in effects
+
+      # Not up: nothing to kick.
+      assert {_, [{:reply, {:k, :tag}, {:error, :disconnected}}]} = Core.handle(core, kick)
     end
   end
 end

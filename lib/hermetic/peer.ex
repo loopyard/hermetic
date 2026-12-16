@@ -229,6 +229,7 @@ defmodule Hermetic.Peer do
         rand: :rand.seed_s(:exsss),
         max_waiting: opts.max_waiting,
         max_calls: opts.max_calls,
+        max_call_bytes: opts.max_call_bytes,
         max_casts: opts.max_casts,
         max_cast_bytes: opts.max_cast_bytes,
         max_send_queue: opts.max_send_queue_bytes,

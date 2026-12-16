@@ -1,6 +1,26 @@
 # Upgrading
 
-For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part is the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+For whoever moves an application from an older Hermetic to this one. It was written for Loopyard and says what changes for an application like it. The first part is what changed without touching the wire (seeing connections, bounds on memory); then the move from handshake revision 4 to 5; the rest is the older move from revision 2 (commit `07da4c6`) to 4, kept for whoever still has to make it.
+
+## Seeing connections, and bounds on memory
+
+Nothing here changes the wire: a peer with these changes talks to one without them. What an application may notice:
+
+| What | Before | Now |
+|---|---|---|
+| `Hermetic.info/1` | status, id, protocol, version, hello, `pending`, `running`, `unacknowledged`, `send_queue`, `quiet_ms`, `link` | all of those, and `phase`, `running_bytes`, `syncs`, `unacknowledged_bytes`, `cast_window`, `unhandled`, `bytes_in`, `bytes_out`, `up_ms`, `rtt_ms`, `connections`, `failed_dials`, `last_down`, `dial_error` (`t:Hermetic.info/0`). A test that matches the whole map breaks; one that matches some keys does not |
+| Every connection of a listener | `Hermetic.peers/1` and `info/1` on each, one at a time | `Hermetic.connections/2`: every peer, asked at once, with what each holds |
+| A listener | `Hermetic.address/1` | `Hermetic.listener_info/1`: peers, handshakes, limits, accepted, turned away |
+| Closing one connection to let it come back | `Hermetic.stop/1` on a server peer | `Hermetic.kick/1`, on either side. The connection's reason is `:kicked` |
+| `[:hermetic, :connection, :down \| :replaced]` | measurements `%{}` | `%{duration: native}`, how long it was up |
+| New events | | `[:hermetic, :connection, :stats]` each heartbeat, `[:hermetic, :busy]` at each limit (`Hermetic.Telemetry`) |
+| The other side's calls being handled | at most `max_calls` | also at most `max_call_bytes:` of them as they came (16 MB, or `max_frame_bytes`); past it `{:remote, :busy}` to the caller. Refused at start if smaller than `max_frame_bytes` |
+| Connections from one address | no limit but `max_peers` | `max_peers_per_address:` on a listener, default `max_peers`, so nothing changes until you set it |
+| The first wait before a client dials again | exactly the floor of `backoff_ms:` | anywhere from the floor to twice it, so clients that lost a server together come back spread out |
+| TCP and TLS sockets | Nagle on | `nodelay: true`; `socket: [nodelay: false]` turns it back off |
+| A cast not yet acknowledged | kept as the message and, while queued, its frame | kept as its frame only, read back if it is handed back. What is handed back is equal to what was cast |
+
+Loopyard's server, with 96 MB frames, gets `max_call_bytes` of 96 MB by default: one frame-sized call at a time, where before there could be `max_calls` of them. Set it higher if it really runs several big calls at once; docs/operations.md has the arithmetic for what each connection can hold.
 
 ## Revision 4 to 5: handlers and versions
 

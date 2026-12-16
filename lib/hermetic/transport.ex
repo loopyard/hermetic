@@ -321,6 +321,19 @@ defmodule Hermetic.Transport do
   @spec classify(t(), term()) :: {:data, binary()} | :closed | {:error, reason()} | :other
   def classify(%__MODULE__{mod: mod, socket: s}, message), do: mod.classify(s, message)
 
+  @doc false
+  # The address the other end of an accepted connection comes from, for a
+  # listener's `max_peers_per_address:`: TCP's and TLS's; nil for a link
+  # with none (`:memory`, `:local`, a link of your own), or for one that
+  # closed before it could be read.
+  @spec address(t()) :: :inet.ip_address() | nil
+  def address(%__MODULE__{kind: :tcp, socket: s}), do: ip(:inet.peername(s))
+  def address(%__MODULE__{kind: :tls, socket: s}), do: ip(:ssl.peername(s))
+  def address(%__MODULE__{}), do: nil
+
+  defp ip({:ok, {ip, _port}}) when is_tuple(ip), do: ip
+  defp ip(_), do: nil
+
   defp exports?(mod, fun, arity),
     do: Code.ensure_loaded?(mod) and function_exported?(mod, fun, arity)
 

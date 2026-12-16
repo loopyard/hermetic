@@ -212,6 +212,17 @@ defmodule Hermetic.Options do
       group: "Limits",
       doc: "connections the listener holds; one more is turned away"
     },
+    max_peers_per_address: %{
+      side: :listener,
+      check: {:count, 1, :none},
+      default: {:derived, :max_peers_per_address},
+      default_text: "`max_peers`",
+      limit: true,
+      group: "Limits",
+      doc:
+        "connections the listener holds from one address (TCP and TLS); one more from it " <>
+          "is closed as it is accepted. Clients behind one NAT share an address"
+    },
     max_handshakes: %{
       side: :listener,
       check: {:count, 1, :none},
@@ -236,6 +247,17 @@ defmodule Hermetic.Options do
       limit: true,
       group: "Limits",
       doc: "calls from the other side handled at once; past it they are answered `:busy`"
+    },
+    max_call_bytes: %{
+      side: :both,
+      check: {:count, 1, :none},
+      default: {:derived, :max_call_bytes},
+      default_text: "16 MB, or `max_frame_bytes` if that is more",
+      limit: true,
+      group: "Limits",
+      doc:
+        "bytes of the other side's calls, as they came on the wire, handled at once; " <>
+          "past it a call is answered `:busy`, as at `max_calls:`. At least `max_frame_bytes:`"
     },
     max_casts: %{
       side: :both,
@@ -631,6 +653,8 @@ defmodule Hermetic.Options do
   # could never be sent, and raising one limit would mean knowing of two
   # more.
   defp derived(:max_cast_bytes, get, _side), do: max(16 * @mb, get.(:max_frame_bytes))
+  defp derived(:max_call_bytes, get, _side), do: max(16 * @mb, get.(:max_frame_bytes))
+  defp derived(:max_peers_per_address, get, _side), do: get.(:max_peers)
   defp derived(:max_send_queue_bytes, get, _side), do: max(8 * @mb, get.(:max_frame_bytes))
   defp derived(:send_timeout, get, _side), do: get.(:dead_after_ms)
   defp derived(:port, _get, :listener), do: 0
@@ -649,6 +673,16 @@ defmodule Hermetic.Options do
           "max_send_queue_bytes: (#{o.max_send_queue_bytes}) must be at least " <>
             "max_frame_bytes: (#{o.max_frame_bytes}): a frame bigger than the queue " <>
             "could never be sent"
+        )
+
+    # A call bigger than the bytes calls may hold would be :busy for ever.
+    if o.max_call_bytes < o.max_frame_bytes,
+      do:
+        raise(
+          ArgumentError,
+          "max_call_bytes: (#{o.max_call_bytes}) must be at least " <>
+            "max_frame_bytes: (#{o.max_frame_bytes}): a call bigger than it " <>
+            "could never be handled"
         )
 
     kind = o.transport
