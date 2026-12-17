@@ -582,6 +582,9 @@ defmodule Hermetic.SoakTest do
         handed = Map.update(w.handed, pid, ns, &MapSet.union(&1, ns))
         collect(%{w | events: [{:hermetic, pid, what} | w.events], handed: handed})
 
+      {:whole_listener_restarted} = restarted ->
+        collect(%{w | events: [restarted | w.events]})
+
       {:hermetic, ref, what} ->
         collect(%{w | events: [{:hermetic, Process.get({:watching, ref}), what} | w.events]})
     after
@@ -971,10 +974,12 @@ defmodule Hermetic.SoakTest do
           kill_one(c, callers, false) && :kill_caller
 
         19 ->
+          restarting(c)
           if pid = c.listener.(), do: Process.exit(pid, :kill)
           :kill_listener
 
         20 ->
+          restarting(c)
           Supervisor.terminate_child(c.sup, :listener)
           Supervisor.restart_child(c.sup, :listener)
           :restart_listener
@@ -993,6 +998,12 @@ defmodule Hermetic.SoakTest do
 
     %{c | counts: Map.update(c.counts, what || :missed, 1, &(&1 + 1))}
   end
+
+  # A listener started again forgets the runs it replaced (F6), so a
+  # client told :replaced may come back before the newer one says
+  # :down: each worker is told first, among what its clients say, as
+  # whole_test tells itself.
+  defp restarting(c), do: for(w <- c.workers, do: send(w, {:whole_listener_restarted}))
 
   # A blackhole's connections are broken, as a half-open link's are: once
   # it ends (whatever mode follows) they go, rather than carry frames
