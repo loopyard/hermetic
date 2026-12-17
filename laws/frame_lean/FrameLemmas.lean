@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.FrameLawsTest
+public import Elixir.Tether.FrameLawsTest
 public import Erlang.program
 
 /-! Lemmas for the laws in `frame_laws_test.exs`. `D k` is the program's
@@ -12,7 +12,7 @@ dispatcher at call depth `k`; `FieldRes r` says a field read returns
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.FrameLawsTest
+namespace Elixir.Tether.FrameLawsTest
 open Lynx.Term.Bitstring
 
 abbrev D (k : Nat) : Lynx.Dispatcher := Lynx.Dispatcher.ofTable Erlang.program.fun_table k
@@ -65,8 +65,8 @@ def FieldRes (r : Except Lynx.Exception Lynx.Term) : Prop :=
   r = .ok (.atom "error") ∨ ∃ v rest, r = .ok (.tuple #[.atom "ok", v, rest])
 
 theorem field_bin (k : Nat) (bytes : Lynx.Term) (mn mx : Int) :
-    FieldRes (Elixir.Hermetic.Frame.«field/2» (D (k + 1)) bytes (.tuple #[.atom "binary", .integer mn, .integer mx])) := by
-  rw [Elixir.Hermetic.Frame.«field/2».eq_def]
+    FieldRes (Elixir.Tether.Frame.«field/2» (D (k + 1)) bytes (.tuple #[.atom "binary", .integer mn, .integer mx])) := by
+  rw [Elixir.Tether.Frame.«field/2».eq_def]
   simp [D_succ, Lynx.Dispatcher.step, Lynx.Term.Bitstring.extract]
   repeat' split
   all_goals try simp [FieldRes]
@@ -96,8 +96,8 @@ theorem field_bin (k : Nat) (bytes : Lynx.Term) (mn mx : Int) :
            simp [h1, h2])
 
 theorem field_int (k : Nat) (bytes : Lynx.Term) :
-    FieldRes (Elixir.Hermetic.Frame.«field/2» (D (k + 1)) bytes (.atom "int")) := by
-  rw [Elixir.Hermetic.Frame.«field/2».eq_def]
+    FieldRes (Elixir.Tether.Frame.«field/2» (D (k + 1)) bytes (.atom "int")) := by
+  rw [Elixir.Tether.Frame.«field/2».eq_def]
   simp [D_succ, Lynx.Dispatcher.step, Lynx.Term.Bitstring.extract]
   repeat' split
   all_goals simp [FieldRes]
@@ -123,21 +123,21 @@ def FieldsRes (n : Nat) (r : Except Lynx.Exception Lynx.Term) : Prop :=
 
 theorem fields_ok (k : Nat) (L : List Lynx.Term) (hL : ∀ f ∈ L, PlainField f) :
     ∀ bytes (acc : List Lynx.Term),
-      FieldsRes (acc.length + L.length) (Elixir.Hermetic.Frame.«fields/3» (D (k + 1)) bytes (Lynx.Term.list L) (Lynx.Term.list acc)) := by
+      FieldsRes (acc.length + L.length) (Elixir.Tether.Frame.«fields/3» (D (k + 1)) bytes (Lynx.Term.list L) (Lynx.Term.list acc)) := by
   induction L with
   | nil =>
     intro bytes acc
     right
     refine ⟨acc.reverse, bytes, by simp, ?_⟩
-    simp [Lynx.Term.list, Elixir.Hermetic.Frame.«fields/3», enum_reverse]
+    simp [Lynx.Term.list, Elixir.Tether.Frame.«fields/3», enum_reverse]
   | cons f fs ih =>
     intro bytes acc
-    have hf : FieldRes (Elixir.Hermetic.Frame.«field/2» (D (k + 1)) bytes f) := by
+    have hf : FieldRes (Elixir.Tether.Frame.«field/2» (D (k + 1)) bytes f) := by
       rcases hL f (by simp) with rfl | ⟨mn, mx, rfl⟩
       · exact field_int k bytes
       · exact field_bin k bytes mn mx
     simp only [Lynx.Term.list]
-    rw [Elixir.Hermetic.Frame.«fields/3»]
+    rw [Elixir.Tether.Frame.«fields/3»]
     rcases hf with e | ⟨v, rest, e⟩
     · left; simp [e]
     · have := ih (fun g hg => hL g (by simp [hg])) rest (v :: acc)
@@ -223,7 +223,7 @@ theorem t_read_total (frame fields : Lynx.Term)
   refine ⟨1, fun depth hd => ?_⟩
   obtain ⟨k, rfl⟩ : ∃ k, depth = k + 1 := ⟨depth - 1, by omega⟩
   simp only [Lynx.apply, «read_total:ensures/2»]
-  rw [Elixir.Hermetic.Frame.«read/2».eq_def]
+  rw [Elixir.Tether.Frame.«read/2».eq_def]
   simp [Lynx.Term.Bitstring.extract]
   repeat' split
   all_goals try simp [«read_result?/1»]
@@ -255,7 +255,7 @@ theorem t_head_total (frame arity fields : Lynx.Term)
   refine ⟨1, fun depth hd => ?_⟩
   obtain ⟨k, rfl⟩ : ∃ k, depth = k + 1 := ⟨depth - 1, by omega⟩
   simp only [Lynx.apply, «head_total:ensures/3»]
-  rw [Elixir.Hermetic.Frame.«head/3».eq_def]
+  rw [Elixir.Tether.Frame.«head/3».eq_def]
   simp [Lynx.Term.Bitstring.extract]
   repeat' split
   all_goals try simp [«head_result?/1»]
@@ -278,4 +278,4 @@ theorem t_head_total (frame arity fields : Lynx.Term)
       | (rename_i hh; revert hh
          by_cases c2 : (compare (a : Int) (L.length : Int)).isGE = true <;> simp [c2] <;> split <;> simp)
 
-end Elixir.Hermetic.FrameLawsTest
+end Elixir.Tether.FrameLawsTest

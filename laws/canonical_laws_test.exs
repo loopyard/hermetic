@@ -1,8 +1,8 @@
-defmodule Hermetic.CanonicalLawsTest do
+defmodule Tether.CanonicalLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Canonical
+  alias Tether.Canonical
 
   @moduletag timeout: :infinity
 
@@ -50,8 +50,8 @@ defmodule Hermetic.CanonicalLawsTest do
       ensures: Canonical.encode(1) != Canonical.encode(1.0),
       proof: ~LEAN"""
       refine ⟨0, fun depth _ => ?_⟩
-      simp [Lynx.apply, «integer_is_not_float:ensures/0», Elixir.Hermetic.Canonical.«encode/1»,
-        Elixir.Hermetic.Canonical.«iodata/1»]
+      simp [Lynx.apply, «integer_is_not_float:ensures/0», Elixir.Tether.Canonical.«encode/1»,
+        Elixir.Tether.Canonical.«iodata/1»]
       rfl
       """
     )
@@ -60,8 +60,8 @@ defmodule Hermetic.CanonicalLawsTest do
       ensures: Canonical.encode(:a) != Canonical.encode("a"),
       proof: ~LEAN"""
       refine ⟨0, fun depth _ => ?_⟩
-      simp [Lynx.apply, «atom_is_not_binary:ensures/0», Elixir.Hermetic.Canonical.«encode/1»,
-        Elixir.Hermetic.Canonical.«iodata/1»]
+      simp [Lynx.apply, «atom_is_not_binary:ensures/0», Elixir.Tether.Canonical.«encode/1»,
+        Elixir.Tether.Canonical.«iodata/1»]
       rfl
       """
     )
@@ -73,8 +73,8 @@ defmodule Hermetic.CanonicalLawsTest do
           Canonical.encode([]) != Canonical.encode(%{}),
       proof: ~LEAN"""
       refine ⟨0, fun depth _ => ?_⟩
-      simp [Lynx.apply, «empty_containers_differ:ensures/0», Elixir.Hermetic.Canonical.«encode/1»,
-        Elixir.Hermetic.Canonical.«iodata/1», Elixir.Enum.«map/2», Elixir.Enum.«-map/2-lists^map/1-/2»,
+      simp [Lynx.apply, «empty_containers_differ:ensures/0», Elixir.Tether.Canonical.«encode/1»,
+        Elixir.Tether.Canonical.«iodata/1», Elixir.Enum.«map/2», Elixir.Enum.«-map/2-lists^map/1-/2»,
         Elixir.Enum.«sort/1», Erlang.erlang.«is_list/1», Erlang.erlang.«is_function/2», Lynx.Except.tryWith,
         Erlang.erlang.«tuple_to_list/1», Erlang.erlang.«is_map_key/2», Erlang.erlang.«map_size/1»,
         Erlang.erlang.«tuple_size/1», Erlang.erlang.«length/1», Lynx.Term.getMapKeys, Lynx.Term.mapLookup,

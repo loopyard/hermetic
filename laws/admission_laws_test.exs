@@ -1,4 +1,4 @@
-# Laws for Hermetic.Listener.Admission: admit/1, admitted/2, arriving/3 and
+# Laws for Tether.Listener.Admission: admit/1, admitted/2, arriving/3 and
 # settled/2,
 # over well-formed states: handshaking a map, limit an integer above 0,
 # and no more than limit in handshaking. The pid is any term.
@@ -30,11 +30,11 @@
 #   * Each law is about one call from a well-formed state; that every call
 #     keeps the state well-formed is what admitted_bounded and
 #     settled_removes say, but no law follows a whole sequence of calls.
-defmodule Hermetic.AdmissionLawsTest do
+defmodule Tether.AdmissionLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Listener.Admission
+  alias Tether.Listener.Admission
 
   @moduletag timeout: :infinity
 

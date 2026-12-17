@@ -1,6 +1,6 @@
-defmodule Hermetic.NotDistributionTest do
+defmodule Tether.NotDistributionTest do
   @moduledoc """
-  Hermetic is not distributed Erlang and never starts it: two peers
+  Tether is not distributed Erlang and never starts it: two peers
   talk, and neither BEAM becomes a node or learns of another. Nothing
   that stands for a process (a pid, a reference, a function, a port) can
   be sent, so nothing of one side's processes reaches the other. No
@@ -10,9 +10,9 @@ defmodule Hermetic.NotDistributionTest do
   # beside it would share.
   use ExUnit.Case, async: false
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.Greeter
+  alias Tether.Test.Greeter
 
   @secret "not-distribution-0123456789-abcdefghijklmnopqrstuvwxyz"
 
@@ -24,7 +24,7 @@ defmodule Hermetic.NotDistributionTest do
     assert Node.list() == []
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         protocol: "greeting",
         handler: Greeter,
         transport: :tcp,
@@ -35,17 +35,17 @@ defmodule Hermetic.NotDistributionTest do
       )
 
     {:ok, peer} =
-      Hermetic.connect(
+      Tether.connect(
         protocol: "greeting",
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",
-        port: Hermetic.address(listener),
+        port: Tether.address(listener),
         hello: %{id: "runner"}
       )
 
     wait_up(peer, 2_000)
-    assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
+    assert {:ok, {:you, "runner", :paid}} = Tether.call(peer, :me)
 
     # Still no node: no name, no cookie in use, no EPMD asked, no one known.
     refute Node.alive?()
@@ -59,18 +59,18 @@ defmodule Hermetic.NotDistributionTest do
 
   test "nothing of the other side's processes crosses: a pid is no message, and no reply" do
     for term <- [self(), make_ref(), fn -> :ok end, hd(Port.list())] do
-      assert Hermetic.Codec.message(term) == {:error, :not_plain}
-      assert Hermetic.Codec.message({:charge, term}) == {:error, :not_plain}
-      assert Hermetic.Codec.message(%{held: [term]}) == {:error, :not_plain}
+      assert Tether.Codec.message(term) == {:error, :not_plain}
+      assert Tether.Codec.message({:charge, term}) == {:error, :not_plain}
+      assert Tether.Codec.message(%{held: [term]}) == {:error, :not_plain}
     end
 
     # A tuple that names a function is only a tuple: nothing here runs it.
-    assert {:ok, :erpc} = Hermetic.Codec.message({:erpc, :call, [node(), System, :halt, []]})
+    assert {:ok, :erpc} = Tether.Codec.message({:erpc, :call, [node(), System, :halt, []]})
   end
 
   describe ":global, which is distributed Erlang's" do
-    test "is called by no module of Hermetic's" do
-      {:ok, modules} = :application.get_key(:hermetic, :modules)
+    test "is called by no module of Tether's" do
+      {:ok, modules} = :application.get_key(:tether, :modules)
       lib = Path.expand("../lib", __DIR__) <> "/"
 
       calls =
@@ -94,7 +94,7 @@ defmodule Hermetic.NotDistributionTest do
             [transport: :tcp, port: 0]
           ] do
         {:ok, listener} =
-          Hermetic.listen(
+          Tether.listen(
             [secret: fn -> @secret end] ++
               where ++
               [
@@ -107,18 +107,18 @@ defmodule Hermetic.NotDistributionTest do
 
         where =
           if where[:transport] == :tcp,
-            do: [transport: :tcp, host: "127.0.0.1", port: Hermetic.address(listener)],
+            do: [transport: :tcp, host: "127.0.0.1", port: Tether.address(listener)],
             else: where
 
         {:ok, client} =
-          Hermetic.connect(
+          Tether.connect(
             [protocol: "greeting", hello: %{id: "shop"}, secret: {__MODULE__, :secret, []}] ++
               where
           )
 
         wait_up(client, 3_000)
-        Hermetic.stop(client)
-        Hermetic.stop(listener)
+        Tether.stop(client)
+        Tether.stop(listener)
       end
 
       assert :global.registered_names() == []

@@ -1,8 +1,8 @@
-defmodule Hermetic.FuzzTest.Catch do
+defmodule Tether.FuzzTest.Catch do
   @moduledoc false
   # A handler with a clause for everything: whatever gets as far as a
   # handler is shown to the test, which checks it is plain data.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:me, peer), do: {:you, peer.id, peer.assigns.tier}
@@ -16,7 +16,7 @@ defmodule Hermetic.FuzzTest.Catch do
   def handle_cast(message, peer), do: send(peer.assigns.test, {:reached, message})
 end
 
-defmodule Hermetic.FuzzTest do
+defmodule Tether.FuzzTest do
   @moduledoc """
   Real sockets, hostile frames. Each property opens connections to a live
   listener and sends what a broken or hostile peer might, at each step of
@@ -31,9 +31,9 @@ defmodule Hermetic.FuzzTest do
 
   import StreamData
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.Greeter
+  alias Tether.Test.Greeter
 
   @secret :crypto.strong_rand_bytes(32)
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
@@ -52,11 +52,11 @@ defmodule Hermetic.FuzzTest do
     ]
 
     listener =
-      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
+      start_supervised!({Tether.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
         id: make_ref()
       )
 
-    {listener, Hermetic.address(listener)}
+    {listener, Tether.address(listener)}
   end
 
   defp dial(port, opts) do
@@ -70,7 +70,7 @@ defmodule Hermetic.FuzzTest do
     ]
 
     id = make_ref()
-    pid = start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: id)
+    pid = start_supervised!({Tether.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: id)
     {id, pid}
   end
 
@@ -79,13 +79,13 @@ defmodule Hermetic.FuzzTest do
     s
   end
 
-  defp hello, do: Hermetic.Test.Wire.hello("greeting")
+  defp hello, do: Tether.Test.Wire.hello("greeting")
 
   defp proof(id \\ "fuzz"),
-    do: {:proof, nil, :erlang.term_to_binary(Hermetic.Test.Wire.said(%{id: id}))}
+    do: {:proof, nil, :erlang.term_to_binary(Tether.Test.Wire.said(%{id: id}))}
 
   # Send each frame, reading whatever comes back, until the server closes
-  # or the frames run out. Every answer must be one Hermetic is allowed to
+  # or the frames run out. Every answer must be one Tether is allowed to
   # give; a crash on the far side shows up as a close with no refusal,
   # which is fine, but a listener that dies is not.
   defp spray(s, frames) do
@@ -100,7 +100,7 @@ defmodule Hermetic.FuzzTest do
   defp drain(s) do
     case :gen_tcp.recv(s, 0, 30) do
       {:ok, frame} ->
-        assert allowed?(Hermetic.Test.Wire.term(frame)), "unexpected frame from server"
+        assert allowed?(Tether.Test.Wire.term(frame)), "unexpected frame from server"
         drain(s)
 
       {:error, :timeout} ->
@@ -154,7 +154,7 @@ defmodule Hermetic.FuzzTest do
     end)
   end
 
-  # Envelopes shaped like Hermetic's, with hostile insides.
+  # Envelopes shaped like Tether's, with hostile insides.
   defp envelope do
     one_of([
       any_term(),
@@ -212,7 +212,7 @@ defmodule Hermetic.FuzzTest do
 
   defp frame do
     frequency([
-      {6, map(envelope(), &Hermetic.Codec.frame/1)},
+      {6, map(envelope(), &Tether.Codec.frame/1)},
       {2, map(envelope(), &mutate/1)},
       # A call, a cast or a reply whose own bytes are anything, an atom
       # no one has made included: refused alone, the connection kept.
@@ -235,7 +235,7 @@ defmodule Hermetic.FuzzTest do
 
   # A valid frame with some bytes flipped or cut short.
   defp mutate(term) do
-    bytes = Hermetic.Codec.frame(term)
+    bytes = Tether.Codec.frame(term)
 
     case :rand.uniform(3) do
       1 -> binary_part(bytes, 0, :rand.uniform(byte_size(bytes)))
@@ -273,16 +273,16 @@ defmodule Hermetic.FuzzTest do
     assert Enum.filter(sent, &exists?/1) == [], "an atom was made from the wire"
 
     assert eventually(fn ->
-             Hermetic.peers(listener) |> Enum.reject(fn {id, _} -> id == "honest" end) == []
+             Tether.peers(listener) |> Enum.reject(fn {id, _} -> id == "honest" end) == []
            end),
-           "a hostile connection was left behind: #{inspect(Hermetic.peers(listener))}"
+           "a hostile connection was left behind: #{inspect(Tether.peers(listener))}"
 
     {id, honest} = dial(port, opts)
 
-    assert eventually(fn -> Hermetic.Test.Peers.info(honest).status == :up end),
+    assert eventually(fn -> Tether.Test.Peers.info(honest).status == :up end),
            "an honest client was not served"
 
-    assert {:ok, {:you, "honest", :paid}} = Hermetic.call(honest, :me)
+    assert {:ok, {:you, "honest", :paid}} = Tether.call(honest, :me)
     stop_supervised!(id)
   end
 
@@ -290,8 +290,8 @@ defmodule Hermetic.FuzzTest do
   # afterwards counts only what the wire made.
   defp warm(listener, port, opts) do
     {id, honest} = dial(port, opts)
-    assert eventually(fn -> Hermetic.Test.Peers.info(honest).status == :up end)
-    {:ok, _} = Hermetic.call(honest, :me)
+    assert eventually(fn -> Tether.Test.Peers.info(honest).status == :up end)
+    {:ok, _} = Tether.call(honest, :me)
     s = open(port)
 
     spray(s, [
@@ -324,8 +324,8 @@ defmodule Hermetic.FuzzTest do
     :gen_tcp.close(s)
     stop_supervised!(id)
 
-    assert eventually(fn -> Hermetic.peers(listener) == [] end),
-           "left: #{inspect(Hermetic.peers(listener))}"
+    assert eventually(fn -> Tether.peers(listener) == [] end),
+           "left: #{inspect(Tether.peers(listener))}"
   end
 
   ## Properties
@@ -387,7 +387,7 @@ defmodule Hermetic.FuzzTest do
 
       {listener, port} =
         listen(
-          handler: Hermetic.FuzzTest.Catch,
+          handler: Tether.FuzzTest.Catch,
           authenticate: fn hello -> {:ok, hello.id, %{tier: :paid, test: test}} end
         )
 
@@ -417,7 +417,7 @@ defmodule Hermetic.FuzzTest do
       assert reached != [], "nothing the fuzzer sent reached a handler"
 
       for message <- reached,
-          do: assert(Hermetic.Codec.plain?(message), "not plain: #{inspect(message)}")
+          do: assert(Tether.Codec.plain?(message), "not plain: #{inspect(message)}")
     end
   end
 

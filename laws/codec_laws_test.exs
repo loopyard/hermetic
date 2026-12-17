@@ -1,4 +1,4 @@
-# Lean laws (through Lynx) for what Hermetic.Codec does with incoming data.
+# Lean laws (through Lynx) for what Tether.Codec does with incoming data.
 # Proofs are in codec_lean/CodecLemmas.lean.
 #
 # What is proved:
@@ -20,11 +20,11 @@
 # the law, proved by induction on the term, is what says it ends on every
 # term.
 
-defmodule Hermetic.CodecLawsTest do
+defmodule Tether.CodecLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Codec
+  alias Tether.Codec
 
   @moduletag timeout: :infinity
 

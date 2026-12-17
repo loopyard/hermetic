@@ -1,7 +1,7 @@
-defmodule Hermetic.ReplacementTest.ServerHandler do
+defmodule Tether.ReplacementTest.ServerHandler do
   @moduledoc false
   # The listener's side of the protocol "replacement".
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   # Never answers; tells the test where it runs.
   @impl true
@@ -25,15 +25,15 @@ defmodule Hermetic.ReplacementTest.ServerHandler do
   end
 end
 
-defmodule Hermetic.ReplacementTest.ClientHandler do
+defmodule Tether.ReplacementTest.ClientHandler do
   @moduledoc false
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:blob, data}, _peer) when is_binary(data), do: :ok
 end
 
-defmodule Hermetic.ReplacementTest do
+defmodule Tether.ReplacementTest do
   @moduledoc """
   The newest connection under an id wins. The one it replaces is told
   `:replaced`, its handlers and queued casts stop with it, and it stands
@@ -47,10 +47,10 @@ defmodule Hermetic.ReplacementTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.ReplacementTest.{ServerHandler, ClientHandler}
-  alias Hermetic.Test.{Listening, Peers, Wire}
+  alias Tether.ReplacementTest.{ServerHandler, ClientHandler}
+  alias Tether.Test.{Listening, Peers, Wire}
 
   @moduletag :capture_log
 
@@ -93,7 +93,7 @@ defmodule Hermetic.ReplacementTest do
   end
 
   defp tcp_connect(port, opts) do
-    {:ok, c} = Hermetic.connect(tcp_client(port, opts))
+    {:ok, c} = Tether.connect(tcp_client(port, opts))
     assert eventually(fn -> up?(c) end), "never came up"
     c
   end
@@ -118,7 +118,7 @@ defmodule Hermetic.ReplacementTest do
     spawn(fn ->
       for _ <- 1..6 do
         try do
-          Hermetic.cast(server_peer, {:blob, big})
+          Tether.cast(server_peer, {:blob, big})
         catch
           _, _ -> :ok
         end
@@ -166,7 +166,7 @@ defmodule Hermetic.ReplacementTest do
          {:ok, ready} <- :gen_tcp.recv(s, 0, 2_000),
          :ok <- :gen_tcp.send(c, ready) do
       frame = if rem(n, 2) == 1, do: :replaced, else: {:replaced, :crypto.strong_rand_bytes(32)}
-      :gen_tcp.send(c, Hermetic.Codec.frame(frame))
+      :gen_tcp.send(c, Tether.Codec.frame(frame))
       send(test, {:injected, n})
     end
 
@@ -190,7 +190,7 @@ defmodule Hermetic.ReplacementTest do
          {:ok, _proof} <- :gen_tcp.recv(c, 0, 2_000) do
       for frame <- [{:refused, :replaced}, {:refused, :replaced, :crypto.strong_rand_bytes(32)}],
           rem(n, 2) == rem(if(tuple_size(frame) == 2, do: 1, else: 0), 2),
-          do: :gen_tcp.send(c, Hermetic.Codec.frame(frame))
+          do: :gen_tcp.send(c, Tether.Codec.frame(frame))
 
       send(test, {:meddled, n})
     end
@@ -202,21 +202,21 @@ defmodule Hermetic.ReplacementTest do
 
   describe "the newest connection wins" do
     test "the newest connection under an id replaces the older" do
-      {:ok, listener} = Hermetic.listen(tcp_server([]))
-      port = Hermetic.address(listener)
+      {:ok, listener} = Tether.listen(tcp_server([]))
+      port = Tether.address(listener)
 
       first = tcp_connect(port, hello: %{id: "node-1"})
-      first_ref = Hermetic.watch(first)
+      first_ref = Tether.watch(first)
       second = tcp_connect(port, hello: %{id: "node-1"})
 
       # The first is told, and stays out: no swapping back and forth.
-      assert_receive {:hermetic, ^first_ref, :replaced}, 1_000
+      assert_receive {:tether, ^first_ref, :replaced}, 1_000
       # Time for a swap back, were there one.
       Process.sleep(300)
       assert Peers.info(first).status == :replaced
       assert Peers.info(second).status == :up
-      assert {:error, :disconnected} = Hermetic.call(first, {:grant, "a"})
-      assert {:ok, {:granted, 1}} = Hermetic.call(second, {:grant, "a"})
+      assert {:error, :disconnected} = Tether.call(first, {:grant, "a"})
+      assert {:ok, {:granted, 1}} = Tether.call(second, {:grant, "a"})
       assert Listening.whereis(listener, "node-1") |> is_pid()
     end
 
@@ -225,14 +225,14 @@ defmodule Hermetic.ReplacementTest do
         at = address()
 
         listener =
-          start_supervised!({Hermetic.Listener, server(transport: :memory, address: at)},
+          start_supervised!({Tether.Listener, server(transport: :memory, address: at)},
             id: make_ref()
           )
 
         clients =
           for _ <- 1..n do
             start_supervised!(
-              {Hermetic.Peer, client(transport: :memory, address: at, hello: %{id: "same"})},
+              {Tether.Peer, client(transport: :memory, address: at, hello: %{id: "same"})},
               id: make_ref()
             )
           end
@@ -255,7 +255,7 @@ defmodule Hermetic.ReplacementTest do
 
         # The survivor's calls reach the registered server.
         [survivor] = for {c, :up} <- Enum.zip(clients, statuses), do: c
-        assert {:ok, {:echo, 7}} = Hermetic.call(survivor, {:echo, 7})
+        assert {:ok, {:echo, 7}} = Tether.call(survivor, {:echo, 7})
         # The registry's table of registered pids: no public function
         # counts it apart from the peers still lingering. A replaced peer
         # stays in it until it has gone, a moment after it was told.
@@ -268,17 +268,17 @@ defmodule Hermetic.ReplacementTest do
 
     test "over and over, a client replaced under its id is told so, never just dropped" do
       {:ok, l} =
-        Hermetic.listen(tcp_server(heartbeat_ms: 200, dead_after_ms: 5_000))
+        Tether.listen(tcp_server(heartbeat_ms: 200, dead_after_ms: 5_000))
 
-      port = Hermetic.address(l)
+      port = Tether.address(l)
 
       for i <- 1..30 do
         id = "x#{i}"
         old = tcp_connect(port, hello: %{id: id}, backoff_ms: {10, 30})
-        old_ref = Hermetic.watch(old)
-        assert_receive {:hermetic, ^old_ref, :up}
+        old_ref = Tether.watch(old)
+        assert_receive {:tether, ^old_ref, :up}
         new = tcp_connect(port, hello: %{id: id}, backoff_ms: {10, 30})
-        assert_receive {:hermetic, ^old_ref, status}, 2_000
+        assert_receive {:tether, ^old_ref, status}, 2_000
         assert status == :replaced, "round #{i}: the old client heard #{inspect(status)}"
         GenServer.stop(old)
         GenServer.stop(new)
@@ -290,7 +290,7 @@ defmodule Hermetic.ReplacementTest do
     test "a replaced server peer goes down as :replaced, never as its reaped inbox" do
       at = address()
       protocol = unique_protocol()
-      forward([:hermetic, :connection, :down], protocol, &(&1.role == :server))
+      forward([:tether, :connection, :down], protocol, &(&1.role == :server))
 
       # Heartbeats that a loaded machine can't miss: a client that thought
       # its server dead would dial again, and its own new connection would
@@ -298,7 +298,7 @@ defmodule Hermetic.ReplacementTest do
       slow = [dead_after_ms: 60_000]
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
+        Tether.Listener.start_link(
           server([transport: :memory, address: at, protocol: protocol] ++ slow)
         )
 
@@ -311,7 +311,7 @@ defmodule Hermetic.ReplacementTest do
           # turned away while the newest holds the id): long enough here
           # that none does during the test.
           {:ok, c} =
-            Hermetic.Peer.start_link(
+            Tether.Peer.start_link(
               client(
                 [
                   transport: :memory,
@@ -347,28 +347,28 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(server(transport: :memory, address: at, max_calls: 5))
+        Tether.Listener.start_link(server(transport: :memory, address: at, max_calls: 5))
 
       {:ok, a} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "x"}))
+        Tether.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "x"}))
 
       assert eventually(fn -> up?(a) end)
-      for _ <- 1..5, do: spawn(fn -> Hermetic.call(a, :hang, 30_000) end)
+      for _ <- 1..5, do: spawn(fn -> Tether.call(a, :hang, 30_000) end)
       first = hanging(5)
 
       {:ok, b} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "x"}))
+        Tether.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "x"}))
 
       assert eventually(fn -> up?(b) end)
       assert eventually(fn -> Enum.all?(first, &(not Process.alive?(&1))) end)
 
-      for _ <- 1..5, do: spawn(fn -> Hermetic.call(b, :hang, 30_000) end)
+      for _ <- 1..5, do: spawn(fn -> Tether.call(b, :hang, 30_000) end)
       second = hanging(5)
 
       # A third connection under another id, and A's late DOWNs: nothing
       # touches B's handlers.
       {:ok, other} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "y"}))
+        Tether.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "y"}))
 
       assert eventually(fn -> up?(other) end)
       # Time for A's late DOWNs to arrive and be (wrongly) acted on.
@@ -382,17 +382,17 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
+        Tether.Listener.start_link(
           server(transport: :memory, address: at, max_calls: 5, dead_after_ms: 3_000)
         )
 
       {:ok, a} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 3_000)
         )
 
       assert eventually(fn -> up?(a) end)
-      for _ <- 1..5, do: spawn(fn -> Hermetic.call(a, :hang, 60_000) end)
+      for _ <- 1..5, do: spawn(fn -> Tether.call(a, :hang, 60_000) end)
       first = hanging(5)
       [{_, server_a}] = Listening.peers(listener)
 
@@ -400,12 +400,12 @@ defmodule Hermetic.ReplacementTest do
       stall(a, server_a)
 
       {:ok, b} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 3_000)
         )
 
       assert eventually(fn -> up?(b) end)
-      for _ <- 1..5, do: spawn(fn -> Hermetic.call(b, :hang, 60_000) end)
+      for _ <- 1..5, do: spawn(fn -> Tether.call(b, :hang, 60_000) end)
       second = hanging(5)
       # The most the replaced connection's handlers may run on beside B's.
       Process.sleep(300)
@@ -427,12 +427,10 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 10_000)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 10_000))
 
       {:ok, a} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 10_000)
         )
 
@@ -443,18 +441,18 @@ defmodule Hermetic.ReplacementTest do
       old_inbox = :sys.get_state(server_a).inbox
 
       # Six seconds of casts queued on A's connection.
-      for n <- 1..60, do: :ok = Hermetic.cast(a, {:tick, n})
+      for n <- 1..60, do: :ok = Tether.cast(a, {:tick, n})
       assert_receive {:tick, 1, ^old_inbox}, 1_000
 
       stall(a, server_a)
 
       {:ok, b} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 10_000)
         )
 
       assert eventually(fn -> up?(b) end)
-      assert eventually(fn -> Hermetic.whereis(listener, "x") not in [nil, server_a] end)
+      assert eventually(fn -> Tether.whereis(listener, "x") not in [nil, server_a] end)
 
       flush = fn flush, n ->
         receive(do: ({:tick, _, ^old_inbox} -> flush.(flush, n + 1)), after: (0 -> n))
@@ -482,12 +480,10 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_500)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_500))
 
       {:ok, a} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           client(transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 1_500)
         )
 
@@ -496,12 +492,12 @@ defmodule Hermetic.ReplacementTest do
       stall(a, server_a)
 
       {:ok, b} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "x"}))
+        Tether.Peer.start_link(client(transport: :memory, address: at, hello: %{id: "x"}))
 
       assert eventually(fn -> up?(b) end)
       [{_, server_b}] = Listening.peers(listener)
-      b_ref = Hermetic.watch(b)
-      assert_receive {:hermetic, ^b_ref, :up}
+      b_ref = Tether.watch(b)
+      assert_receive {:tether, ^b_ref, :up}
 
       # A wakes after its server peer's send has timed out.
       gone(server_a)
@@ -512,7 +508,7 @@ defmodule Hermetic.ReplacementTest do
       b_status = Peers.info(b).status
       a_status = Peers.info(a).status
 
-      assert b_status == :up and Hermetic.whereis(listener, "x") == server_b,
+      assert b_status == :up and Tether.whereis(listener, "x") == server_b,
              "the replacement is #{inspect(b_status)}; the replaced client is #{inspect(a_status)}"
     end
 
@@ -524,19 +520,17 @@ defmodule Hermetic.ReplacementTest do
       x = [transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 1_500]
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_500)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_500))
 
-      {:ok, a} = Hermetic.Peer.start_link(client(x))
+      {:ok, a} = Tether.Peer.start_link(client(x))
       assert eventually(fn -> up?(a) end)
       [{"x", server_a}] = Listening.peers(listener)
       stall(a, server_a)
 
-      {:ok, b} = Hermetic.Peer.start_link(client(x))
+      {:ok, b} = Tether.Peer.start_link(client(x))
 
       assert eventually(fn ->
-               up?(b) and Hermetic.whereis(listener, "x") not in [nil, server_a]
+               up?(b) and Tether.whereis(listener, "x") not in [nil, server_a]
              end)
 
       server_b = Listening.whereis(listener, "x")
@@ -545,7 +539,7 @@ defmodule Hermetic.ReplacementTest do
       Process.exit(server_b, :kill)
 
       assert eventually(fn ->
-               up?(b) and Hermetic.whereis(listener, "x") not in [nil, server_a, server_b]
+               up?(b) and Tether.whereis(listener, "x") not in [nil, server_a, server_b]
              end)
 
       server_b2 = Listening.whereis(listener, "x")
@@ -556,7 +550,7 @@ defmodule Hermetic.ReplacementTest do
       # Time for A to redial and (wrongly) evict B.
       Process.sleep(1_500)
 
-      assert up?(b) and Hermetic.whereis(listener, "x") == server_b2,
+      assert up?(b) and Tether.whereis(listener, "x") == server_b2,
              "the replacement is #{inspect(Peers.info(b).status)}; " <>
                "the frozen client is #{inspect(Peers.info(a).status)}"
     end
@@ -568,18 +562,16 @@ defmodule Hermetic.ReplacementTest do
       x = [transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 1_500]
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_500)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_500))
 
-      {:ok, a} = Hermetic.Peer.start_link(client(x))
+      {:ok, a} = Tether.Peer.start_link(client(x))
       assert eventually(fn -> up?(a) end)
       [{"x", server_a}] = Listening.peers(listener)
       stall(a, server_a)
 
-      {:ok, b} = Hermetic.Peer.start_link(client(x))
+      {:ok, b} = Tether.Peer.start_link(client(x))
       assert eventually(fn -> up?(b) end)
-      {:ok, c} = Hermetic.Peer.start_link(client(x))
+      {:ok, c} = Tether.Peer.start_link(client(x))
       assert eventually(fn -> up?(c) and Peers.info(b).status == :replaced end)
       server_c = Listening.whereis(listener, "x")
 
@@ -588,7 +580,7 @@ defmodule Hermetic.ReplacementTest do
       # Time for A to redial and (wrongly) evict C.
       Process.sleep(1_500)
 
-      assert up?(c) and Hermetic.whereis(listener, "x") == server_c,
+      assert up?(c) and Tether.whereis(listener, "x") == server_c,
              "the newest run is #{inspect(Peers.info(c).status)}; " <>
                "the frozen client is #{inspect(Peers.info(a).status)}"
     end
@@ -602,12 +594,10 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_000)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_000))
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, dead_after_ms: 1_000))
+        Tether.Peer.start_link(client(transport: :memory, address: at, dead_after_ms: 1_000))
 
       assert eventually(fn -> up?(c) end)
       [{"c", stale}] = Listening.peers(listener)
@@ -617,7 +607,7 @@ defmodule Hermetic.ReplacementTest do
       :erlang.suspend_process(stale)
 
       assert eventually(fn ->
-               match?([{"c", p}] when p != stale, Hermetic.peers(listener)) and up?(c)
+               match?([{"c", p}] when p != stale, Tether.peers(listener)) and up?(c)
              end)
 
       [{"c", second}] = Listening.peers(listener)
@@ -629,12 +619,12 @@ defmodule Hermetic.ReplacementTest do
 
       back =
         eventually(fn ->
-          match?([{"c", p}] when p not in [stale, second], Hermetic.peers(listener)) and up?(c)
+          match?([{"c", p}] when p not in [stale, second], Tether.peers(listener)) and up?(c)
         end)
 
       assert back,
              "after its second drop the client is #{inspect(Peers.info(c).status)}, " <>
-               "the listener holds #{inspect(Hermetic.peers(listener))}"
+               "the listener holds #{inspect(Tether.peers(listener))}"
     end
 
     test "a client restarted by its supervisor (a new run) reconnects and wins its id back" do
@@ -642,14 +632,12 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_000)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_000))
 
       {:ok, sup} =
         Supervisor.start_link(
           [
-            Hermetic.Peer.child_spec(
+            Tether.Peer.child_spec(
               client(transport: :memory, address: at, id: :a, dead_after_ms: 1_000)
             )
           ],
@@ -660,7 +648,7 @@ defmodule Hermetic.ReplacementTest do
       assert eventually(fn -> up?(a) end)
 
       {:ok, b} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, dead_after_ms: 1_000))
+        Tether.Peer.start_link(client(transport: :memory, address: at, dead_after_ms: 1_000))
 
       assert eventually(fn -> up?(b) end)
       assert eventually(fn -> Peers.info(a).status == :replaced end)
@@ -675,7 +663,7 @@ defmodule Hermetic.ReplacementTest do
       [{:a, a2, _, _}] = Supervisor.which_children(sup)
       assert eventually(fn -> up?(a2) end)
       assert eventually(fn -> Peers.info(b).status == :replaced end)
-      assert eventually(fn -> [{"c", _}] = Hermetic.peers(listener) end)
+      assert eventually(fn -> [{"c", _}] = Tether.peers(listener) end)
       Supervisor.stop(sup)
     end
 
@@ -683,12 +671,10 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_000)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_000))
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, dead_after_ms: 1_000))
+        Tether.Peer.start_link(client(transport: :memory, address: at, dead_after_ms: 1_000))
 
       assert eventually(fn -> up?(c) end)
 
@@ -697,11 +683,11 @@ defmodule Hermetic.ReplacementTest do
         Process.exit(s, :kill)
 
         assert eventually(fn ->
-                 match?([{"c", p}] when p != s, Hermetic.peers(listener)) and up?(c)
+                 match?([{"c", p}] when p != s, Tether.peers(listener)) and up?(c)
                end)
       end
 
-      assert {:ok, :done} = Hermetic.call(c, :quick)
+      assert {:ok, :done} = Tether.call(c, :quick)
     end
   end
 
@@ -711,7 +697,7 @@ defmodule Hermetic.ReplacementTest do
     # the id had come back and gone again a moment before.
     test "for the whole grace after it last went, not after it first went" do
       {:ok, listener} =
-        Hermetic.listen(protocol: @protocol, transport: :tcp, anyone: true, port: 0)
+        Tether.listen(protocol: @protocol, transport: :tcp, anyone: true, port: 0)
 
       # The listener's registrar takes peers' registrations: the test
       # registers by hand, so no public function stands in for it.
@@ -731,11 +717,11 @@ defmodule Hermetic.ReplacementTest do
       # first went fires now, said here by hand so no clock is raced: it
       # is not the last going's, and forgets nothing.
       Process.exit(new, :kill)
-      assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
+      assert eventually(fn -> Tether.whereis(listener, "x") == nil end)
       again = run.()
       assert :ok = GenServer.call(registrar, {:register, "x", again, "run-b"})
       Process.exit(again, :kill)
-      assert eventually(fn -> Hermetic.whereis(listener, "x") == nil end)
+      assert eventually(fn -> Tether.whereis(listener, "x") == nil end)
 
       # The registry's timer for the id: nothing public says it.
       %{away: %{"x" => last}} = Listening.rules(listener).registry
@@ -757,7 +743,7 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
+        Tether.Listener.start_link(
           server(transport: :memory, address: at, dead_after_ms: 300, heartbeat_ms: 100)
         )
 
@@ -765,14 +751,14 @@ defmodule Hermetic.ReplacementTest do
         hello = %{id: "id#{i}"}
 
         {:ok, a} =
-          Hermetic.Peer.start_link(
+          Tether.Peer.start_link(
             client(transport: :memory, address: at, hello: hello, dead_after_ms: 1_000)
           )
 
         assert eventually(fn -> up?(a) end)
 
         {:ok, b} =
-          Hermetic.Peer.start_link(
+          Tether.Peer.start_link(
             client(transport: :memory, address: at, hello: hello, dead_after_ms: 1_000)
           )
 
@@ -781,7 +767,7 @@ defmodule Hermetic.ReplacementTest do
         GenServer.stop(b)
       end
 
-      assert eventually(fn -> Hermetic.peers(listener) == [] end)
+      assert eventually(fn -> Tether.peers(listener) == [] end)
       # The registry's replaced runs: nothing public says them.
       assert eventually(fn -> Listening.rules(listener).registry.retired == %{} end)
       retired = Listening.rules(listener).registry.retired
@@ -795,16 +781,14 @@ defmodule Hermetic.ReplacementTest do
       x = [transport: :memory, address: at, hello: %{id: "x"}, dead_after_ms: 1_500]
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_500)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_500))
 
-      {:ok, a} = Hermetic.Peer.start_link(client(x))
+      {:ok, a} = Tether.Peer.start_link(client(x))
       assert eventually(fn -> up?(a) end)
-      {:ok, b} = Hermetic.Peer.start_link(client(x))
+      {:ok, b} = Tether.Peer.start_link(client(x))
       assert eventually(fn -> up?(b) and Peers.info(a).status == :replaced end)
       GenServer.stop(b)
-      assert eventually(fn -> Hermetic.peers(listener) == [] end)
+      assert eventually(fn -> Tether.peers(listener) == [] end)
 
       # The registry's replaced runs: nothing public says them.
       assert eventually(fn ->
@@ -821,22 +805,20 @@ defmodule Hermetic.ReplacementTest do
       at = address()
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
-          server(transport: :memory, address: at, dead_after_ms: 1_000)
-        )
+        Tether.Listener.start_link(server(transport: :memory, address: at, dead_after_ms: 1_000))
 
       {:ok, c} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           client(transport: :memory, address: at, backoff_ms: {300, 300}, dead_after_ms: 1_000)
         )
 
       assert eventually(fn -> up?(c) end)
-      c_ref = Hermetic.watch(c)
-      assert_receive {:hermetic, ^c_ref, :up}
+      c_ref = Tether.watch(c)
+      assert_receive {:tether, ^c_ref, :up}
 
       [{"c", s}] = Listening.peers(listener)
       Process.exit(s, :kill)
-      assert_receive {:hermetic, ^c_ref, :down}, 2_000
+      assert_receive {:tether, ^c_ref, :down}, 2_000
 
       # As if this run had been replaced and missed the frame (a stuck
       # send, a lost frame): its instance is retired for its id, which a
@@ -849,7 +831,7 @@ defmodule Hermetic.ReplacementTest do
 
       assert eventually(fn -> Peers.info(c).status == :replaced end)
 
-      assert_receive {:hermetic, ^c_ref, :replaced},
+      assert_receive {:tether, ^c_ref, :replaced},
                      500,
                      "the client was turned away as replaced and its watcher heard nothing"
     end
@@ -857,43 +839,43 @@ defmodule Hermetic.ReplacementTest do
     test "watchers hear :replaced once, telemetry fires once, info says :replaced" do
       at = address()
       protocol = unique_protocol()
-      forward([:hermetic, :connection, :replaced], protocol, &(&1.role == :client))
+      forward([:tether, :connection, :replaced], protocol, &(&1.role == :client))
       x = [transport: :memory, address: at, hello: %{id: "x"}, protocol: protocol]
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
+        Tether.Listener.start_link(
           server(transport: :memory, address: at, protocol: protocol, dead_after_ms: 1_500)
         )
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(x ++ [backoff_ms: {300, 300}, dead_after_ms: 1_500]))
+        Tether.Peer.start_link(client(x ++ [backoff_ms: {300, 300}, dead_after_ms: 1_500]))
 
       assert eventually(fn -> up?(c) end)
-      c_ref = Hermetic.watch(c)
-      assert_receive {:hermetic, ^c_ref, :up}
+      c_ref = Tether.watch(c)
+      assert_receive {:tether, ^c_ref, :up}
       [{"x", s}] = Listening.peers(listener)
       Process.exit(s, :kill)
-      assert_receive {:hermetic, ^c_ref, :down}, 2_000
+      assert_receive {:tether, ^c_ref, :down}, 2_000
 
       # The run's instance token: nothing public says it.
       instance = :sys.get_state(c).instance
 
       :ok = Listening.retire(listener, "x", instance)
 
-      assert_receive {:hermetic, ^c_ref, :replaced}, 2_000
+      assert_receive {:tether, ^c_ref, :replaced}, 2_000
       assert_receive %{reason: :replaced}, 500
-      refute_receive {:hermetic, ^c_ref, _}, 800
+      refute_receive {:tether, ^c_ref, _}, 800
       refute_receive %{reason: _}, 10
       assert Peers.info(c).status == :replaced
       # A watcher arriving later is told how it is now.
       spawn_watcher =
         Task.async(fn ->
-          ref = Hermetic.watch(c)
-          receive(do: ({:hermetic, ^ref, status} -> status))
+          ref = Tether.watch(c)
+          receive(do: ({:tether, ^ref, status} -> status))
         end)
 
       assert :replaced = Task.await(spawn_watcher)
-      assert {:error, :disconnected} = Hermetic.call(c, :quick)
+      assert {:error, :disconnected} = Tether.call(c, :quick)
     end
 
     test "a client told :replaced while it dials gives that dial up, and later dials again" do
@@ -902,13 +884,13 @@ defmodule Hermetic.ReplacementTest do
       {:ok, port} = :inet.port(listen)
 
       {:ok, c} =
-        Hermetic.connect(
+        Tether.connect(
           tcp_client(port, connect_timeout: 60_000, heartbeat_ms: 200, dead_after_ms: 5_000)
         )
 
-      on_exit(fn -> Hermetic.stop(c) end)
-      c_ref = Hermetic.watch(c)
-      assert_receive {:hermetic, ^c_ref, :down}
+      on_exit(fn -> Tether.stop(c) end)
+      c_ref = Tether.watch(c)
+      assert_receive {:tether, ^c_ref, :down}
       {:ok, s} = :gen_tcp.accept(listen, 2_000)
       {:ok, {:hello, _, _, _, _, _}} = Wire.recv_term(s, 2_000)
       # The process dialing for the client: no public function names it,
@@ -918,10 +900,10 @@ defmodule Hermetic.ReplacementTest do
       ref = Process.monitor(connector)
 
       send(c, :replaced)
-      assert_receive {:hermetic, ^c_ref, :replaced}
+      assert_receive {:tether, ^c_ref, :replaced}
       assert_receive {:DOWN, ^ref, :process, ^connector, _}, 2_000
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
-      assert {:ok, %{status: :replaced}} = Hermetic.info(c)
+      assert {:ok, %{status: :replaced}} = Tether.info(c)
       # It waits, and dials again: a new connection, not the old one.
       assert {:ok, s2} = :gen_tcp.accept(listen, 5_000)
       assert {:ok, {:hello, _, _, _, _, _}} = Wire.recv_term(s2, 2_000)
@@ -936,9 +918,9 @@ defmodule Hermetic.ReplacementTest do
       secret = :crypto.strong_rand_bytes(32)
 
       {:ok, listener} =
-        Hermetic.listen(protocol: @protocol, transport: :tcp, port: 0, secret: secret)
+        Tether.listen(protocol: @protocol, transport: :tcp, port: 0, secret: secret)
 
-      real = Hermetic.address(listener)
+      real = Tether.address(listener)
 
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listen)
@@ -947,7 +929,7 @@ defmodule Hermetic.ReplacementTest do
       spawn_link(fn -> meddle(listen, real, test, 1) end)
 
       {:ok, peer} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: @protocol,
           transport: :tcp,
           anyone: true,
@@ -957,13 +939,13 @@ defmodule Hermetic.ReplacementTest do
           backoff_ms: {10, 20}
         )
 
-      peer_ref = Hermetic.watch(peer)
+      peer_ref = Tether.watch(peer)
 
       # It dials again, and again.
       assert_receive {:meddled, 1}, 5_000
       assert_receive {:meddled, 2}, 5_000
       assert_receive {:meddled, 3}, 5_000
-      refute_received {:hermetic, ^peer_ref, :replaced}
+      refute_received {:tether, ^peer_ref, :replaced}
       assert Peers.info(peer).status == :down
 
       GenServer.stop(peer)
@@ -975,9 +957,9 @@ defmodule Hermetic.ReplacementTest do
       secret = :crypto.strong_rand_bytes(32)
 
       {:ok, listener} =
-        Hermetic.listen(protocol: @protocol, transport: :tcp, port: 0, secret: secret)
+        Tether.listen(protocol: @protocol, transport: :tcp, port: 0, secret: secret)
 
-      real = Hermetic.address(listener)
+      real = Tether.address(listener)
 
       {:ok, listen} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, reuseaddr: true])
       {:ok, port} = :inet.port(listen)
@@ -985,7 +967,7 @@ defmodule Hermetic.ReplacementTest do
       spawn_link(fn -> inject(listen, real, test, 1) end)
 
       {:ok, peer} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: @protocol,
           transport: :tcp,
           anyone: true,
@@ -995,12 +977,12 @@ defmodule Hermetic.ReplacementTest do
           backoff_ms: {10, 20}
         )
 
-      peer_ref = Hermetic.watch(peer)
+      peer_ref = Tether.watch(peer)
 
       assert_receive {:injected, 1}, 5_000
       assert_receive {:injected, 2}, 5_000
       assert_receive {:injected, 3}, 5_000
-      refute_received {:hermetic, ^peer_ref, :replaced}
+      refute_received {:tether, ^peer_ref, :replaced}
 
       GenServer.stop(peer)
       GenServer.stop(listener)
@@ -1010,7 +992,7 @@ defmodule Hermetic.ReplacementTest do
       secret = :crypto.strong_rand_bytes(32)
 
       {:ok, listener} =
-        Hermetic.listen(
+        Tether.listen(
           protocol: @protocol,
           transport: :tcp,
           anyone: true,
@@ -1021,12 +1003,12 @@ defmodule Hermetic.ReplacementTest do
 
       dial = fn ->
         {:ok, peer} =
-          Hermetic.connect(
+          Tether.connect(
             protocol: @protocol,
             transport: :tcp,
             anyone: true,
             host: "127.0.0.1",
-            port: Hermetic.address(listener),
+            port: Tether.address(listener),
             secret: secret,
             hello: %{id: "same"}
           )
@@ -1036,11 +1018,11 @@ defmodule Hermetic.ReplacementTest do
 
       first = dial.()
       assert eventually(fn -> Peers.info(first).status == :up end)
-      first_ref = Hermetic.watch(first)
-      assert_receive {:hermetic, ^first_ref, :up}
+      first_ref = Tether.watch(first)
+      assert_receive {:tether, ^first_ref, :up}
 
       second = dial.()
-      assert_receive {:hermetic, ^first_ref, :replaced}, 5_000
+      assert_receive {:tether, ^first_ref, :replaced}, 5_000
       assert eventually(fn -> Peers.info(second).status == :up end)
 
       Enum.each([first, second], &GenServer.stop/1)
@@ -1073,7 +1055,7 @@ defmodule Hermetic.ReplacementTest do
         end)
 
       {:ok, c} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           client(
             transport: :tcp,
             anyone: true,
@@ -1091,7 +1073,7 @@ defmodule Hermetic.ReplacementTest do
 
       # The real server comes (back) on its port.
       {:ok, _listener} =
-        Hermetic.Listener.start_link(
+        Tether.Listener.start_link(
           server(transport: :tcp, anyone: true, port: port, dead_after_ms: 1_500)
         )
 

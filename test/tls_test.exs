@@ -1,6 +1,6 @@
-defmodule Hermetic.TlsTest do
+defmodule Tether.TlsTest do
   @moduledoc """
-  TLS, the link Hermetic uses unless told otherwise. A shared secret is
+  TLS, the link Tether uses unless told otherwise. A shared secret is
   all it takes: the listener makes its own certificate, and the secret,
   tied to the TLS session, proves each end. Certificates checked the
   usual way work too. Either end refuses to start with no way to know
@@ -13,10 +13,10 @@ defmodule Hermetic.TlsTest do
   @moduletag :capture_log
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.{Greeter, Listening, ServerHandler}
-  alias Hermetic.Transport
+  alias Tether.Test.{Greeter, Listening, ServerHandler}
+  alias Tether.Transport
 
   @secret String.duplicate("s", 32)
   @tls Path.expand("support/tls", __DIR__)
@@ -25,7 +25,7 @@ defmodule Hermetic.TlsTest do
   defp client_tls, do: [verify: :verify_peer, cacertfile: ~c"#{@tls}/ca.pem"]
 
   defp listen(opts) do
-    Hermetic.listen(
+    Tether.listen(
       Keyword.merge(
         [
           protocol: "greeting",
@@ -42,13 +42,13 @@ defmodule Hermetic.TlsTest do
   end
 
   defp connect(listener, opts) do
-    Hermetic.connect(
+    Tether.connect(
       Keyword.merge(
         [
           protocol: "greeting",
           transport: :tls,
           host: "127.0.0.1",
-          port: Hermetic.address(listener),
+          port: Tether.address(listener),
           hello: %{id: "runner"}
         ],
         opts
@@ -58,11 +58,11 @@ defmodule Hermetic.TlsTest do
 
   # :up, {:down, why}, or :nothing if neither is heard in 1.5 seconds.
   defp up(peer) do
-    peer_ref = Hermetic.watch(peer)
+    peer_ref = Tether.watch(peer)
 
     receive do
-      {:hermetic, ^peer_ref, :up} -> :up
-      {:hermetic, ^peer_ref, {:down, why}} -> {:down, why}
+      {:tether, ^peer_ref, :up} -> :up
+      {:tether, ^peer_ref, {:down, why}} -> {:down, why}
     after
       1_500 -> :nothing
     end
@@ -80,7 +80,7 @@ defmodule Hermetic.TlsTest do
       )
 
     eventually(fn -> up?(peer) end) &&
-      Hermetic.call(peer, :me) == {:ok, {:you, "honest", :paid}}
+      Tether.call(peer, :me) == {:ok, {:you, "honest", :paid}}
   end
 
   # Refused options raise in the caller; a refusal that needs the started
@@ -105,17 +105,17 @@ defmodule Hermetic.TlsTest do
       {:ok, listener} = listen(secret: @secret)
       {:ok, peer} = connect(listener, secret: @secret)
       assert up(peer) == :up
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
-      assert {:ok, %{link: :tls}} = Hermetic.info(peer)
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(peer, :me)
+      assert {:ok, %{link: :tls}} = Tether.info(peer)
     end
 
     test "what goes over the wire is TLS 1.3, not the frames" do
       {:ok, listener} = listen(secret: @secret)
 
       {:ok, plain} =
-        :gen_tcp.connect(~c"127.0.0.1", Hermetic.address(listener), [:binary, active: false])
+        :gen_tcp.connect(~c"127.0.0.1", Tether.address(listener), [:binary, active: false])
 
-      # A plain Hermetic hello is no TLS record: the listener answers with an alert, or closes.
+      # A plain Tether hello is no TLS record: the listener answers with an alert, or closes.
       :ok = :gen_tcp.send(plain, <<0, 0, 0, 5, "hello">>)
 
       case :gen_tcp.recv(plain, 0, 2_000) do
@@ -129,7 +129,7 @@ defmodule Hermetic.TlsTest do
       {:ok, listener} = listen(secret: @secret)
       {:ok, peer} = connect(listener, secret: String.duplicate("x", 32))
       refute up(peer) == :up
-      refute Hermetic.Test.Peers.info(peer).status == :up
+      refute Tether.Test.Peers.info(peer).status == :up
     end
 
     test "each listener makes its own certificate, and the client is shown it" do
@@ -160,7 +160,7 @@ defmodule Hermetic.TlsTest do
       # can end its TLS. What it can't do is carry the client's proofs
       # into its own TLS session with the real server.
       {:ok, listener} = listen(secret: @secret, socket: server_tls())
-      real = Hermetic.address(listener)
+      real = Tether.address(listener)
 
       {:ok, fake} =
         :ssl.listen(0, [:binary, packet: 4, active: false, reuseaddr: true] ++ server_tls())
@@ -194,7 +194,7 @@ defmodule Hermetic.TlsTest do
       end)
 
       {:ok, client} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: "greeting",
           transport: :tls,
           host: "127.0.0.1",
@@ -211,14 +211,14 @@ defmodule Hermetic.TlsTest do
       # The client found the server's proof didn't hold for its own TLS
       # session, and closed without sending its hello or a proof.
       assert {:error, _} = proof
-      refute Hermetic.Test.Peers.info(client).status == :up
+      refute Tether.Test.Peers.info(client).status == :up
     end
   end
 
   describe "with no transport: said" do
     test "it is TLS, and a secret is all it takes" do
       {:ok, listener} =
-        Hermetic.listen(
+        Tether.listen(
           protocol: "greeting",
           handler: Greeter,
           ip: "127.0.0.1",
@@ -229,17 +229,17 @@ defmodule Hermetic.TlsTest do
         )
 
       {:ok, peer} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: "greeting",
           host: "127.0.0.1",
-          port: Hermetic.address(listener),
+          port: Tether.address(listener),
           secret: @secret,
           hello: %{id: "runner"}
         )
 
       assert up(peer) == :up
-      assert Hermetic.Test.Peers.info(peer).link == :tls
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
+      assert Tether.Test.Peers.info(peer).link == :tls
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(peer, :me)
     end
 
     test "with no secret either, starting is refused, naming secret:" do
@@ -247,14 +247,14 @@ defmodule Hermetic.TlsTest do
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.listen(protocol: "greeting", handler: Greeter, port: 0)
+                 Tether.listen(protocol: "greeting", handler: Greeter, port: 0)
                end)
 
       assert message =~ "secret:"
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.connect(
+                 Tether.connect(
                    protocol: "greeting",
                    host: "127.0.0.1",
                    port: 1,
@@ -272,7 +272,7 @@ defmodule Hermetic.TlsTest do
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.connect(
+                 Tether.connect(
                    protocol: "greeting",
                    transport: :tls,
                    host: "127.0.0.1",
@@ -293,7 +293,7 @@ defmodule Hermetic.TlsTest do
     test "a listener with only a certificate of its own, no secret, is refused" do
       assert {:argument, message} =
                start_error(fn ->
-                 Hermetic.listen(
+                 Tether.listen(
                    protocol: "greeting",
                    handler: Greeter,
                    port: 0,
@@ -307,7 +307,7 @@ defmodule Hermetic.TlsTest do
     test "a client that checks nothing (verify_none, or its own verify_fun) is refused" do
       assert {:argument, _} =
                start_error(fn ->
-                 Hermetic.connect(
+                 Tether.connect(
                    protocol: "greeting",
                    host: "127.0.0.1",
                    port: 1,
@@ -317,7 +317,7 @@ defmodule Hermetic.TlsTest do
 
       assert {:argument, _} =
                start_error(fn ->
-                 Hermetic.connect(
+                 Tether.connect(
                    protocol: "greeting",
                    host: "127.0.0.1",
                    port: 1,
@@ -332,7 +332,7 @@ defmodule Hermetic.TlsTest do
     test "what does authenticate starts: client certificates asked for, a CA to check, anyone: true" do
       assert {:started, l} =
                start_error(fn ->
-                 Hermetic.listen(
+                 Tether.listen(
                    protocol: "greeting",
                    handler: Greeter,
                    port: 0,
@@ -347,11 +347,11 @@ defmodule Hermetic.TlsTest do
                  )
                end)
 
-      Hermetic.stop(l)
+      Tether.stop(l)
 
       assert {:started, l} =
                start_error(fn ->
-                 Hermetic.listen(
+                 Tether.listen(
                    protocol: "greeting",
                    handler: Greeter,
                    port: 0,
@@ -361,11 +361,11 @@ defmodule Hermetic.TlsTest do
                  )
                end)
 
-      Hermetic.stop(l)
+      Tether.stop(l)
 
       assert {:started, c} =
                start_error(fn ->
-                 Hermetic.connect(
+                 Tether.connect(
                    protocol: "greeting",
                    host: "localhost",
                    port: 1,
@@ -373,11 +373,11 @@ defmodule Hermetic.TlsTest do
                  )
                end)
 
-      Hermetic.stop(c)
+      Tether.stop(c)
 
       assert {:started, c} =
                start_error(fn ->
-                 Hermetic.connect(
+                 Tether.connect(
                    protocol: "greeting",
                    host: "127.0.0.1",
                    port: 1,
@@ -386,7 +386,7 @@ defmodule Hermetic.TlsTest do
                  )
                end)
 
-      Hermetic.stop(c)
+      Tether.stop(c)
     end
   end
 
@@ -407,28 +407,28 @@ defmodule Hermetic.TlsTest do
         )
 
       assert never(fn -> up?(peer) end, 300)
-      assert Hermetic.Test.Peers.info(peer).status == :down
+      assert Tether.Test.Peers.info(peer).status == :down
     end
   end
 
   describe "connections that never start TLS" do
     test "a port scan (connect, then close) does not stop it accepting" do
       {:ok, listener} = listen(anyone: true, socket: server_tls())
-      port = Hermetic.address(listener)
+      port = Tether.address(listener)
 
       for _ <- 1..5 do
         {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary])
         :gen_tcp.close(s)
       end
 
-      assert eventually(fn -> match?({:ok, %{accepted: 5}}, Hermetic.listener_info(listener)) end)
+      assert eventually(fn -> match?({:ok, %{accepted: 5}}, Tether.listener_info(listener)) end)
       assert Process.alive?(listener)
       assert served?(listener)
     end
 
     test "connections that never start TLS do not hold up anyone else" do
       {:ok, listener} = listen(anyone: true, socket: server_tls())
-      port = Hermetic.address(listener)
+      port = Tether.address(listener)
 
       idle =
         for _ <- 1..20 do
@@ -444,7 +444,7 @@ defmodule Hermetic.TlsTest do
       {:ok, listener} = listen(anyone: true, socket: server_tls())
 
       {:ok, s} =
-        :gen_tcp.connect(~c"127.0.0.1", Hermetic.address(listener), [:binary, active: false])
+        :gen_tcp.connect(~c"127.0.0.1", Tether.address(listener), [:binary, active: false])
 
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 7_000)
     end
@@ -457,14 +457,14 @@ defmodule Hermetic.TlsTest do
 
       # Opens TCP and never starts the TLS handshake.
       {:ok, _idle} =
-        :gen_tcp.connect(~c"127.0.0.1", Hermetic.address(listener), [:binary, active: false])
+        :gen_tcp.connect(~c"127.0.0.1", Tether.address(listener), [:binary, active: false])
 
-      assert eventually(fn -> match?({:ok, %{accepted: 1}}, Hermetic.listener_info(listener)) end)
+      assert eventually(fn -> match?({:ok, %{accepted: 1}}, Tether.listener_info(listener)) end)
 
       {:ok, peer} =
         connect(listener,
           protocol: "demo",
-          handler: Hermetic.Test.ClientHandler,
+          handler: Tether.Test.ClientHandler,
           # It checks no certificate (verify_none): what this is about is the
           # idle connection, not who answers.
           anyone: true,
@@ -475,7 +475,7 @@ defmodule Hermetic.TlsTest do
           backoff_ms: {10, 30}
         )
 
-      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :up end, 2_000)
+      assert eventually(fn -> Tether.Test.Peers.info(peer).status == :up end, 2_000)
     end
   end
 
@@ -492,18 +492,18 @@ defmodule Hermetic.TlsTest do
         )
 
       assert eventually(fn -> up?(client) end)
-      client_ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^client_ref, :up}
+      client_ref = Tether.watch(client)
+      assert_receive {:tether, ^client_ref, :up}
 
       # Under the cap: fine. Over it, as one frame (written on the
       # client's socket by hand): the server closes the connection.
-      assert {:ok, {:you, "honest", :paid}} = Hermetic.call(client, :me)
+      assert {:ok, {:you, "honest", :paid}} = Tether.call(client, :me)
 
       capture_log(fn ->
         send_raw_over(client, {:cast, 1, {:shout, String.duplicate("x", 5_000)}})
       end)
 
-      assert_receive {:hermetic, ^client_ref, :down}, 2_000
+      assert_receive {:tether, ^client_ref, :down}, 2_000
     end
   end
 
@@ -514,7 +514,7 @@ defmodule Hermetic.TlsTest do
       log =
         capture_log(fn ->
           result =
-            :ssl.connect(~c"127.0.0.1", Hermetic.address(listener), [
+            :ssl.connect(~c"127.0.0.1", Tether.address(listener), [
               :binary,
               packet: 4,
               active: false,
@@ -529,7 +529,7 @@ defmodule Hermetic.TlsTest do
           assert eventually(fn ->
                    match?(
                      {:ok, %{accepted: 1, handshakes: 0, peers: 0}},
-                     Hermetic.listener_info(listener)
+                     Tether.listener_info(listener)
                    )
                  end)
         end)
@@ -579,7 +579,7 @@ defmodule Hermetic.TlsTest do
           )
         end)
 
-      assert {:error, {%ArgumentError{message: "Hermetic speaks TLS 1.3 only" <> _}, _}} = result
+      assert {:error, {%ArgumentError{message: "Tether speaks TLS 1.3 only" <> _}, _}} = result
     end
 
     test "a client given a second versions: doesn't start" do
@@ -587,7 +587,7 @@ defmodule Hermetic.TlsTest do
 
       {result, _log} =
         with_log(fn ->
-          GenServer.start(Hermetic.Peer,
+          GenServer.start(Tether.Peer,
             protocol: "demo",
             host: "127.0.0.1",
             port: 1,
@@ -597,7 +597,7 @@ defmodule Hermetic.TlsTest do
           )
         end)
 
-      assert {:error, {%ArgumentError{message: "Hermetic speaks TLS 1.3 only" <> _}, _}} = result
+      assert {:error, {%ArgumentError{message: "Tether speaks TLS 1.3 only" <> _}, _}} = result
     end
   end
 
@@ -625,6 +625,6 @@ defmodule Hermetic.TlsTest do
   # transport is in its state; no public function gives it.
   defp send_raw_over(client, envelope) do
     %{transport: t} = :sys.get_state(client)
-    :ok = Transport.send(t, Hermetic.Codec.frame(envelope))
+    :ok = Transport.send(t, Tether.Codec.frame(envelope))
   end
 end

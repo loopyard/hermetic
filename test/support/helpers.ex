@@ -1,8 +1,8 @@
-defmodule Hermetic.Test.Helpers do
+defmodule Tether.Test.Helpers do
   @moduledoc """
   What every test of a running peer or listener needs: waiting for a
   condition, waiting for a process to go, a peer's status, and a private
-  folder. `import Hermetic.Test.Helpers` and use these rather than a copy.
+  folder. `import Tether.Test.Helpers` and use these rather than a copy.
 
   A test never waits a fixed time for something to happen: it waits for
   the thing itself (`assert_receive`, a monitor's `:DOWN`, or
@@ -51,20 +51,20 @@ defmodule Hermetic.Test.Helpers do
 
   @doc "Whether `peer` is up now; false for one not running or too busy to say."
   def up?(nil), do: false
-  def up?(peer), do: Hermetic.Test.Peers.info(peer).status == :up
+  def up?(peer), do: Tether.Test.Peers.info(peer).status == :up
 
   @doc """
   Waits until `peer` is up, watching it rather than polling, and gives
   `peer`. Flunks if it isn't within `timeout` (5 seconds).
   """
   def wait_up(peer, timeout \\ 5_000) do
-    ref = Hermetic.watch(peer)
+    ref = Tether.watch(peer)
     deadline = System.monotonic_time(:millisecond) + timeout
 
     try do
       await_up(ref, deadline)
     after
-      Hermetic.unwatch(ref)
+      Tether.unwatch(ref)
     end
 
     peer
@@ -74,8 +74,8 @@ defmodule Hermetic.Test.Helpers do
     left = max(deadline - System.monotonic_time(:millisecond), 0)
 
     receive do
-      {:hermetic, ^ref, :up} -> :ok
-      {:hermetic, ^ref, _} -> await_up(ref, deadline)
+      {:tether, ^ref, :up} -> :ok
+      {:tether, ^ref, _} -> await_up(ref, deadline)
     after
       left -> flunk("never came up")
     end
@@ -93,7 +93,7 @@ defmodule Hermetic.Test.Helpers do
   handshake, up, or lingering after it was replaced.
   """
   def server_peers(listener) do
-    case Hermetic.Test.Listening.peer_sup(listener) do
+    case Tether.Test.Listening.peer_sup(listener) do
       nil -> []
       sup -> for {_, pid, _, _} <- DynamicSupervisor.which_children(sup), is_pid(pid), do: pid
     end
@@ -104,7 +104,7 @@ defmodule Hermetic.Test.Helpers do
   `:local` listener's socket goes in one.
   """
   def private_dir do
-    dir = Path.join(System.tmp_dir!(), "hermetic-#{System.unique_integer([:positive])}")
+    dir = Path.join(System.tmp_dir!(), "tether-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     File.chmod!(dir, 0o700)
     ExUnit.Callbacks.on_exit(fn -> File.rm_rf(dir) end)

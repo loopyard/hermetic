@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.CodecLawsTest
+public import Elixir.Tether.CodecLawsTest
 
 /-! Lemmas for the law in `codec_laws_test.exs`. `IsBool r` says a computation
 returns `true` or `false`, which is what "total" means for a predicate.
@@ -15,7 +15,7 @@ the term. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CodecLawsTest
+namespace Elixir.Tether.CodecLawsTest
 
 open Lynx
 
@@ -23,10 +23,10 @@ def IsBool (r : Except Lynx.Exception Lynx.Term) : Prop :=
   r = .ok (.atom "true") ∨ r = .ok (.atom "false")
 
 def PlainOK (v : Lynx.Term) : Prop :=
-  ∀ d : Int, IsBool (Elixir.Hermetic.Codec.«plain?/2» v (.integer d))
+  ∀ d : Int, IsBool (Elixir.Tether.Codec.«plain?/2» v (.integer d))
 
 def ItemsOK (v : Lynx.Term) : Prop :=
-  ∀ d : Int, IsBool (Elixir.Hermetic.Codec.«plain_items?/2» v (.integer d))
+  ∀ d : Int, IsBool (Elixir.Tether.Codec.«plain_items?/2» v (.integer d))
 
 /-- `andalso` of two booleans is a boolean. -/
 theorem and_bool {a b : Except Lynx.Exception Lynx.Term} (ha : IsBool a) (hb : IsBool b)
@@ -36,14 +36,14 @@ theorem and_bool {a b : Except Lynx.Exception Lynx.Term} (ha : IsBool a) (hb : I
   · right; rfl
 
 theorem items_unfold (v d : Lynx.Term) :
-    Elixir.Hermetic.Codec.«plain_items?/2» v d =
+    Elixir.Tether.Codec.«plain_items?/2» v d =
       match v with
       | Lynx.Term.nil => pure (Lynx.Term.atom "true")
       | Lynx.Term.cons x rest =>
-        Lynx.Except.andAlso (Elixir.Hermetic.Codec.«plain?/2» x d)
-          (Elixir.Hermetic.Codec.«plain_items?/2» rest d) true
+        Lynx.Except.andAlso (Elixir.Tether.Codec.«plain?/2» x d)
+          (Elixir.Tether.Codec.«plain_items?/2» rest d) true
       | _ => pure (Lynx.Term.atom "false") := by
-  rw [Elixir.Hermetic.Codec.«plain_items?/2».eq_def]
+  rw [Elixir.Tether.Codec.«plain_items?/2».eq_def]
   cases v <;> rfl
 
 theorem items_ok_cons (x xs : Lynx.Term) (hx : PlainOK x) (hxs : ItemsOK xs) :
@@ -68,19 +68,19 @@ a boolean when every key and value is plain or not. -/
 theorem pairs_ok (L : List (Lynx.Term × Lynx.Term))
     (h : ∀ p ∈ L, PlainOK p.1 ∧ PlainOK p.2) (d : Int) :
     ∀ r, Erlang.maps.«next/1» (Lynx.Term.list (L.map fun e => .tuple #[e.1, e.2])) = .ok r →
-      IsBool (Elixir.Hermetic.Codec.«plain_pairs?/2» r (.integer d)) := by
+      IsBool (Elixir.Tether.Codec.«plain_pairs?/2» r (.integer d)) := by
   induction L with
   | nil =>
     intro r hr
     simp [Erlang.maps.«next/1»] at hr
     subst hr
-    rw [Elixir.Hermetic.Codec.«plain_pairs?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain_pairs?/2».eq_def]
     left; rfl
   | cons p ps ih =>
     intro r hr
     simp [Erlang.maps.«next/1»] at hr
     subst hr
-    rw [Elixir.Hermetic.Codec.«plain_pairs?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain_pairs?/2».eq_def]
     have hp := h p (by simp)
     have rest := ih (fun q hq => h q (by simp [hq]))
     simp only
@@ -98,16 +98,16 @@ theorem pairs_ok (L : List (Lynx.Term × Lynx.Term))
 /-- A tuple's elements, from the `n`th back to the first. -/
 theorem elements_ok (xs : Array Lynx.Term) (h : ∀ x ∈ xs, PlainOK x) (d : Int) :
     ∀ n : Nat, n ≤ xs.size →
-      IsBool (Elixir.Hermetic.Codec.«plain_elements?/3» (.tuple xs) (.integer n) (.integer d)) := by
+      IsBool (Elixir.Tether.Codec.«plain_elements?/3» (.tuple xs) (.integer n) (.integer d)) := by
   intro n
   induction n with
   | zero =>
     intro _
-    rw [Elixir.Hermetic.Codec.«plain_elements?/3».eq_def]
+    rw [Elixir.Tether.Codec.«plain_elements?/3».eq_def]
     left; rfl
   | succ n ih =>
     intro hn
-    rw [Elixir.Hermetic.Codec.«plain_elements?/3».eq_def]
+    rw [Elixir.Tether.Codec.«plain_elements?/3».eq_def]
     have hlt : n < xs.size := by omega
     have h1 : (1 : Int) ≤ (n : Int) + 1 := by omega
     have hel : Erlang.erlang.«element/2» (.integer ((n + 1 : Nat) : Int)) (.tuple xs) = .ok xs[n] := by
@@ -124,41 +124,41 @@ theorem plain_ok_and_items (v : Lynx.Term) : PlainOK v ∧ ItemsOK v := by
   induction v with
   | integer n =>
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
   | float n =>
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
   | atom n =>
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
   | reference n =>
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
     split <;> simp [Lynx.Except.andAlso, Lynx.Except.tryWith]
   | pid n =>
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
     split <;> simp [Lynx.Except.andAlso, Lynx.Except.tryWith]
   | function e m n a c _ =>
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
     split <;> simp [Lynx.Except.andAlso, Lynx.Except.tryWith]
   | bitstring b l valid =>
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     rcases l with ⟨_ | l, hl⟩
     · simp [IsBool, Lynx.Except.orElse, Erlang.erlang.«is_binary/1»]
     · simp [IsBool, Lynx.Except.orElse, Erlang.erlang.«is_binary/1»]
       split <;> simp [Lynx.Except.andAlso, Lynx.Except.tryWith]
   | nil =>
     refine ⟨fun d => ?_, items_ok_list [] (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
     split
     · simp
@@ -166,7 +166,7 @@ theorem plain_ok_and_items (v : Lynx.Term) : PlainOK v ∧ ItemsOK v := by
   | cons x xs hx hxs =>
     have hc := items_ok_cons x xs hx.1 hxs.2
     refine ⟨fun d => ?_, hc⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
     split
     · simp
@@ -174,7 +174,7 @@ theorem plain_ok_and_items (v : Lynx.Term) : PlainOK v ∧ ItemsOK v := by
   | tuple xs ih =>
     have hel := elements_ok xs (fun x hx => (ih x hx).1)
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
     split
     · simp
@@ -184,7 +184,7 @@ theorem plain_ok_and_items (v : Lynx.Term) : PlainOK v ∧ ItemsOK v := by
     refine ⟨fun d => ?_, items_ok_other _ (by simp) (by simp)⟩
     have walk : ∀ r, Erlang.maps.«next/1»
         (Lynx.Term.list ((Lynx.Term.mapEntries entries).map fun e => .tuple #[e.1, e.2])) = .ok r →
-        IsBool (Elixir.Hermetic.Codec.«plain_pairs?/2» r (.integer (d - 1))) :=
+        IsBool (Elixir.Tether.Codec.«plain_pairs?/2» r (.integer (d - 1))) :=
       pairs_ok (Lynx.Term.mapEntries entries)
         (fun p hp => by
           have hm := ih p.1 p.2 (Lynx.Term.mem_of_mem_mapEntries hp)
@@ -193,7 +193,7 @@ theorem plain_ok_and_items (v : Lynx.Term) : PlainOK v ∧ ItemsOK v := by
         let it ← Erlang.maps.«iterator/1» (.map entries)
         let r ← Erlang.maps.«next/1» it
         let depth ← Erlang.erlang.«-/2» (.integer d) (.integer 1)
-        Elixir.Hermetic.Codec.«plain_pairs?/2» r depth) := by
+        Elixir.Tether.Codec.«plain_pairs?/2» r depth) := by
       simp only [Erlang.maps.«iterator/1», Erlang.erlang.«-/2», bind, Except.bind, pure,
         Except.pure]
       cases hn : Erlang.maps.«next/1»
@@ -204,7 +204,7 @@ theorem plain_ok_and_items (v : Lynx.Term) : PlainOK v ∧ ItemsOK v := by
         | nil => rw [h] at hn; simp [Erlang.maps.«next/1»] at hn
         | cons q qs => rw [h] at hn; simp [Erlang.maps.«next/1»] at hn
       | ok r => exact walk r hn
-    rw [Elixir.Hermetic.Codec.«plain?/2».eq_def]
+    rw [Elixir.Tether.Codec.«plain?/2».eq_def]
     simp [IsBool, Lynx.Except.orElse]
     split
     · simp
@@ -226,4 +226,4 @@ theorem t_plain_total (v : Lynx.Term) (depth : Lynx.Term)
   rename_i d
   rcases (plain_ok_and_items v).1 d with h | h <;> simp [«plain_total:ensures/2», h]
 
-end Elixir.Hermetic.CodecLawsTest
+end Elixir.Tether.CodecLawsTest

@@ -1,7 +1,7 @@
-defmodule Hermetic.Conformance.Core do
+defmodule Tether.Conformance.Core do
   @moduledoc """
   Replays one trace of formal/tla/Peer.tla (through PeerTrace.tla)
-  through `Hermetic.Peer.Core.handle/2`, or a module with its functions:
+  through `Tether.Peer.Core.handle/2`, or a module with its functions:
   the whole life of the model's connections, not only their call tables.
 
   There is one core for the client (process 0) and one for each server
@@ -61,7 +61,7 @@ defmodule Hermetic.Conformance.Core do
                                          number the model has for it)
   """
 
-  import Hermetic.Conformance, only: [walk: 3, same: 4, at: 2]
+  import Tether.Conformance, only: [walk: 3, same: 4, at: 2]
 
   # This side's limit on a handler: a call that waits longer than this
   # is told `:timeout` when its handler is stopped at it (the model's
@@ -177,7 +177,7 @@ defmodule Hermetic.Conformance.Core do
     p = key(p)
     {acc, arm} = step(acc, p, {:handshaken, {:ok, done()}}, nil)
     {acc, armed} = step(acc, p, {:armed, 0}, nil)
-    acc = %{acc | sent: acc.sent ++ [{p, :ready, Hermetic.Codec.encode(:ready), nil}]}
+    acc = %{acc | sent: acc.sent ++ [{p, :ready, Tether.Codec.encode(:ready), nil}]}
 
     with {:ok, acc} <- expect("the server arms its link", :arm in arm, acc),
          do: same("an arriving server does nothing more", [], armed, acc)
@@ -497,7 +497,7 @@ defmodule Hermetic.Conformance.Core do
   end
 
   # A message or reply as the bytes it is handed over and sent as
-  # (`Hermetic.Codec.say/1`).
+  # (`Tether.Codec.say/1`).
   defp bytes(term), do: :erlang.term_to_binary(term)
 
   defp answer("reply"), do: :ok

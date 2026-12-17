@@ -1,20 +1,20 @@
-defmodule Hermetic.Test.Simulation do
+defmodule Tether.Test.Simulation do
   @moduledoc """
   A deterministic simulation of one client and the server peers it
-  connects to, as their cores (`Hermetic.Peer.Core.handle/2`), over a
+  connects to, as their cores (`Tether.Peer.Core.handle/2`), over a
   simulated network, under virtual time. Nothing here is a process, a
   socket or a clock: one seed gives one run, event for event, so a run
   that breaks a promise is replayed with its seed alone.
 
-  What it plays, in place of `Hermetic.Peer`, the listener and the
+  What it plays, in place of `Tether.Peer`, the listener and the
   network:
 
-    * the shell (`Hermetic.Peer`): each effect done as the peer does it,
+    * the shell (`Tether.Peer`): each effect done as the peer does it,
       timers that fire after they are cancelled when their message is in
       the mailbox already, a frame read only after `{:read_next, _}`, a
       process that is paused, so its mailbox fills;
-    * the listener: `Hermetic.Listener.Registry` and
-      `Hermetic.Listener.Admission`, the pure rules it runs by, for who
+    * the listener: `Tether.Listener.Registry` and
+      `Tether.Listener.Admission`, the pure rules it runs by, for who
       holds the id and who is overtaken;
     * the network: each connection is two one-way byte streams, in
       order, with a latency, a rate in bytes per millisecond (a frame
@@ -26,12 +26,12 @@ defmodule Hermetic.Test.Simulation do
     * the callers: calls, casts and syncs from both ends at random, with
       handlers that answer, are slow, raise, answer what is not plain
       data, hang, are killed, or have no clause; callers that die; and a
-      caller's own wait (`Hermetic.call/3` gives up a second past its
+      caller's own wait (`Tether.call/3` gives up a second past its
       timeout).
 
   At the end the faults stop, the client must come back up and answer a
   call, and everything is stopped. The run is then held to the same
-  ledger `test/whole_test.exs` uses (`Hermetic.Test.Whole.Ledger`: C1-C5,
+  ledger `test/whole_test.exs` uses (`Tether.Test.Whole.Ledger`: C1-C5,
   L1, L5, F2), and to what only a simulation can see: no caller answered
   twice, at most `max_calls` handlers at once, a sender never past the
   cast window it was given, no honest sender closed as overloaded, every
@@ -42,9 +42,9 @@ defmodule Hermetic.Test.Simulation do
   trace.
   """
 
-  alias Hermetic.Listener.{Admission, Registry}
-  alias Hermetic.Running
-  alias Hermetic.Test.Whole.Ledger
+  alias Tether.Listener.{Admission, Registry}
+  alias Tether.Running
+  alias Tether.Test.Whole.Ledger
 
   @id :shop
   @run "a run"
@@ -53,12 +53,12 @@ defmodule Hermetic.Test.Simulation do
   # ---- running ----
 
   @doc """
-  One run. `opts`: `impl:` the core (default `Hermetic.Peer.Core`; a
+  One run. `opts`: `impl:` the core (default `Tether.Peer.Core`; a
   mutant to see the checks catch it), `length:` the virtual milliseconds
   of work and faults (default 20 000).
   """
   def run(seed, opts \\ []) do
-    w = world(seed, Keyword.get(opts, :impl, Hermetic.Peer.Core), Keyword.get(opts, :length))
+    w = world(seed, Keyword.get(opts, :impl, Tether.Peer.Core), Keyword.get(opts, :length))
     w = loop(w)
     w = finish(w)
 
@@ -299,7 +299,7 @@ defmodule Hermetic.Test.Simulation do
 
   # Whose mailbox an item is in: a paused peer takes it when it wakes, in
   # the order it came, a
-  # dead one never (a request to it is answered as Hermetic.call/3 does
+  # dead one never (a request to it is answered as Tether.call/3 does
   # for a process that is gone).
   defp dispatch(w, seq, item) do
     case owner(item) do
@@ -382,7 +382,7 @@ defmodule Hermetic.Test.Simulation do
     if peer.writer != nil, do: transmit(w, pid, peer.writer, bytes), else: w
   end
 
-  # A message in parts, as Hermetic.Peer.Writer sends it: its frame in
+  # A message in parts, as Tether.Peer.Writer sends it: its frame in
   # its turn, then a part at a time, with what is sent meanwhile going
   # between them.
   defp effect(w, pid, {:send_parts, envelope, bytes, body}) do
@@ -403,9 +403,9 @@ defmodule Hermetic.Test.Simulation do
 
   defp effect(w, pid, :outbox_over), do: schedule(w, w.now, {:event, pid, :outbox_over})
   # A reply goes to its caller as its bytes, decoded there, as
-  # Hermetic.call/3 does.
+  # Tether.call/3 does.
   defp effect(w, _pid, {:reply, from, {:reply, bytes}}) do
-    case Hermetic.Codec.payload(bytes) do
+    case Tether.Codec.payload(bytes) do
       {:ok, _name, {:echo, n, _pad}} -> reply(w, from, {:ok, {:echo, n}})
       {:ok, _name, reply} -> reply(w, from, {:ok, reply})
       {:error, :not_understood} -> reply(w, from, {:error, :reply_not_understood})
@@ -451,7 +451,7 @@ defmodule Hermetic.Test.Simulation do
 
   # Its message comes as its bytes, decoded in the handler's process.
   defp effect(w, pid, {:start_handler, handler, ref, _name, bytes}) do
-    {:ok, _name, message} = Hermetic.Codec.payload(bytes)
+    {:ok, _name, message} = Tether.Codec.payload(bytes)
     start_handler(w, pid, handler, ref, message)
   end
 
@@ -494,7 +494,7 @@ defmodule Hermetic.Test.Simulation do
         w
 
       true ->
-        %{w | events: [{:hermetic, pid, what} | w.events]}
+        %{w | events: [{:tether, pid, what} | w.events]}
     end
   end
 
@@ -631,7 +631,7 @@ defmodule Hermetic.Test.Simulation do
     case :queue.out(Map.get(w.going, {pid, cid}, :queue.new())) do
       {{:value, part}, rest} when not conn.dead and :erlang.map_get(side, conn.open) ->
         n = byte_size(part)
-        w = transmit(w, pid, cid, Hermetic.Peer.Writer.part_head(n) <> part, n)
+        w = transmit(w, pid, cid, Tether.Peer.Writer.part_head(n) <> part, n)
         w = %{w | going: Map.put(w.going, {pid, cid}, rest)}
         free = w.conns[cid].dirs[out_dir(side)].busy_until
 
@@ -1109,11 +1109,11 @@ defmodule Hermetic.Test.Simulation do
     answer =
       case how do
         :answer ->
-          {:answer, handler, {:reply, ref, Hermetic.Codec.encode({:echo, n})}, nil}
+          {:answer, handler, {:reply, ref, Tether.Codec.encode({:echo, n})}, nil}
 
         # A slow one says its message back, so a big reply goes in parts.
         :slow ->
-          {:answer, handler, {:reply, ref, Hermetic.Codec.encode({:echo, n, pad})}, nil}
+          {:answer, handler, {:reply, ref, Tether.Codec.encode({:echo, n, pad})}, nil}
 
         :raise ->
           {:answer, handler, {:fail, ref, :raised},
@@ -1154,7 +1154,7 @@ defmodule Hermetic.Test.Simulation do
               {{seq, nil}, 0, nil, w}
 
             {:cast, seq, bytes} ->
-              {:ok, _name, message} = Hermetic.Codec.payload(bytes)
+              {:ok, _name, message} = Tether.Codec.payload(bytes)
               taken(w, pid, seq, message)
           end
 
@@ -1316,17 +1316,17 @@ defmodule Hermetic.Test.Simulation do
     w = %{w | ledger: ledger, froms: Map.put(w.froms, from, {:call, n})}
     w = request(w, pid, from, {:call, message, by})
 
-    # Hermetic.call/3 waits a second past the timeout, then says :timeout.
+    # Tether.call/3 waits a second past the timeout, then says :timeout.
     if timeout == :infinity,
       do: w,
       else: schedule(w, w.now + timeout + 1_000, {:caller_timeout, :call, n})
   end
 
-  # A call or a cast as Hermetic.call/3 and cast/3 make it: checked and
+  # A call or a cast as Tether.call/3 and cast/3 make it: checked and
   # encoded in the caller, and handed to the peer as bytes. One that is
   # not plain data is answered there, and never reaches the peer.
   defp request(w, pid, from, {kind, message, by}) do
-    case Hermetic.Codec.say(message) do
+    case Tether.Codec.say(message) do
       {:ok, bytes} -> schedule(w, w.now + 1, {:request, pid, from, {kind, bytes, by}})
       {:error, reason} -> reply(w, from, {:error, {:invalid, reason}})
     end
@@ -1753,7 +1753,7 @@ defmodule Hermetic.Test.Simulation do
   defp shrink(other), do: other
 
   defp decoded(bytes) do
-    case Hermetic.Codec.decode(bytes) do
+    case Tether.Codec.decode(bytes) do
       {:ok, envelope} -> shrink(envelope)
       _ -> {:bytes, byte_size(bytes)}
     end

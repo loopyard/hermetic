@@ -1,12 +1,12 @@
-defmodule Hermetic.MixProject do
+defmodule Tether.MixProject do
   use Mix.Project
 
   @version "0.1.0"
-  @source_url "https://github.com/loopyard/hermetic"
+  @source_url "https://github.com/loopyard/tether"
 
   def project do
     [
-      app: :hermetic,
+      app: :tether,
       version: @version,
       # What the code needs: OTP 27 (`:ssl.export_key_materials/4`, which
       # binds the handshake to its TLS session), and so Elixir 1.17, the
@@ -43,41 +43,41 @@ defmodule Hermetic.MixProject do
         # Only what an application calls or configures is published; every
         # other module is `@moduledoc false`.
         groups_for_modules: [
-          Talking: [Hermetic, Hermetic.Handler],
-          Processes: [Hermetic.Client, Hermetic.Listener],
+          Talking: [Tether, Tether.Handler],
+          Processes: [Tether.Client, Tether.Listener],
           Links: [
-            Hermetic.Transport,
-            Hermetic.Transport.TLS,
-            Hermetic.Transport.TCP,
-            Hermetic.Transport.Local,
-            Hermetic.Transport.InMemory,
-            Hermetic.Transport.Memory,
-            Hermetic.Transport.Options
+            Tether.Transport,
+            Tether.Transport.TLS,
+            Tether.Transport.TCP,
+            Tether.Transport.Local,
+            Tether.Transport.InMemory,
+            Tether.Transport.Memory,
+            Tether.Transport.Options
           ],
-          Operations: [Hermetic.Authority, Hermetic.Telemetry]
+          Operations: [Tether.Authority, Tether.Telemetry]
         ],
         # Internal modules the docs name on purpose, without a page to link to.
         skip_code_autolink_to: [
-          "Hermetic.Backoff",
-          "Hermetic.Callback",
-          "Hermetic.Calls",
-          "Hermetic.Canonical",
-          "Hermetic.Canonical.encode/1",
-          "Hermetic.Casts",
-          "Hermetic.Codec",
-          "Hermetic.Frame",
-          "Hermetic.Handshake",
-          "Hermetic.Listener.Acceptor",
-          "Hermetic.Listener.Admission",
-          "Hermetic.Listener.Registrar",
-          "Hermetic.Listener.Registry",
-          "Hermetic.Outbox",
-          "Hermetic.Peer",
-          "Hermetic.Peer.Core",
-          "Hermetic.Running",
-          "Hermetic.Sealed",
-          "Hermetic.Sealed.t/0",
-          "Hermetic.Watch"
+          "Tether.Backoff",
+          "Tether.Callback",
+          "Tether.Calls",
+          "Tether.Canonical",
+          "Tether.Canonical.encode/1",
+          "Tether.Casts",
+          "Tether.Codec",
+          "Tether.Frame",
+          "Tether.Handshake",
+          "Tether.Listener.Acceptor",
+          "Tether.Listener.Admission",
+          "Tether.Listener.Registrar",
+          "Tether.Listener.Registry",
+          "Tether.Outbox",
+          "Tether.Peer",
+          "Tether.Peer.Core",
+          "Tether.Running",
+          "Tether.Sealed",
+          "Tether.Sealed.t/0",
+          "Tether.Watch"
         ]
       ]
     ]
@@ -96,7 +96,7 @@ defmodule Hermetic.MixProject do
   # Run "mix help compile.app" to learn about applications.
   def application do
     [
-      mod: {Hermetic.Application, []},
+      mod: {Tether.Application, []},
       extra_applications: [:logger, :ssl, :crypto]
     ]
   end

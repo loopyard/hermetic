@@ -1,6 +1,6 @@
 ---
 name: wire-change
-description: Change what Hermetic puts on the wire or what it does by default - a frame, the handshake, a negotiated value, a limit, an option. Use before editing handshake.ex, frame shapes in peer.ex, options.ex or a default.
+description: Change what Tether puts on the wire or what it does by default - a frame, the handshake, a negotiated value, a limit, an option. Use before editing handshake.ex, frame shapes in peer.ex, options.ex or a default.
 ---
 
 # Changing the wire, or a default
@@ -13,8 +13,8 @@ machines that silently cannot talk.
 
 Everything in this list moves together, in one change:
 
-1. The code: `lib/hermetic/handshake.ex` for the handshake, the frame
-   clauses in `lib/hermetic/peer.ex` for the rest.
+1. The code: `lib/tether/handshake.ex` for the handshake, the frame
+   clauses in `lib/tether/peer.ex` for the rest.
 2. `docs/spec.md`, which is the wire written down. The spec and the code
    are checked against each other by tests; a frame in one and not the
    other is a bug.
@@ -37,6 +37,10 @@ Three rules for the handshake itself:
   tuple shape accepted "for now" is only a second path to get wrong.
 - **A check on a list checks every element.** `nil` inside a list of
   secrets once counted as "no secret" and switched authentication off.
+- **The wire keeps the old name.** The library was called Hermetic, and
+  the proofs' label prefix `"hermetic "`, the TLS exporter label
+  `EXPERIMENTAL-hermetic` and the generated certificate's name `hermetic`
+  still say so (`test/wire_name_test.exs`). Renaming one is a wire change.
 
 ## A limit agreed between two sides
 
@@ -48,7 +52,7 @@ the transcript.
 
 ## An option or a default
 
-- A new option is one entry in the schema in `lib/hermetic/options.ex`:
+- A new option is one entry in the schema in `lib/tether/options.ex`:
   what the value must be, its default, which side takes it, and its doc
   (the option docs are generated from it). Unknown keys raise with the
   nearest known name.

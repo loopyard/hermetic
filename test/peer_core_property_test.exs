@@ -1,6 +1,6 @@
-defmodule Hermetic.PeerCorePropertyTest do
+defmodule Tether.PeerCorePropertyTest do
   @moduledoc """
-  `Hermetic.Peer.Core.handle/2` under any sequence of events a peer
+  `Tether.Peer.Core.handle/2` under any sequence of events a peer
   could give it. The test plays the peer: it keeps what the peer would
   keep (which timers run, who is monitored, which handlers live, whether
   there is a link, an inbox, a writer), gives the core only events that
@@ -38,8 +38,8 @@ defmodule Hermetic.PeerCorePropertyTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.{Calls, Codec, Outbox, Running}
-  alias Hermetic.Peer.Core
+  alias Tether.{Calls, Codec, Outbox, Running}
+  alias Tether.Peer.Core
 
   @done %{
     version: 1,
@@ -141,10 +141,10 @@ defmodule Hermetic.PeerCorePropertyTest do
 
     request =
       case rem(a, 8) do
-        # A message comes as its bytes, as `Hermetic.call/3` hands it.
+        # A message comes as its bytes, as `Tether.call/3` hands it.
         0 -> {:call, Codec.encode({:grant, "h"}), by}
         1 -> {:call, Codec.encode({:slow, 1}), by}
-        # Not bytes (not through `Hermetic`): never sent.
+        # Not bytes (not through `Tether`): never sent.
         2 -> {:call, {:grant, self()}, by}
         3 -> {:cast, Codec.encode({:note, "n"}), if(by == :infinity, do: peer.now + 10, else: by)}
         4 -> {:cast, Codec.encode({:revoke, "h"}), peer.now + 10}
@@ -581,8 +581,8 @@ defmodule Hermetic.PeerCorePropertyTest do
   end
 
   defp effect({:telemetry, event, %{name: "demo", role: _, id: _, version: _}, args}, peer, _, _) do
-    Code.ensure_loaded!(Hermetic.Telemetry)
-    assert function_exported?(Hermetic.Telemetry, event, length(args) + 1)
+    Code.ensure_loaded!(Tether.Telemetry)
+    assert function_exported?(Tether.Telemetry, event, length(args) + 1)
     peer
   end
 

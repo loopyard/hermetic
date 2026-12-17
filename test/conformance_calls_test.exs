@@ -1,16 +1,16 @@
-defmodule Hermetic.ConformanceCallsTest do
+defmodule Tether.ConformanceCallsTest do
   @moduledoc """
-  formal/tla/Peer.tla's call tables, tied to lib/hermetic/calls.ex:
+  formal/tla/Peer.tla's call tables, tied to lib/tether/calls.ex:
   every trace in formal/tla/traces/PeerTrace*.json (TLC's simulation of
-  the model, formal/tla/traces.sh) is replayed through `Hermetic.Calls`,
+  the model, formal/tla/traces.sh) is replayed through `Tether.Calls`,
   and the code must do at each step what the model's Calls* operators
-  did. See `Hermetic.Conformance.Calls` for the mapping and the
+  did. See `Tether.Conformance.Calls` for the mapping and the
   abstraction. Only the call tables: conformance_core_test.exs replays the
-  same traces through the whole of `Hermetic.Peer.Core`.
+  same traces through the whole of `Tether.Peer.Core`.
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Conformance
+  alias Tether.Conformance
 
   # The actions that touch the call table, each seen in some trace.
   @actions ~w(RequestSend RequestBusy Timeout DeliverAnswer DeliverLate CallerGone Down)
@@ -28,8 +28,8 @@ defmodule Hermetic.ConformanceCallsTest do
     end
   end
 
-  test "Hermetic.Calls does what Peer.tla's call tables do, at every step of every trace" do
-    result = Conformance.replay_all(@files, Conformance.Calls, Hermetic.Calls)
+  test "Tether.Calls does what Peer.tla's call tables do, at every step of every trace" do
+    result = Conformance.replay_all(@files, Conformance.Calls, Tether.Calls)
 
     assert result.failures == [],
            Enum.map_join(result.failures, "\n", &Conformance.describe/1)

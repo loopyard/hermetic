@@ -1,4 +1,4 @@
-defmodule Hermetic.AddressesTest do
+defmodule Tether.AddressesTest do
   @moduledoc """
   The listener's limit on peers from one address
   (`max_peers_per_address:`), as data: direct cases, and a property over
@@ -7,7 +7,7 @@ defmodule Hermetic.AddressesTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.Listener.Addresses
+  alias Tether.Listener.Addresses
 
   # Pids that need no process: they are only kept and compared.
   defp pid(n), do: :erlang.list_to_pid(~c"<0.#{100_000 + n}.0>")

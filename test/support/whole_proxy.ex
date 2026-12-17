@@ -1,15 +1,15 @@
-defmodule Hermetic.Test.Whole.Proxy do
+defmodule Tether.Test.Whole.Proxy do
   @moduledoc """
-  Hermetic.Test.Proxy, with one difference: a delay taken off while
+  Tether.Test.Proxy, with one difference: a delay taken off while
   frames are still delayed doesn't let the next frames overtake them.
-  (Hermetic.Test.Proxy sends a frame at once whenever the delay is 0, so
+  (Tether.Test.Proxy sends a frame at once whenever the delay is 0, so
   `delay(proxy, 0)` with frames still waiting reorders the link, which
   TCP never does: the other side then sees call numbers go backwards and
   refuses them, `:said_again`.)
 
   A proxy between two peers that misbehaves on command, frame by frame.
 
-      proxy = start_supervised!({Hermetic.Test.Whole.Proxy, to: server_port})
+      proxy = start_supervised!({Tether.Test.Whole.Proxy, to: server_port})
       client connects to Proxy.port(proxy)
 
       Proxy.cut(proxy)              # close every connection through it now
@@ -18,7 +18,7 @@ defmodule Hermetic.Test.Whole.Proxy do
       Proxy.mode(proxy, :pass)      # back to normal; stalled frames go on
       Proxy.delay(proxy, 100)       # add 100 ms to every frame
 
-  It speaks Hermetic's framing (`packet: 4`), so it holds or drops whole
+  It speaks Tether's framing (`packet: 4`), so it holds or drops whole
   frames, the way a real network fails a connection: a stall, a half-open
   link that says nothing, a cut.
   """

@@ -1,7 +1,7 @@
-defmodule Hermetic.LoggingTest.Handler do
+defmodule Tether.LoggingTest.Handler do
   @moduledoc false
   # The listener's side: calls and casts that fail, every time.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:boom, _peer), do: raise("boom on purpose")
@@ -12,7 +12,7 @@ defmodule Hermetic.LoggingTest.Handler do
   def handle_cast(:crash, _peer), do: raise("crash on purpose")
 end
 
-defmodule Hermetic.LoggingTest do
+defmodule Tether.LoggingTest do
   @moduledoc """
   How much a peer that misbehaves can make the other side log: the other
   side decides how many of its messages fail or are refused, so it must
@@ -24,32 +24,32 @@ defmodule Hermetic.LoggingTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.LoggingTest.Handler
-  alias Hermetic.Test.{ServerHandler, Wire}
+  alias Tether.LoggingTest.Handler
+  alias Tether.Test.{ServerHandler, Wire}
 
   @secret "SUPERSECRET-" <> String.duplicate("x", 30)
 
   defp listen(opts) do
-    {:ok, listener} = Hermetic.listen(opts ++ [transport: :tcp, port: 0])
-    on_exit(fn -> Hermetic.stop(listener) end)
+    {:ok, listener} = Tether.listen(opts ++ [transport: :tcp, port: 0])
+    on_exit(fn -> Tether.stop(listener) end)
     listener
   end
 
   defp connect(listener, opts) do
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         opts ++
           [
             transport: :tcp,
             host: "127.0.0.1",
-            port: Hermetic.address(listener),
+            port: Tether.address(listener),
             backoff_ms: {20, 100}
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(client) end)
+    on_exit(fn -> Tether.stop(client) end)
     wait_up(client)
   end
 
@@ -75,12 +75,12 @@ defmodule Hermetic.LoggingTest do
         capture_log(fn ->
           for _ <- 1..50 do
             case what do
-              :crash -> :ok = Hermetic.cast(c, :crash)
-              call -> {:error, _} = Hermetic.call(c, call)
+              :crash -> :ok = Tether.cast(c, :crash)
+              call -> {:error, _} = Tether.call(c, call)
             end
           end
 
-          :ok = Hermetic.sync(c)
+          :ok = Tether.sync(c)
           # Lets time pass, so a second line would be written if one were.
           Process.sleep(100)
         end)
@@ -92,7 +92,7 @@ defmodule Hermetic.LoggingTest do
 
   test "a peer that keeps sending what is refused is logged once" do
     listener = listen(protocol: "demo", handler: ServerHandler, anyone: true)
-    {s, {:ready, 1}} = Wire.handshake(Hermetic.address(listener), protocol: "demo")
+    {s, {:ready, 1}} = Wire.handshake(Tether.address(listener), protocol: "demo")
 
     log =
       capture_log(fn ->

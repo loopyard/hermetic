@@ -1,13 +1,13 @@
 # Limits
 
-Hermetic sends messages, not files. Every message is built whole in memory on the side that sends it and decoded whole on the side that takes it. Nothing is streamed to disk, and nothing is unbounded. This page lists every bound, what happens at it, and what to do instead when a message would be bigger.
+Tether sends messages, not files. Every message is built whole in memory on the side that sends it and decoded whole on the side that takes it. Nothing is streamed to disk, and nothing is unbounded. This page lists every bound, what happens at it, and what to do instead when a message would be bigger.
 
 ## How big a message can be
 
 `max_frame_bytes:` bounds one message, encoded: 1 MB by default. Each side says its own in the handshake, and a message bigger than the other side's is refused in your own process before anything is sent:
 
 ```elixir
-Hermetic.call(hq, {:upload, huge})
+Tether.call(hq, {:upload, huge})
 #=> {:error, {:invalid, :too_big}}
 ```
 
@@ -19,7 +19,7 @@ You can raise it. Loopyard runs with 96 MB. Since a message over 64 KB goes in 6
 
 Send a reference, not the thing. A URL, a path on shared storage, or an object key, in a message; the other side fetches it with a client made for that, which streams, resumes and caches.
 
-For bytes only the two sides have, open a socket for them. A call asks for it, the answer says where to connect and with what one-time token, and the data goes over its own TCP (or TLS) connection, at the speed of the network, without passing through either side's Hermetic connection or its limits:
+For bytes only the two sides have, open a socket for them. A call asks for it, the answer says where to connect and with what one-time token, and the data goes over its own TCP (or TLS) connection, at the speed of the network, without passing through either side's Tether connection or its limits:
 
 ```elixir
 # The side with the file
@@ -29,11 +29,11 @@ def handle_call({:fetch, name}, _peer) do
 end
 
 # The side that wants it
-{:ok, {:ready, port, token}} = Hermetic.call(hq, {:fetch, "report.pdf"})
+{:ok, {:ready, port, token}} = Tether.call(hq, {:fetch, "report.pdf"})
 MyApp.Files.receive(host, port, token, "/tmp/report.pdf")
 ```
 
-Streaming the data of an IO through Hermetic itself (never the handle, only its bytes, in bounded parts) is issue [#84](https://github.com/loopyard/hermetic/issues/84). Until it exists, and probably after, a socket of its own is the better tool for files.
+Streaming the data of an IO through Tether itself (never the handle, only its bytes, in bounded parts) is issue [#84](https://github.com/loopyard/hermetic/issues/84). Until it exists, and probably after, a socket of its own is the better tool for files.
 
 ## Practical sizes
 

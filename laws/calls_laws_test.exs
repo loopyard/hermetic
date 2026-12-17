@@ -1,8 +1,8 @@
-defmodule Hermetic.CallsLawsTest do
+defmodule Tether.CallsLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Calls
+  alias Tether.Calls
 
   @moduletag timeout: :infinity
 

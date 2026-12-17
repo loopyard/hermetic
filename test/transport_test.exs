@@ -1,4 +1,4 @@
-defmodule Hermetic.TransportTest do
+defmodule Tether.TransportTest do
   @moduledoc """
   A link is a module. One of your own, passed as `transport:`, carries two
   peers as the built-in ones do, and it alone says what keeps it private.
@@ -6,10 +6,10 @@ defmodule Hermetic.TransportTest do
   """
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.Greeter
-  alias Hermetic.Transport
+  alias Tether.Test.Greeter
+  alias Tether.Transport
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -21,9 +21,9 @@ defmodule Hermetic.TransportTest do
     identity or unlisten of its own. Private only when asked to be
     (`marked: true`), so its own rule is the one that holds.
     """
-    @behaviour Hermetic.Transport
+    @behaviour Tether.Transport
 
-    alias Hermetic.Transport.TCP
+    alias Tether.Transport.TCP
 
     @impl true
     defdelegate connect(host, port, opts, timeout), to: TCP
@@ -63,7 +63,7 @@ defmodule Hermetic.TransportTest do
       end
     end
 
-    # Its own option, which Hermetic would otherwise refuse as unknown.
+    # Its own option, which Tether would otherwise refuse as unknown.
     @impl true
     def options, do: [:marked]
 
@@ -90,14 +90,14 @@ defmodule Hermetic.TransportTest do
     ]
 
     listener =
-      start_supervised!({Hermetic.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
+      start_supervised!({Tether.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
 
-    {listener, Hermetic.address(listener)}
+    {listener, Tether.address(listener)}
   end
 
   defp dial(port, opts) do
     defaults = [host: "localhost", port: port, protocol: "greeting"]
-    start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
+    start_supervised!({Tether.Peer, opts ++ defaults ++ @fast}, id: make_ref())
   end
 
   describe "a link of your own" do
@@ -106,8 +106,8 @@ defmodule Hermetic.TransportTest do
       peer = dial(port, transport: Marked, marked: true, hello: %{id: "custom"})
 
       wait_up(peer)
-      assert {:ok, {:you, "custom", :paid}} = Hermetic.call(peer, :me)
-      assert Hermetic.Test.Peers.info(peer).link == Marked
+      assert {:ok, {:you, "custom", :paid}} = Tether.call(peer, :me)
+      assert Tether.Test.Peers.info(peer).link == Marked
 
       # A plain TCP client speaks unmarked frames: the listener's link
       # refuses its hello, and says so in a marked frame.
@@ -155,7 +155,7 @@ defmodule Hermetic.TransportTest do
     end
 
     test "a module that isn't one, or an unknown name, is refused as before" do
-      for kind <- [NotALink, :udp, Hermetic.NoSuchModule, "tcp"] do
+      for kind <- [NotALink, :udp, Tether.NoSuchModule, "tcp"] do
         assert_raise ArgumentError,
                      "transport must be :memory, :local, :tls or :tcp, got #{inspect(kind)}",
                      fn -> Transport.private!(kind, nil, [], :client) end
@@ -167,9 +167,9 @@ defmodule Hermetic.TransportTest do
     test "frames go as they are written: TCP_NODELAY on both ends" do
       {listener, port} = listen(transport: :tcp, anyone: true)
       client = dial(port, transport: :tcp, anyone: true, host: "127.0.0.1", hello: %{id: "a"})
-      assert eventually(fn -> Hermetic.whereis(listener, "a") end)
+      assert eventually(fn -> Tether.whereis(listener, "a") end)
 
-      for peer <- [client, Hermetic.whereis(listener, "a")] do
+      for peer <- [client, Tether.whereis(listener, "a")] do
         # The peer's socket: no public function gives it.
         %{transport: %{socket: socket}} = :sys.get_state(peer)
         assert {:ok, [nodelay: true]} = :inet.getopts(socket, [:nodelay])

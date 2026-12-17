@@ -1,8 +1,8 @@
 -------------------------------- MODULE Casts --------------------------------
 (***************************************************************************)
-(* Acknowledged casts (docs/spec.md L5): the rules in Hermetic.Casts.    *)
+(* Acknowledged casts (docs/spec.md L5): the rules in Tether.Casts.    *)
 (* test/conformance_casts_test.exs replays traces of this module through   *)
-(* lib/hermetic/casts.ex, action by action (see formal/tla/README.md).     *)
+(* lib/tether/casts.ex, action by action (see formal/tla/README.md).     *)
 (*                                                                         *)
 (* One direction: a sender S, which lives across connections, and one     *)
 (* receiver R per connection (epoch). Casts are numbered from 1 within a  *)
@@ -33,7 +33,7 @@
 (* AckOnReceipt = TRUE is the deliberately broken receiver. Beats = FALSE *)
 (* leaves heartbeats out, only to keep the three-connection check small.  *)
 (* HonestBytes = FALSE is a sender that keeps to the count and ignores    *)
-(* the bytes, as Hermetic did before revision 3: R must close it as       *)
+(* the bytes, as Tether did before revision 3: R must close it as       *)
 (* overloaded (the control for L5).                                        *)
 (***************************************************************************)
 EXTENDS Naturals, Sequences, FiniteSets, TLC
@@ -186,7 +186,7 @@ RNotice(e) == ~alive[e] /\ RDown(e, "drop")
 RStop(e)   == NetFails /\ RDown(e, "stop")
 
 -----------------------------------------------------------------------------
-(* The sender. Each action below is one function of Hermetic.Casts, or one *)
+(* The sender. Each action below is one function of Tether.Casts, or one *)
 (* outcome of it; conformance_casts_test.exs replays traces of them.       *)
 
 CastFrame(n, c, sz) == [t |-> "cast", n |-> n, c |-> c, sz |-> sz]

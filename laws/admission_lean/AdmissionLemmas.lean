@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.AdmissionLawsTest
+public import Elixir.Tether.AdmissionLawsTest
 public import MapLemmas
 
 /-! Lemmas for the laws in `admission_laws_test.exs`. `St es H l` says a map's
@@ -12,7 +12,7 @@ entries `H` (distinct keys, at most `l` of them) and limit `l > 0`. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.AdmissionLawsTest
+namespace Elixir.Tether.AdmissionLawsTest
 open Lynx
 
 def St (es H : List (Term × Term)) (l : Int) : Prop :=
@@ -150,7 +150,7 @@ theorem t_admit_exact (a : Term) (ca : Term.Canonical a)
     «admit_exact:ensures/1» a = .ok Term.true := by
   obtain ⟨es, H, l, rfl, lh, ll, d, g, b⟩ := st_shape a ca requires
   by_cases h : (H.length : Int) < l <;>
-  simp [«admit_exact:ensures/1», «admit_ok?/2», Elixir.Hermetic.Listener.Admission.«admit/1», Term.getMapKeys_map,
+  simp [«admit_exact:ensures/1», «admit_ok?/2», Elixir.Tether.Listener.Admission.«admit/1», Term.getMapKeys_map,
     Term.getMapKeys_single, lh, ll, size_dist d, h, Erlang.erlang.«</2», Erlang.erlang.«=:=/2», Term.compareExact_self, Term.equalExact_eq_decide, Term.true, Term.false]
   all_goals omega
 
@@ -164,12 +164,12 @@ theorem t_admitted_bounded (a pid : Term) (ca : Term.Canonical a)
     have S : St (Term.mapPut (.atom "handshaking") (.map (Term.mapPut pid (.atom "true") H)) es)
         (Term.mapPut pid (.atom "true") H) l := ⟨by simp, by simp [ll], d', g, by omega⟩
     have st := st_true S
-    simp [«admitted_bounded:ensures/2», «admitted_ok?/2», «only_pid?/3», Elixir.Hermetic.Listener.Admission.«admitted/2»,
+    simp [«admitted_bounded:ensures/2», «admitted_ok?/2», «only_pid?/3», Elixir.Tether.Listener.Admission.«admitted/2»,
       Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, size_dist d, size_dist d', h, st, Erlang.erlang.«</2»,
       Erlang.erlang.«=:=/2», Erlang.erlang.«=</2», Erlang.erlang.«+/2», Erlang.maps.«put/3», upd _ lh, remove_eq,
       filter_put, Erlang.maps.«find/2», Term.true, Term.false]
     all_goals omega
-  · simp [«admitted_bounded:ensures/2», «admitted_ok?/2», Elixir.Hermetic.Listener.Admission.«admitted/2»,
+  · simp [«admitted_bounded:ensures/2», «admitted_ok?/2», Elixir.Tether.Listener.Admission.«admitted/2»,
       Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, size_dist d, h, Erlang.erlang.«</2», Erlang.erlang.«>=/2»,
       Exception.classTerm, Exception.reason, Term.true, Term.false]
     all_goals omega
@@ -185,7 +185,7 @@ theorem t_settled_removes (a pid : Term) (ca : Term.Canonical a)
       (H.filter fun e => !decide (Term.compareExact (Term.fuel pid e.1) pid e.1 = .eq)) l :=
     ⟨by simp, by simp [ll], d', g, by omega⟩
   have st := st_true S
-  simp [«settled_removes:ensures/2», «settled_ok?/3», «only_pid?/3», Elixir.Hermetic.Listener.Admission.«settled/2»,
+  simp [«settled_removes:ensures/2», «settled_ok?/3», «only_pid?/3», Elixir.Tether.Listener.Admission.«settled/2»,
     Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, size_dist d, size_dist d', st, Erlang.erlang.«=:=/2»,
     Erlang.erlang.«=</2», upd _ lh, remove_eq, filter_put, filter_none, Erlang.erlang.«is_map_key/2»,
     Erlang.erlang.«not/1», Term.true, Term.false, List.filter_filter]
@@ -207,13 +207,13 @@ theorem t_arriving_keeps (a pid id : Term) (ca : Term.Canonical a)
   obtain ⟨es, H, l, rfl, lh, ll, d, g, b⟩ := st_shape a ca (by simpa [«arriving_keeps:requires/3»] using requires)
   cases hp : Term.mapLookup H pid with
   | none =>
-    simp [«arriving_keeps:ensures/3», «arriving_ok?/4», Elixir.Hermetic.Listener.Admission.«arriving/3»,
+    simp [«arriving_keeps:ensures/3», «arriving_ok?/4», Elixir.Tether.Listener.Admission.«arriving/3»,
       Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, hp, Erlang.maps.«find/2», Erlang.erlang.«=:=/2»,
       Term.compareExact_self, Term.equalExact_eq_decide, Term.true, Term.false]
   | some v =>
     by_cases ho : v = .atom "overtaken"
     · subst ho
-      simp [«arriving_keeps:ensures/3», «arriving_ok?/4», Elixir.Hermetic.Listener.Admission.«arriving/3»,
+      simp [«arriving_keeps:ensures/3», «arriving_ok?/4», Elixir.Tether.Listener.Admission.«arriving/3»,
         Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, hp, Erlang.maps.«find/2», Erlang.erlang.«=:=/2»,
         Term.compareExact_self, Term.equalExact_eq_decide, Term.true, Term.false]
     · have d' := dist_put d pid (.tuple #[.atom "arriving", id])
@@ -221,9 +221,9 @@ theorem t_arriving_keeps (a pid id : Term) (ca : Term.Canonical a)
       have S : St (Term.mapPut (.atom "handshaking") (.map (Term.mapPut pid (.tuple #[.atom "arriving", id]) H)) es)
           (Term.mapPut pid (.tuple #[.atom "arriving", id]) H) l := ⟨by simp, by simp [ll], d', g, by omega⟩
       have st := st_true S
-      simp [«arriving_keeps:ensures/3», «arriving_ok?/4», «only_pid?/3», Elixir.Hermetic.Listener.Admission.«arriving/3»,
+      simp [«arriving_keeps:ensures/3», «arriving_ok?/4», «only_pid?/3», Elixir.Tether.Listener.Admission.«arriving/3»,
         Term.getMapKeys_map, Term.getMapKeys_single, lh, ll, hp, ho, st, size_dist d, size_dist d', len,
         Erlang.maps.«find/2», Erlang.erlang.«=:=/2», Erlang.maps.«put/3», upd _ lh, remove_eq, filter_put,
         Term.compareExact_self, Term.equalExact_eq_decide, Term.true, Term.false]
 
-end Elixir.Hermetic.AdmissionLawsTest
+end Elixir.Tether.AdmissionLawsTest

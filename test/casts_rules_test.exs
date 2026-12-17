@@ -1,6 +1,6 @@
-defmodule Hermetic.CastsRulesTest do
+defmodule Tether.CastsRulesTest do
   @moduledoc """
-  The rules of casts (`Hermetic.Casts`), as data: the properties the
+  The rules of casts (`Tether.Casts`), as data: the properties the
   model in `formal/tla/Casts.tla` checks of the design, checked here of
   the code, over random runs of a sender, a receiver and a link that can
   end at any moment.
@@ -8,7 +8,7 @@ defmodule Hermetic.CastsRulesTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.Casts
+  alias Tether.Casts
 
   describe "a sender" do
     test "numbers from one, holds what it sent, and lets go what is acknowledged" do

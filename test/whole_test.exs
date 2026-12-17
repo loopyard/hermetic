@@ -1,4 +1,4 @@
-defmodule Hermetic.WholeTest do
+defmodule Tether.WholeTest do
   @moduledoc """
   The whole library at random: a real listener and client (and the
   clients that replace it), driven by a random sequence of commands from
@@ -6,7 +6,7 @@ defmodule Hermetic.WholeTest do
   peers, callers and the listener are killed, and the listener is slow to
   authenticate. After each command a small
   model is checked; at the end, every guarantee in docs/spec.md that can
-  be seen from outside (Hermetic.Test.Whole.Ledger), and that nothing is
+  be seen from outside (Tether.Test.Whole.Ledger), and that nothing is
   left behind (L4).
 
   `WHOLE_RUNS=n` runs n sequences of each kind (default: a few seconds'
@@ -21,9 +21,9 @@ defmodule Hermetic.WholeTest do
 
   import ExUnit.CaptureLog
 
-  alias Hermetic.Test.Listening
-  alias Hermetic.Test.Whole.{Client, Server}
-  alias Hermetic.Test.Whole.{Ledger, Leaks, Proxy}
+  alias Tether.Test.Listening
+  alias Tether.Test.Whole.{Client, Server}
+  alias Tether.Test.Whole.{Ledger, Leaks, Proxy}
 
   @runs String.to_integer(System.get_env("WHOLE_RUNS", "25"))
   @length String.to_integer(System.get_env("WHOLE_LENGTH", "25"))
@@ -226,8 +226,8 @@ defmodule Hermetic.WholeTest do
 
     events =
       Enum.frequencies_by(events, fn
-        {:hermetic, _, {:unacknowledged, _}} -> :unacknowledged
-        {:hermetic, _, e} -> e
+        {:tether, _, {:unacknowledged, _}} -> :unacknowledged
+        {:tether, _, e} -> e
         {tag, _, _, _} -> tag
         other -> elem(other, 0)
       end)
@@ -242,11 +242,11 @@ defmodule Hermetic.WholeTest do
 
   # The ledger counts by peer: what a watch says is filed under the pid
   # it watches, not under the watch's reference.
-  defp watching(pid), do: Process.put({:watching, Hermetic.watch(pid)}, pid)
+  defp watching(pid), do: Process.put({:watching, Tether.watch(pid)}, pid)
 
   defp drain(acc) do
     receive do
-      {:hermetic, ref, event} -> drain([{:hermetic, Process.get({:watching, ref}), event} | acc])
+      {:tether, ref, event} -> drain([{:tether, Process.get({:watching, ref}), event} | acc])
       message -> drain([message | acc])
     after
       0 -> Enum.reverse(acc)
@@ -267,7 +267,7 @@ defmodule Hermetic.WholeTest do
       end
 
     state = dial(state)
-    Leaks.until(2_000, fn -> Hermetic.Test.Peers.info(client(state)).status == :up end)
+    Leaks.until(2_000, fn -> Tether.Test.Peers.info(client(state)).status == :up end)
     state
   end
 
@@ -301,7 +301,7 @@ defmodule Hermetic.WholeTest do
     case Listening.start(opts) do
       {:ok, listener} ->
         own(listener)
-        %{state | listener: listener, where: Hermetic.address(listener)}
+        %{state | listener: listener, where: Tether.address(listener)}
 
       {:error, reason} ->
         problem(
@@ -339,13 +339,13 @@ defmodule Hermetic.WholeTest do
   end
 
   defp holders(address) do
-    for {pid, owner} <- Registry.lookup(Hermetic.Memory, address) do
+    for {pid, owner} <- Registry.lookup(Tether.Memory, address) do
       describe = fn p ->
         p && {p, Process.info(p, [:current_stacktrace, :message_queue_len, :status])}
       end
 
       listening =
-        for {key, registrar, sup} <- Leaks.entries(Hermetic.Listening),
+        for {key, registrar, sup} <- Leaks.entries(Tether.Listening),
             match?({:memory, _, [address: ^address]}, key),
             do: {registrar, describe.(registrar), sup, Process.alive?(sup)}
 
@@ -372,7 +372,7 @@ defmodule Hermetic.WholeTest do
         connect_timeout: 500
       ] ++ link ++ @timing
 
-    {:ok, client} = Hermetic.connect(opts)
+    {:ok, client} = Tether.connect(opts)
     Process.unlink(client)
     own(client)
     watching(client)
@@ -380,7 +380,7 @@ defmodule Hermetic.WholeTest do
   end
 
   defp client(state), do: hd(state.clients)
-  defp server(state), do: Hermetic.whereis(state.listener, @id)
+  defp server(state), do: Tether.whereis(state.listener, @id)
 
   defp problem(state, text), do: %{state | problems: [text | state.problems]}
 
@@ -397,8 +397,8 @@ defmodule Hermetic.WholeTest do
   # the id, and the newest client answers info/1 with a status it may
   # have.
   defp model(state, cmd) do
-    peers = Hermetic.peers(state.listener)
-    status = Hermetic.Test.Peers.info(client(state)).status
+    peers = Tether.peers(state.listener)
+    status = Tether.Test.Peers.info(client(state)).status
 
     state =
       if length(peers) > 1,
@@ -469,7 +469,7 @@ defmodule Hermetic.WholeTest do
           if c.sender == target and c.result == :ok, do: c.n
         end)
 
-      if Hermetic.sync(target, 300) == :ok do
+      if Tether.sync(target, 300) == :ok do
         handled =
           for [n] <- :ets.match(state.tab, {{:handled, :"$1"}, :_, :_}), into: MapSet.new(), do: n
 
@@ -482,7 +482,7 @@ defmodule Hermetic.WholeTest do
 
   defp command(:wait_up, state) do
     if state.mode == :pass,
-      do: Leaks.until(1_000, fn -> Hermetic.Test.Peers.info(client(state)).status == :up end)
+      do: Leaks.until(1_000, fn -> Tether.Test.Peers.info(client(state)).status == :up end)
 
     state
   end
@@ -516,7 +516,7 @@ defmodule Hermetic.WholeTest do
 
   defp command(:stop_client, state) do
     [old | rest] = state.clients
-    :ok = Hermetic.stop(old)
+    :ok = Tether.stop(old)
     dial(%{state | clients: rest, gone: [old | state.gone]})
   end
 
@@ -533,7 +533,7 @@ defmodule Hermetic.WholeTest do
 
   defp command(:restart_listener, state) do
     send(self(), {:whole_listener_restarted})
-    :ok = Hermetic.stop(state.listener)
+    :ok = Tether.stop(state.listener)
     listen(state)
   end
 
@@ -605,7 +605,7 @@ defmodule Hermetic.WholeTest do
     {pid, mref} =
       spawn_monitor(fn ->
         t0 = System.monotonic_time(:millisecond)
-        result = Hermetic.call(peer, message, timeout)
+        result = Tether.call(peer, message, timeout)
         send(me, {:whole_result, n, result, System.monotonic_time(:millisecond) - t0})
       end)
 
@@ -635,7 +635,7 @@ defmodule Hermetic.WholeTest do
   # it, so it is taken, dropped there and acknowledged.
   defp tell(state, peer, dir, shape, understood? \\ true) do
     {n, state} = next(state)
-    result = Hermetic.cast(peer, shape.(n))
+    result = Tether.cast(peer, shape.(n))
     info = %{dir: dir, sender: peer, result: result, understood?: understood?}
     %{state | ledger: Ledger.cast(state.ledger, n, info)}
   end
@@ -679,7 +679,7 @@ defmodule Hermetic.WholeTest do
   # noticed may be :interrupted (it may have run): that is a right answer,
   # checked as any other, and the next is asked.
   defp settle(state, live, deadline, tried) do
-    statuses = Enum.map(live, &Hermetic.Test.Peers.info(&1).status)
+    statuses = Enum.map(live, &Tether.Test.Peers.info(&1).status)
 
     settled? =
       Enum.count(statuses, &(&1 == :up)) == 1 and Enum.all?(statuses, &(&1 in [:up, :replaced]))
@@ -691,7 +691,7 @@ defmodule Hermetic.WholeTest do
           "after the faults stopped, no client settled up and answering: " <>
             "#{inspect(Enum.zip(live, statuses))}, calls tried: #{inspect(Enum.reverse(tried))}" <>
             "\n    #{inspect(Enum.map(live, &insides/1), limit: :infinity)}" <>
-            "\n    listener at #{inspect(Hermetic.address(state.listener))}: #{inspect(Hermetic.peers(state.listener))}"
+            "\n    listener at #{inspect(Tether.address(state.listener))}: #{inspect(Tether.peers(state.listener))}"
         )
 
       settled? ->
@@ -743,8 +743,8 @@ defmodule Hermetic.WholeTest do
     live = state.clients
     state = settle(state, live, System.monotonic_time(:millisecond) + 3_000, [])
 
-    for pid <- live, do: :ok = Hermetic.stop(pid)
-    :ok = Hermetic.stop(state.listener)
+    for pid <- live, do: :ok = Tether.stop(pid)
+    :ok = Tether.stop(state.listener)
     if state.proxy, do: GenServer.stop(state.proxy)
     state
   end

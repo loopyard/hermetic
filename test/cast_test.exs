@@ -1,8 +1,8 @@
-defmodule Hermetic.CastTest.ServerHandler do
+defmodule Tether.CastTest.ServerHandler do
   @moduledoc false
   # The listener's side of the protocol "cast". Each handler finds the
   # test through the assigns authenticate gave.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   # Takes the connection's `shout_ms`, then tells the test.
   @impl true
@@ -43,17 +43,17 @@ defmodule Hermetic.CastTest.ServerHandler do
   defp tell(peer, message), do: if(pid = peer.assigns[:test], do: send(pid, message))
 end
 
-defmodule Hermetic.CastTest.Sink do
+defmodule Tether.CastTest.Sink do
   @moduledoc false
   # Both sides' handler: tells the test which side handled which cast.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:tell, n}, peer) when is_integer(n),
     do: send(peer.assigns.test, {:told, peer.assigns.side, n})
 end
 
-defmodule Hermetic.CastTest do
+defmodule Tether.CastTest do
   @moduledoc """
   A cast over a real connection: it arrives in order, and its sender knows
   which casts were handled. A sender is told `:busy` before the other side
@@ -63,10 +63,10 @@ defmodule Hermetic.CastTest do
   """
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.CastTest.{ServerHandler, Sink}
-  alias Hermetic.Test.{ClientHandler, Listening, Wire}
+  alias Tether.CastTest.{ServerHandler, Sink}
+  alias Tether.Test.{ClientHandler, Listening, Wire}
 
   @moduletag :capture_log
 
@@ -89,7 +89,7 @@ defmodule Hermetic.CastTest do
     {ms, opts} = Keyword.pop(opts, :shout_ms, 0)
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         opts ++
           [
             protocol: "cast",
@@ -101,7 +101,7 @@ defmodule Hermetic.CastTest do
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(listener) end)
+    on_exit(fn -> Tether.stop(listener) end)
     listener
   end
 
@@ -110,7 +110,7 @@ defmodule Hermetic.CastTest do
   # later one.
   defp connect(listener, opts \\ []) do
     {:ok, peer} =
-      Hermetic.connect(
+      Tether.connect(
         opts ++
           [
             protocol: "cast",
@@ -118,22 +118,22 @@ defmodule Hermetic.CastTest do
             transport: :tcp,
             anyone: true,
             host: "127.0.0.1",
-            port: Hermetic.address(listener),
+            port: Tether.address(listener),
             hello: %{id: "runner"},
             assigns: %{test: self()},
             backoff_ms: {5_000, 5_000}
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(peer) end)
-    up(Hermetic.watch(peer))
+    on_exit(fn -> Tether.stop(peer) end)
+    up(Tether.watch(peer))
     peer
   end
 
   defp up(ref) do
     receive do
-      {:hermetic, ^ref, :up} -> :ok
-      {:hermetic, ^ref, :down} -> up(ref)
+      {:tether, ^ref, :up} -> :ok
+      {:tether, ^ref, :down} -> up(ref)
     after
       5_000 -> flunk("never came up")
     end
@@ -142,7 +142,7 @@ defmodule Hermetic.CastTest do
   # A socket that has shaken hands, to say what a real peer never would.
   defp raw(listener) do
     {s, {:ready, 1}} =
-      Wire.handshake(Hermetic.address(listener), protocol: "cast", hello: %{id: "raw"})
+      Wire.handshake(Tether.address(listener), protocol: "cast", hello: %{id: "raw"})
 
     s
   end
@@ -221,17 +221,17 @@ defmodule Hermetic.CastTest do
       listener = listen()
       peer = connect(listener)
 
-      assert :ok = Hermetic.cast(peer, {:note, "hello"})
+      assert :ok = Tether.cast(peer, {:note, "hello"})
       assert_receive {:note, "hello"}
 
       server_side = Listening.whereis(listener, "runner")
-      assert :ok = Hermetic.cast(server_side, {:revoke, "a.example"})
+      assert :ok = Tether.cast(server_side, {:revoke, "a.example"})
       assert_receive {:revoked, "a.example"}
     end
 
     test "casts arrive in the order they were sent" do
       peer = connect(listen())
-      for n <- 1..50, do: Hermetic.cast(peer, {:note, "#{n}"})
+      for n <- 1..50, do: Tether.cast(peer, {:note, "#{n}"})
       got = for _ <- 1..50, do: receive(do: ({:note, text} -> text), after: (1_000 -> :missing))
       assert got == Enum.map(1..50, &to_string/1)
     end
@@ -240,7 +240,7 @@ defmodule Hermetic.CastTest do
       test = self()
 
       {:ok, listener} =
-        Hermetic.listen(
+        Tether.listen(
           protocol: "both",
           handler: Sink,
           transport: :tcp,
@@ -249,28 +249,28 @@ defmodule Hermetic.CastTest do
           authenticate: fn _ -> {:ok, "c", %{test: test, side: :server}} end
         )
 
-      on_exit(fn -> Hermetic.stop(listener) end)
+      on_exit(fn -> Tether.stop(listener) end)
 
       {:ok, client} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: "both",
           handler: Sink,
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
-          port: Hermetic.address(listener),
+          port: Tether.address(listener),
           assigns: %{test: test, side: :client}
         )
 
-      on_exit(fn -> Hermetic.stop(client) end)
+      on_exit(fn -> Tether.stop(client) end)
       wait_up(client)
       server = Listening.whereis(listener, "c")
 
       tasks =
         for {peer, range} <- [{client, 1..200}, {server, 1_001..1_150}] do
           Task.async(fn ->
-            for n <- range, do: :ok = Hermetic.cast(peer, {:tell, n})
-            Hermetic.sync(peer)
+            for n <- range, do: :ok = Tether.cast(peer, {:tell, n})
+            Tether.sync(peer)
           end)
         end
 
@@ -288,8 +288,8 @@ defmodule Hermetic.CastTest do
       listener = listen()
       for id <- ["a", "b"], do: connect(listener, hello: %{id: id})
 
-      assert eventually(fn -> length(Hermetic.peers(listener)) == 2 end)
-      assert {:ok, 2} = Hermetic.broadcast(listener, {:revoke, "x.example"})
+      assert eventually(fn -> length(Tether.peers(listener)) == 2 end)
+      assert {:ok, 2} = Tether.broadcast(listener, {:revoke, "x.example"})
       assert_receive {:revoked, "x.example"}
       assert_receive {:revoked, "x.example"}
     end
@@ -300,11 +300,11 @@ defmodule Hermetic.CastTest do
       listener = listen()
       clients = for id <- ~w(a b c d), do: connect(listener, hello: %{id: id})
 
-      assert eventually(fn -> length(Hermetic.peers(listener)) == 4 end)
+      assert eventually(fn -> length(Tether.peers(listener)) == 4 end)
 
-      for id <- ~w(a b c), do: :sys.suspend(Hermetic.whereis(listener, id))
+      for id <- ~w(a b c), do: :sys.suspend(Tether.whereis(listener, id))
 
-      {micros, result} = :timer.tc(fn -> Hermetic.broadcast(listener, {:revoke, "x.example"}) end)
+      {micros, result} = :timer.tc(fn -> Tether.broadcast(listener, {:revoke, "x.example"}) end)
 
       assert {:ok, 1} = result
       assert_receive {:revoked, "x.example"}, 1_000
@@ -312,7 +312,7 @@ defmodule Hermetic.CastTest do
       assert micros < 9_000_000,
              "three busy peers took #{div(micros, 1_000)} ms, one after another"
 
-      for id <- ~w(a b c), do: :sys.resume(Hermetic.whereis(listener, id))
+      for id <- ~w(a b c), do: :sys.resume(Tether.whereis(listener, id))
       Enum.each(clients, &GenServer.stop/1)
       GenServer.stop(listener)
     end
@@ -323,45 +323,45 @@ defmodule Hermetic.CastTest do
       listener = listen(shout_ms: 30)
       peer = connect(listener)
 
-      for n <- 1..5, do: assert(:ok = Hermetic.cast(peer, {:shout, "#{n}"}))
-      assert Hermetic.Test.Peers.info(peer).unacknowledged > 0
-      assert :ok = Hermetic.sync(peer)
+      for n <- 1..5, do: assert(:ok = Tether.cast(peer, {:shout, "#{n}"}))
+      assert Tether.Test.Peers.info(peer).unacknowledged > 0
+      assert :ok = Tether.sync(peer)
 
       # All five had been handled by the time sync said so.
       for text <- ~w(1 2 3 4 5), do: assert_received({:shouted, ^text})
-      assert Hermetic.Test.Peers.info(peer).unacknowledged == 0
+      assert Tether.Test.Peers.info(peer).unacknowledged == 0
     end
 
     test "sync with nothing sent is :ok at once; to a peer that is down, :disconnected" do
       listener = listen()
       peer = connect(listener)
-      assert :ok = Hermetic.sync(peer)
+      assert :ok = Tether.sync(peer)
 
       GenServer.stop(listener)
-      assert_receive {:hermetic, _, :down}, 2_000
-      assert {:error, :disconnected} = Hermetic.sync(peer)
+      assert_receive {:tether, _, :down}, 2_000
+      assert {:error, :disconnected} = Tether.sync(peer)
     end
 
     test "a cast is acknowledged without being asked: one alone, at once" do
       listener = listen()
       peer = connect(listener)
-      assert :ok = Hermetic.cast(peer, {:shout, "one"})
-      assert eventually(fn -> Hermetic.Test.Peers.info(peer).unacknowledged == 0 end)
+      assert :ok = Tether.cast(peer, {:shout, "one"})
+      assert eventually(fn -> Tether.Test.Peers.info(peer).unacknowledged == 0 end)
       assert_received {:shouted, "one"}
     end
 
     test "callers who stopped waiting are not kept" do
       peer = connect(listen())
       # A cast the other side takes a while over, so a sync has to wait.
-      :ok = Hermetic.cast(peer, {:slow, 1_000})
+      :ok = Tether.cast(peer, {:slow, 1_000})
 
-      for _ <- 1..2_000, do: {:error, :timeout} = Hermetic.sync(peer, 0)
+      for _ <- 1..2_000, do: {:error, :timeout} = Tether.sync(peer, 0)
 
-      tasks = for _ <- 1..50, do: Task.async(fn -> Hermetic.sync(peer, 50) end)
+      tasks = for _ <- 1..50, do: Task.async(fn -> Tether.sync(peer, 50) end)
       assert Enum.all?(Task.await_many(tasks), &(&1 == {:error, :timeout}))
 
-      assert {:ok, %{syncs: 0}} = Hermetic.info(peer)
-      assert :ok = Hermetic.sync(peer, 5_000)
+      assert {:ok, %{syncs: 0}} = Tether.info(peer)
+      assert :ok = Tether.sync(peer, 5_000)
     end
   end
 
@@ -371,15 +371,15 @@ defmodule Hermetic.CastTest do
       peer = connect(listener)
 
       sent = for n <- 1..8, do: {:shout, "#{n}"}
-      for cast <- sent, do: assert(:ok = Hermetic.cast(peer, cast))
+      for cast <- sent, do: assert(:ok = Tether.cast(peer, cast))
 
       # Two or three in, the server goes.
       assert_receive {:shouted, "2"}, 2_000
       [{"runner", server}] = Listening.peers(listener)
       Process.exit(server, :kill)
 
-      assert_receive {:hermetic, _, {:unacknowledged, back}}, 2_000
-      assert_receive {:hermetic, _, :down}, 2_000
+      assert_receive {:tether, _, {:unacknowledged, back}}, 2_000
+      assert_receive {:tether, _, :down}, 2_000
 
       # Handed back: the end of what was sent, in order.
       assert back != []
@@ -410,63 +410,63 @@ defmodule Hermetic.CastTest do
     test "a sync waiting on them is :interrupted" do
       listener = listen(shout_ms: 200)
       peer = connect(listener)
-      for n <- 1..3, do: :ok = Hermetic.cast(peer, {:shout, "#{n}"})
+      for n <- 1..3, do: :ok = Tether.cast(peer, {:shout, "#{n}"})
 
-      waiting = Task.async(fn -> Hermetic.sync(peer, 5_000) end)
-      assert eventually(fn -> Hermetic.Test.Peers.info(peer).syncs == 1 end)
+      waiting = Task.async(fn -> Tether.sync(peer, 5_000) end)
+      assert eventually(fn -> Tether.Test.Peers.info(peer).syncs == 1 end)
       GenServer.stop(listener)
       assert {:error, :interrupted} = Task.await(waiting)
-      assert_receive {:hermetic, _, {:unacknowledged, [_ | _]}}
+      assert_receive {:tether, _, {:unacknowledged, [_ | _]}}
     end
 
     test "a peer that stops says so too; with nothing unacknowledged, nothing is said" do
       listener = listen(shout_ms: 200)
       peer = connect(listener)
-      :ok = Hermetic.cast(peer, {:shout, "kept"})
+      :ok = Tether.cast(peer, {:shout, "kept"})
       GenServer.stop(peer)
-      assert_receive {:hermetic, _, {:unacknowledged, [{:shout, "kept"}]}}
-      assert_receive {:hermetic, _, :down}
+      assert_receive {:tether, _, {:unacknowledged, [{:shout, "kept"}]}}
+      assert_receive {:tether, _, :down}
 
       quiet = connect(listen())
-      :ok = Hermetic.cast(quiet, {:shout, "done"})
-      :ok = Hermetic.sync(quiet)
+      :ok = Tether.cast(quiet, {:shout, "done"})
+      :ok = Tether.sync(quiet)
       GenServer.stop(quiet)
-      assert_receive {:hermetic, _, :down}
-      refute_received {:hermetic, _, {:unacknowledged, _}}
+      assert_receive {:tether, _, :down}
+      refute_received {:tether, _, {:unacknowledged, _}}
     end
 
     test "the next connection starts again from one" do
       listener = listen()
       peer = connect(listener, backoff_ms: {10, 20})
-      :ok = Hermetic.cast(peer, {:shout, "before"})
-      :ok = Hermetic.sync(peer)
+      :ok = Tether.cast(peer, {:shout, "before"})
+      :ok = Tether.sync(peer)
 
       [{"runner", server}] = Listening.peers(listener)
       Process.exit(server, :kill)
-      assert_receive {:hermetic, _, :down}, 2_000
-      assert_receive {:hermetic, _, :up}, 2_000
+      assert_receive {:tether, _, :down}, 2_000
+      assert_receive {:tether, _, :up}, 2_000
 
-      :ok = Hermetic.cast(peer, {:shout, "after"})
-      assert :ok = Hermetic.sync(peer)
+      :ok = Tether.cast(peer, {:shout, "after"})
+      assert :ok = Tether.sync(peer)
       assert_received {:shouted, "after"}
     end
 
     test "a cast handler past cast_timeout ends the connection as :stuck, and the sender gets its casts back" do
-      telemetry([[:hermetic, :handler, :timeout], [:hermetic, :connection, :down]])
+      telemetry([[:tether, :handler, :timeout], [:tether, :connection, :down]])
       listener = listen(cast_handler_timeout: 300)
       c = connect(listener)
 
-      assert :ok = Hermetic.cast(c, :stuck)
-      assert :ok = Hermetic.cast(c, blob(10))
+      assert :ok = Tether.cast(c, :stuck)
+      assert :ok = Tether.cast(c, blob(10))
       assert_receive {:stuck, handler}, 2_000
 
-      assert_receive {:hermetic, _, {:unacknowledged, [:stuck, {:blob, _}]}}, 3_000
-      assert_receive {:hermetic, _, :down}
+      assert_receive {:tether, _, {:unacknowledged, [:stuck, {:blob, _}]}}, 3_000
+      assert_receive {:tether, _, :down}
 
-      assert_receive {:telemetry, [:hermetic, :handler, :timeout], %{count: 1},
+      assert_receive {:telemetry, [:tether, :handler, :timeout], %{count: 1},
                       %{what: :cast, message: :stuck, role: :server}}
 
-      assert_receive {:telemetry, [:hermetic, :connection, :down], _,
+      assert_receive {:telemetry, [:tether, :connection, :down], _,
                       %{role: :server, reason: :stuck}}
 
       refute Process.alive?(handler)
@@ -485,7 +485,7 @@ defmodule Hermetic.CastTest do
       quiet = [heartbeat_ms: 60_000, dead_after_ms: 180_000]
 
       {:ok, listener} =
-        Hermetic.listen(
+        Tether.listen(
           [
             transport: :memory,
             address: at,
@@ -495,23 +495,23 @@ defmodule Hermetic.CastTest do
           ] ++ quiet
         )
 
-      on_exit(fn -> Hermetic.stop(listener) end)
+      on_exit(fn -> Tether.stop(listener) end)
 
       {:ok, client} =
-        Hermetic.connect(
+        Tether.connect(
           [transport: :memory, address: at, protocol: "cast", hello: %{id: "c"}] ++ quiet
         )
 
-      on_exit(fn -> Hermetic.stop(client) end)
+      on_exit(fn -> Tether.stop(client) end)
       wait_up(client)
       [{_, server}] = Listening.peers(listener)
       # The client's end of the in-BEAM link, to see it go: no public
       # function gives a peer's socket.
       end_pid = :sys.get_state(client).transport.socket
-      client_ref = Hermetic.watch(client)
+      client_ref = Tether.watch(client)
 
       :sys.suspend(client)
-      caster = Task.async(fn -> Hermetic.cast(client, {:note, "lost"}) end)
+      caster = Task.async(fn -> Tether.cast(client, {:note, "lost"}) end)
       assert eventually(fn -> Process.info(client, :message_queue_len) |> elem(1) >= 1 end)
 
       Process.exit(server, :kill)
@@ -519,7 +519,7 @@ defmodule Hermetic.CastTest do
       :sys.resume(client)
 
       assert Task.await(caster) == :ok
-      assert_receive {:hermetic, ^client_ref, {:unacknowledged, [{:note, "lost"}]}}, 2_000
+      assert_receive {:tether, ^client_ref, {:unacknowledged, [{:note, "lost"}]}}, 2_000
     end
 
     # A cast is told about once: cast/2 says :ok and it is later
@@ -529,13 +529,13 @@ defmodule Hermetic.CastTest do
     test "a cast its caller gave up on is not handed back; one taken is :ok" do
       listener = listen(@big)
       client = connect(listener, [hello: %{id: "c"}] ++ @big)
-      client_ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^client_ref, :up}
+      client_ref = Tether.watch(client)
+      assert_receive {:tether, ^client_ref, :up}
 
       # The cast waits in the client's mailbox, the client held still.
       :ok = :sys.suspend(client)
       message = {:big, Enum.to_list(1..@items)}
-      caller = Task.async(fn -> Hermetic.cast(client, message) end)
+      caller = Task.async(fn -> Tether.cast(client, message) end)
       # Other messages can be waiting too (its writer saying how far it got).
       waiting = fn ->
         {:messages, messages} = Process.info(client, :messages)
@@ -565,12 +565,12 @@ defmodule Hermetic.CastTest do
 
       # Whether or not it was taken, the connection ends now, and what was
       # taken and not acknowledged is handed back.
-      :ok = Hermetic.stop(client)
-      assert_receive {:hermetic, ^client_ref, :down}, 5_000
+      :ok = Tether.stop(client)
+      assert_receive {:tether, ^client_ref, :down}, 5_000
 
       handed =
         receive do
-          {:hermetic, ^client_ref, {:unacknowledged, casts}} -> casts
+          {:tether, ^client_ref, {:unacknowledged, casts}} -> casts
         after
           0 -> []
         end
@@ -582,7 +582,7 @@ defmodule Hermetic.CastTest do
                "cast/2 said #{inspect(said)}, and it was handed back all the same"
       end
 
-      :ok = Hermetic.stop(listener)
+      :ok = Tether.stop(listener)
     end
   end
 
@@ -591,15 +591,15 @@ defmodule Hermetic.CastTest do
       listener = listen(shout_ms: 150, max_casts: 3)
       peer = connect(listener)
 
-      for n <- 1..3, do: assert(:ok = Hermetic.cast(peer, {:shout, "#{n}"}))
-      assert {:error, :busy} = Hermetic.cast(peer, {:shout, "4"})
-      assert {:error, :busy} = Hermetic.cast(peer, {:shout, "5"})
+      for n <- 1..3, do: assert(:ok = Tether.cast(peer, {:shout, "#{n}"}))
+      assert {:error, :busy} = Tether.cast(peer, {:shout, "4"})
+      assert {:error, :busy} = Tether.cast(peer, {:shout, "5"})
 
       # The connection is still up: nothing was closed, nothing lost.
-      assert Hermetic.Test.Peers.info(peer).status == :up
-      assert :ok = Hermetic.sync(peer)
-      assert :ok = Hermetic.cast(peer, {:shout, "6"})
-      assert :ok = Hermetic.sync(peer)
+      assert Tether.Test.Peers.info(peer).status == :up
+      assert :ok = Tether.sync(peer)
+      assert :ok = Tether.cast(peer, {:shout, "6"})
+      assert :ok = Tether.sync(peer)
 
       for text <- ~w(1 2 3 6), do: assert_received({:shouted, ^text})
       refute_received {:shouted, "4"}
@@ -610,18 +610,18 @@ defmodule Hermetic.CastTest do
       # The server holds 2; the client, left at 1,000, is told at 2.
       listener = listen(shout_ms: 150, max_casts: 2)
       peer = connect(listener)
-      assert :ok = Hermetic.cast(peer, {:shout, "1"})
-      assert :ok = Hermetic.cast(peer, {:shout, "2"})
-      assert {:error, :busy} = Hermetic.cast(peer, {:shout, "3"})
+      assert :ok = Tether.cast(peer, {:shout, "1"})
+      assert :ok = Tether.cast(peer, {:shout, "2"})
+      assert {:error, :busy} = Tether.cast(peer, {:shout, "3"})
     end
 
     test "an honest sender of casts faster than they are handled is told :busy, not queued" do
       listener = listen(max_casts: 5, shout_ms: 200)
       peer = connect(listener)
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, :up}
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, :up}
 
-      results = for i <- 1..50, do: {i, Hermetic.cast(peer, {:shout, "#{i}"})}
+      results = for i <- 1..50, do: {i, Tether.cast(peer, {:shout, "#{i}"})}
       sent = for {i, :ok} <- results, do: "#{i}"
 
       assert {:error, :busy} in Enum.map(results, &elem(&1, 1))
@@ -631,72 +631,72 @@ defmodule Hermetic.CastTest do
       # Every cast it was told :ok on is handled, in order, and the
       # connection stays up through it.
       for text <- sent, do: assert_receive({:shouted, ^text}, 3_000)
-      refute_received {:hermetic, ^peer_ref, _}
-      assert Hermetic.Test.Peers.info(peer).status == :up
+      refute_received {:tether, ^peer_ref, _}
+      assert Tether.Test.Peers.info(peer).status == :up
     end
   end
 
   describe "the cast window in bytes" do
     test "an honest sender of large casts is told :busy before the other side's max_cast_bytes, and nothing is closed" do
-      telemetry([[:hermetic, :connection, :down]])
+      telemetry([[:tether, :connection, :down]])
       c = connect(listen(max_cast_bytes: 100_000))
 
       # Three of 30 KB fit in 100 KB; a fourth would not.
-      for _ <- 1..3, do: assert(:ok = Hermetic.cast(c, blob(30_000)))
-      assert {:error, :busy} = Hermetic.cast(c, blob(30_000))
+      for _ <- 1..3, do: assert(:ok = Tether.cast(c, blob(30_000)))
+      assert {:error, :busy} = Tether.cast(c, blob(30_000))
       first = handling()
 
       # Still up: nothing was closed as :overloaded.
-      assert {:ok, %{status: :up, unacknowledged: 3}} = Hermetic.info(c)
-      refute_received {:telemetry, [:hermetic, :connection, :down], _, _}
-      refute_received {:hermetic, _, :down}
+      assert {:ok, %{status: :up, unacknowledged: 3}} = Tether.info(c)
+      refute_received {:telemetry, [:tether, :connection, :down], _, _}
+      refute_received {:tether, _, :down}
 
       # Handled, acknowledged, and there is room again.
       send(first, :go)
       for _ <- 2..3, do: send(handling(), :go)
-      assert :ok = Hermetic.sync(c)
-      assert :ok = Hermetic.cast(c, blob(30_000))
+      assert :ok = Tether.sync(c)
+      assert :ok = Tether.cast(c, blob(30_000))
       send(handling(), :go)
-      assert :ok = Hermetic.sync(c)
-      assert {:ok, %{status: :up}} = Hermetic.info(c)
+      assert :ok = Tether.sync(c)
+      assert {:ok, %{status: :up}} = Tether.info(c)
     end
 
     test "a sender holds no more casts than its own max_casts, whatever the other side announces" do
       listener = listen(max_casts: 1_000_000, max_cast_bytes: 1_000_000_000_000)
       c = connect(listener, max_casts: 5)
 
-      for _ <- 1..5, do: assert(:ok = Hermetic.cast(c, blob(10)))
-      assert {:error, :busy} = Hermetic.cast(c, blob(10))
-      assert {:ok, %{unacknowledged: 5}} = Hermetic.info(c)
+      for _ <- 1..5, do: assert(:ok = Tether.cast(c, blob(10)))
+      assert {:error, :busy} = Tether.cast(c, blob(10))
+      assert {:ok, %{unacknowledged: 5}} = Tether.info(c)
     end
 
     test "a sender holds no more bytes than its own max_cast_bytes, whatever the other side announces" do
       listener = listen(max_casts: 1_000_000, max_cast_bytes: 1_000_000_000_000)
       c = connect(listener, max_cast_bytes: 100_000)
 
-      for _ <- 1..3, do: assert(:ok = Hermetic.cast(c, blob(30_000)))
-      assert {:error, :busy} = Hermetic.cast(c, blob(30_000))
-      assert {:ok, %{unacknowledged: 3}} = Hermetic.info(c)
+      for _ <- 1..3, do: assert(:ok = Tether.cast(c, blob(30_000)))
+      assert {:error, :busy} = Tether.cast(c, blob(30_000))
+      assert {:ok, %{unacknowledged: 3}} = Tether.info(c)
     end
 
     test "a cast bigger than the whole byte window is {:invalid, :too_big}, never sent" do
       c = connect(listen(max_cast_bytes: 50_000))
 
-      assert {:error, {:invalid, :too_big}} = Hermetic.cast(c, blob(60_000))
-      assert {:ok, %{status: :up, unacknowledged: 0}} = Hermetic.info(c)
+      assert {:error, {:invalid, :too_big}} = Tether.cast(c, blob(60_000))
+      assert {:ok, %{status: :up, unacknowledged: 0}} = Tether.info(c)
 
       # Nothing reached the other side, and a cast that fits still goes.
-      assert :ok = Hermetic.cast(c, blob(10))
+      assert :ok = Tether.cast(c, blob(10))
       assert_receive {:blob, pid, 10}, 2_000
       send(pid, :go)
-      assert :ok = Hermetic.sync(c)
+      assert :ok = Tether.sync(c)
       refute_received {:blob, _, 60_000}
     end
 
     test "each side announces both its limits under its proof, and the revision is in what the proofs cover" do
       secret = :crypto.strong_rand_bytes(32)
       listener = listen(secret: secret, max_casts: 7, max_cast_bytes: 12_345)
-      s = Wire.open(Hermetic.address(listener))
+      s = Wire.open(Tether.address(listener))
       nonce = :crypto.strong_rand_bytes(32)
       :ok = Wire.send_term(s, Wire.hello("cast", [1], nonce))
 
@@ -708,7 +708,7 @@ defmodule Hermetic.CastTest do
       # T, written out from the docs: the revision first, and both
       # sides' largest frames.
       transcript =
-        Hermetic.Canonical.encode(
+        Tether.Canonical.encode(
           {5, [5], [5], "cast", [1], [1], 1, 1_048_576, 1_048_576, nonce, server_nonce, <<>>}
         )
 
@@ -717,7 +717,7 @@ defmodule Hermetic.CastTest do
 
       # Without the revision, the proof is not over the same T.
       old =
-        Hermetic.Canonical.encode(
+        Tether.Canonical.encode(
           {[5], [5], "cast", [1], [1], 1, 1_048_576, 1_048_576, nonce, server_nonce, <<>>}
         )
 
@@ -737,7 +737,7 @@ defmodule Hermetic.CastTest do
     end
 
     test "a window that isn't {count, bytes}, both positive, is refused" do
-      port = Hermetic.address(listen())
+      port = Tether.address(listen())
 
       for window <- [1_000, {0, 10}, {10, 0}, {10, -1}, {1_000_001, 10}, {10, 1.5}, {10}, nil] do
         bytes = :erlang.term_to_binary(Wire.said(%{id: "w"}, "run", window))
@@ -793,15 +793,15 @@ defmodule Hermetic.CastTest do
     end
 
     test "a sender that ignores the window is closed :overloaded, not queued" do
-      telemetry([[:hermetic, :connection, :down]])
+      telemetry([[:tether, :connection, :down]])
       listener = listen(max_casts: 5, shout_ms: 200)
 
       {s, {:ready, 1}} =
-        Wire.handshake(Hermetic.address(listener), protocol: "cast", hello: %{id: "flood"})
+        Wire.handshake(Tether.address(listener), protocol: "cast", hello: %{id: "flood"})
 
       for i <- 1..50, do: Wire.send_term(s, {:cast, i, {:shout, "#{i}"}})
 
-      assert_receive {:telemetry, [:hermetic, :connection, :down], _,
+      assert_receive {:telemetry, [:tether, :connection, :down], _,
                       %{role: :server, reason: :overloaded}},
                      2_000
 
@@ -809,17 +809,17 @@ defmodule Hermetic.CastTest do
     end
 
     test "a sender that ignores the byte window is closed as :overloaded" do
-      telemetry([[:hermetic, :connection, :down]])
+      telemetry([[:tether, :connection, :down]])
       listener = listen(max_cast_bytes: 100_000)
 
       {s, {:ready, 1}} =
-        Wire.handshake(Hermetic.address(listener), protocol: "cast", hello: %{id: "w"})
+        Wire.handshake(Tether.address(listener), protocol: "cast", hello: %{id: "w"})
 
       {_, data} = blob(40_000)
 
       for seq <- 1..3, do: :ok = Wire.send_term(s, {:cast, seq, {:blob, data}})
 
-      assert_receive {:telemetry, [:hermetic, :connection, :down], _, %{reason: :overloaded}},
+      assert_receive {:telemetry, [:tether, :connection, :down], _, %{reason: :overloaded}},
                      2_000
 
       :gen_tcp.close(s)

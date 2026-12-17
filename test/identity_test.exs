@@ -1,4 +1,4 @@
-defmodule Hermetic.IdentityTest do
+defmodule Tether.IdentityTest do
   @moduledoc """
   Who the other end is. With `identity:` each machine has a certificate
   from one authority, and each end is who its certificate says, not who
@@ -12,18 +12,18 @@ defmodule Hermetic.IdentityTest do
   @moduletag :capture_log
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Authority
-  alias Hermetic.Test.{Greeter, Listening, ServerHandler, Wire}
-  alias Hermetic.Transport
+  alias Tether.Authority
+  alias Tether.Test.{Greeter, Listening, ServerHandler, Wire}
+  alias Tether.Transport
 
   @tls Path.expand("support/tls", __DIR__)
 
   # A greeting listener over TLS, its authenticate naming the client by
   # its certificate. The caller's options first, so they win.
   defp listen(opts) do
-    Hermetic.listen(
+    Tether.listen(
       opts ++
         [
           protocol: "greeting",
@@ -41,22 +41,22 @@ defmodule Hermetic.IdentityTest do
   # A client with an identity means the server "hq", unless a test says.
   defp connect(listener, opts) do
     {:ok, peer} =
-      Hermetic.connect(
+      Tether.connect(
         opts ++
           pin(opts) ++
           [
             protocol: "greeting",
             transport: :tls,
             host: "127.0.0.1",
-            port: Hermetic.address(listener),
+            port: Tether.address(listener),
             hello: %{id: "whatever I say"}
           ]
       )
 
-    peer_ref = Hermetic.watch(peer)
+    peer_ref = Tether.watch(peer)
 
     receive do
-      {:hermetic, ^peer_ref, :up} -> {:up, peer}
+      {:tether, ^peer_ref, :up} -> {:up, peer}
     after
       1_500 -> {:not_up, peer}
     end
@@ -68,8 +68,8 @@ defmodule Hermetic.IdentityTest do
   # handshake that speak it by hand; gives its port.
   defp demo_listener(opts) do
     defaults = [protocol: "demo", handler: ServerHandler, transport: :tcp, anyone: true, port: 0]
-    listener = start_supervised!({Hermetic.Listener, opts ++ defaults}, id: make_ref())
-    Hermetic.address(listener)
+    listener = start_supervised!({Tether.Listener, opts ++ defaults}, id: make_ref())
+    Tether.address(listener)
   end
 
   describe "a certificate for each machine, over a real connection" do
@@ -97,8 +97,8 @@ defmodule Hermetic.IdentityTest do
         )
 
       assert_received {:server_is, "hq"}
-      assert {:ok, {:you, "main-street", :paid}} = Hermetic.call(peer, :me)
-      assert is_pid(Hermetic.Test.Listening.whereis(listener, "main-street"))
+      assert {:ok, {:you, "main-street", :paid}} = Tether.call(peer, :me)
+      assert is_pid(Tether.Test.Listening.whereis(listener, "main-street"))
     end
 
     test "a machine with no certificate, or one from another root, gets nowhere", context do
@@ -107,7 +107,7 @@ defmodule Hermetic.IdentityTest do
 
       assert {:not_up, _} = connect(listener, identity: stranger)
       assert {:not_up, _} = connect(listener, secret: String.duplicate("s", 32))
-      assert Hermetic.Listener.peers(listener) == []
+      assert Tether.Listener.peers(listener) == []
     end
 
     test "a client names the server it means; another server of the same root is refused",
@@ -116,7 +116,7 @@ defmodule Hermetic.IdentityTest do
       {:ok, listener} = listen(identity: branch)
 
       assert {:not_up, peer} = connect(listener, identity: context.shop)
-      assert {:ok, %{dial_error: :wrong_server}} = Hermetic.info(peer)
+      assert {:ok, %{dial_error: :wrong_server}} = Tether.info(peer)
 
       assert {:up, _} = connect(listener, identity: context.shop, server: "branch")
       assert {:up, _} = connect(listener, identity: context.shop, server: :any)
@@ -126,22 +126,22 @@ defmodule Hermetic.IdentityTest do
          context do
       Process.flag(:trap_exit, true)
       {:ok, listener} = listen(identity: context.hq)
-      port = Hermetic.address(listener)
+      port = Tether.address(listener)
       base = [protocol: "greeting", host: "127.0.0.1", port: port]
 
       assert %ArgumentError{message: "identity: needs server:" <> _} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.connect([identity: context.shop] ++ base)
+                 Tether.connect([identity: context.shop] ++ base)
                end)
 
       assert %ArgumentError{message: "server: names the server" <> _} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.connect([secret: String.duplicate("s", 32), server: "hq"] ++ base)
+                 Tether.connect([secret: String.duplicate("s", 32), server: "hq"] ++ base)
                end)
 
       assert %ArgumentError{message: "server: must be" <> _} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.connect([identity: context.shop, server: ""] ++ base)
+                 Tether.connect([identity: context.shop, server: ""] ++ base)
                end)
 
       assert %ArgumentError{message: "server: is not an option of a listener"} =
@@ -170,7 +170,7 @@ defmodule Hermetic.IdentityTest do
       new = Authority.fingerprint(renewed.certificate)
       assert_received {:server_showed, ^new}
 
-      assert {:ok, {:you, "main-street", :paid}} = Hermetic.call(first, :me)
+      assert {:ok, {:you, "main-street", :paid}} = Tether.call(first, :me)
     end
 
     test "a client's certificate is refused as a server's", context do
@@ -203,7 +203,7 @@ defmodule Hermetic.IdentityTest do
       # 2. A machine moves to the new root, and still reaches a server on the old.
       moved = new |> Authority.issue("airport") |> Authority.trust(old_root)
       assert {:up, airport} = connect(listener, identity: moved)
-      assert {:ok, {:you, "airport", :paid}} = Hermetic.call(airport, :me)
+      assert {:ok, {:you, "airport", :paid}} = Tether.call(airport, :me)
 
       # 3. The server moves; machines on either root reach it.
       new_hq = new |> Authority.issue("hq", :server) |> Authority.trust(old_root)
@@ -272,7 +272,7 @@ defmodule Hermetic.IdentityTest do
       {:ok, listener} = listen(identity: context.hq)
       {:up, peer} = connect(listener, identity: context.shop)
       refute :erlang.term_to_binary(:sys.get_status(peer)) =~ context.shop.key
-      server = Hermetic.Test.Listening.whereis(listener, "main-street")
+      server = Tether.Test.Listening.whereis(listener, "main-street")
       refute :erlang.term_to_binary(:sys.get_status(server)) =~ context.hq.key
     end
 
@@ -344,7 +344,7 @@ defmodule Hermetic.IdentityTest do
       test = self()
 
       {:ok, listener} =
-        Hermetic.listen(
+        Tether.listen(
           protocol: "demo",
           transport: :tcp,
           anyone: true,
@@ -360,7 +360,7 @@ defmodule Hermetic.IdentityTest do
       log =
         capture_log(fn ->
           assert {s, {:refused, :not_allowed}} =
-                   Wire.handshake(Hermetic.address(listener), protocol: "demo")
+                   Wire.handshake(Tether.address(listener), protocol: "demo")
 
           :gen_tcp.close(s)
         end)
@@ -368,7 +368,7 @@ defmodule Hermetic.IdentityTest do
       assert_received {:authenticating, pid}
       gone(pid, 3_000)
       assert log =~ "authenticate"
-      assert eventually(fn -> Hermetic.peers(listener) == [] end, 3_000)
+      assert eventually(fn -> Tether.peers(listener) == [] end, 3_000)
       GenServer.stop(listener)
     end
 
@@ -377,7 +377,7 @@ defmodule Hermetic.IdentityTest do
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.listen(
+                 Tether.listen(
                    protocol: "demo",
                    transport: :tcp,
                    anyone: true,
@@ -400,7 +400,7 @@ defmodule Hermetic.IdentityTest do
       test = self()
 
       {:ok, listener} =
-        Hermetic.listen(
+        Tether.listen(
           protocol: "demo",
           port: 0,
           transport: :tls,
@@ -418,10 +418,10 @@ defmodule Hermetic.IdentityTest do
         )
 
       {:ok, peer} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: "demo",
           host: "localhost",
-          port: Hermetic.address(listener),
+          port: Tether.address(listener),
           transport: :tls,
           socket: [
             verify: :verify_peer,
@@ -451,7 +451,7 @@ defmodule Hermetic.IdentityTest do
       test = self()
 
       {:ok, listener} =
-        Hermetic.listen(
+        Tether.listen(
           protocol: "demo",
           transport: :tcp,
           anyone: true,
@@ -463,12 +463,12 @@ defmodule Hermetic.IdentityTest do
         )
 
       {:ok, peer} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: "demo",
           transport: :tcp,
           anyone: true,
           host: "127.0.0.1",
-          port: Hermetic.address(listener)
+          port: Tether.address(listener)
         )
 
       wait_up(peer, 3_000)
@@ -563,7 +563,7 @@ defmodule Hermetic.IdentityTest do
           server: "hq"
         )
 
-      assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
+      assert {:ok, {:you, "shop", :paid}} = Tether.call(ends.client, :me)
 
       for {what, term} <- printable(ends),
           key <- [hq.key, shop.key],
@@ -595,7 +595,7 @@ defmodule Hermetic.IdentityTest do
         id: make_ref(),
         start:
           {Supervisor, :start_link,
-           [[{Hermetic.Listener, listener_opts}], [strategy: :one_for_one]]},
+           [[{Tether.Listener, listener_opts}], [strategy: :one_for_one]]},
         type: :supervisor,
         restart: :temporary
       })
@@ -608,11 +608,11 @@ defmodule Hermetic.IdentityTest do
           protocol: "greeting",
           transport: :tcp,
           host: "127.0.0.1",
-          port: Hermetic.address(listener),
+          port: Tether.address(listener),
           hello: %{id: "shop"}
         ]
 
-    {:ok, client} = Supervisor.start_child(sup, {Hermetic.Peer, client_opts})
+    {:ok, client} = Supervisor.start_child(sup, {Tether.Peer, client_opts})
     wait_up(client, 3_000)
     [{_, server}] = Listening.peers(listener)
     %{sup: sup, listener: listener, client: client, server: server}
@@ -622,8 +622,8 @@ defmodule Hermetic.IdentityTest do
   defp printable(%{sup: sup, listener: listener, client: client, server: server}) do
     [
       {"the supervisor's children", Supervisor.which_children(sup)},
-      {"the listener's child spec", :supervisor.get_childspec(sup, Hermetic.Listener)},
-      {"the client's child spec", :supervisor.get_childspec(sup, Hermetic.Peer)},
+      {"the listener's child spec", :supervisor.get_childspec(sup, Tether.Listener)},
+      {"the client's child spec", :supervisor.get_childspec(sup, Tether.Peer)},
       {"the supervisor's status", :sys.get_status(sup)},
       {"the listener's children", Supervisor.which_children(listener)},
       {"the listener's status", :sys.get_status(listener)},

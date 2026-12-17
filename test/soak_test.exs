@@ -1,4 +1,4 @@
-defmodule Hermetic.SoakTest do
+defmodule Tether.SoakTest do
   @moduledoc """
   Many clients against one listener, through faulty links, for a while,
   under chaos; then the chaos stops, and everything must come back, hold
@@ -18,7 +18,7 @@ defmodule Hermetic.SoakTest do
   memory, processes, ports, ETS tables and the peers' mailboxes.
 
   What every worker and the driver saw is checked at the end against the
-  same rules as test/whole_test.exs (Hermetic.Test.Whole.Ledger).
+  same rules as test/whole_test.exs (Tether.Test.Whole.Ledger).
 
   ## Memory: a plateau, held to one
 
@@ -45,7 +45,7 @@ defmodule Hermetic.SoakTest do
   """
   use ExUnit.Case, async: false
 
-  alias Hermetic.Test.Whole.{Client, Server, Ledger, Leaks, Proxy, Crashes}
+  alias Tether.Test.Whole.{Client, Server, Ledger, Leaks, Proxy, Crashes}
 
   @moduletag :soak
   @moduletag timeout: :infinity
@@ -301,7 +301,7 @@ defmodule Hermetic.SoakTest do
 
     {:ok, sup} =
       Supervisor.start_link(
-        [Supervisor.child_spec(Hermetic.Listener.child_spec(opts), id: :listener)],
+        [Supervisor.child_spec(Tether.Listener.child_spec(opts), id: :listener)],
         strategy: :one_for_one,
         max_restarts: 1_000_000,
         max_seconds: 1
@@ -332,8 +332,7 @@ defmodule Hermetic.SoakTest do
     }
 
   defp watches_of(watcher),
-    do:
-      Registry.select(Hermetic.Watchers, [{{:_, :"$1", :"$2"}, [{:==, :"$2", watcher}], [:"$1"]}])
+    do: Registry.select(Tether.Watchers, [{{:_, :"$1", :"$2"}, [{:==, :"$2", watcher}], [:"$1"]}])
 
   # What the library holds, once every process has collected its garbage:
   # the memory of every process but the test's own, of every ETS table
@@ -424,7 +423,7 @@ defmodule Hermetic.SoakTest do
       |> Enum.map(fn pid ->
         case Process.info(pid, [:message_queue_len, :dictionary]) do
           [message_queue_len: n, dictionary: d] ->
-            if match?({Hermetic.Peer, _, _}, d[:"$initial_call"]), do: n, else: 0
+            if match?({Tether.Peer, _, _}, d[:"$initial_call"]), do: n, else: 0
 
           _ ->
             0
@@ -484,7 +483,7 @@ defmodule Hermetic.SoakTest do
     }
 
     w = dial(w)
-    Leaks.until(10_000, fn -> Hermetic.Test.Peers.info(hd(w.clients)).status == :up end)
+    Leaks.until(10_000, fn -> Tether.Test.Peers.info(hd(w.clients)).status == :up end)
     send(test, {:worker_up, slot})
     worker_wait(w)
   end
@@ -493,7 +492,7 @@ defmodule Hermetic.SoakTest do
   defp worker_wait(w) do
     receive do
       {:status, from} ->
-        send(from, {:status, self(), Hermetic.Test.Peers.info(hd(w.clients)).status})
+        send(from, {:status, self(), Tether.Test.Peers.info(hd(w.clients)).status})
         worker_wait(w)
 
       :go ->
@@ -516,7 +515,7 @@ defmodule Hermetic.SoakTest do
         connect_timeout: 500
       ] ++ @timing
 
-    {:ok, client} = Hermetic.connect(opts)
+    {:ok, client} = Tether.connect(opts)
     Process.unlink(client)
     watching(client)
     :ets.insert(w.shared, {{:client, client}, w.slot})
@@ -550,16 +549,16 @@ defmodule Hermetic.SoakTest do
     receive do
       {:trim, from} ->
         [current | old] = w.clients
-        for pid <- old, do: Hermetic.stop(pid)
+        for pid <- old, do: Tether.stop(pid)
         send(from, {:trimmed, self()})
         worker_idle(%{w | clients: [current | old]})
 
       {:status, from} ->
-        send(from, {:status, self(), Hermetic.Test.Peers.info(hd(w.clients)).status})
+        send(from, {:status, self(), Tether.Test.Peers.info(hd(w.clients)).status})
         worker_idle(w)
 
       {:finish, from} ->
-        for pid <- w.clients, do: Hermetic.stop(pid)
+        for pid <- w.clients, do: Tether.stop(pid)
         w = collect(w)
         send(from, {:finished, self(), Map.take(w, [:ledger, :events, :problems])})
 
@@ -572,21 +571,21 @@ defmodule Hermetic.SoakTest do
   # among it when a sync said :ok.
   # The ledger counts by peer: what a watch says is filed under the pid
   # it watches, not under the watch's reference.
-  defp watching(pid), do: Process.put({:watching, Hermetic.watch(pid)}, pid)
+  defp watching(pid), do: Process.put({:watching, Tether.watch(pid)}, pid)
 
   defp collect(w) do
     receive do
-      {:hermetic, ref, {:unacknowledged, list} = what} ->
+      {:tether, ref, {:unacknowledged, list} = what} ->
         pid = Process.get({:watching, ref})
         ns = MapSet.new(list, &elem(&1, 1))
         handed = Map.update(w.handed, pid, ns, &MapSet.union(&1, ns))
-        collect(%{w | events: [{:hermetic, pid, what} | w.events], handed: handed})
+        collect(%{w | events: [{:tether, pid, what} | w.events], handed: handed})
 
       {:whole_listener_restarted} = restarted ->
         collect(%{w | events: [restarted | w.events]})
 
-      {:hermetic, ref, what} ->
-        collect(%{w | events: [{:hermetic, Process.get({:watching, ref}), what} | w.events]})
+      {:tether, ref, what} ->
+        collect(%{w | events: [{:tether, Process.get({:watching, ref}), what} | w.events]})
     after
       0 -> w
     end
@@ -654,7 +653,7 @@ defmodule Hermetic.SoakTest do
         {pid, mref} =
           spawn_monitor(fn ->
             t0 = System.monotonic_time(:millisecond)
-            result = Hermetic.call(peer, message, timeout)
+            result = Tether.call(peer, message, timeout)
             send(me, {:soak_result, n, result, System.monotonic_time(:millisecond) - t0})
           end)
 
@@ -699,7 +698,7 @@ defmodule Hermetic.SoakTest do
 
   defp cast(w, peer, shape, dir) do
     n = System.unique_integer([:positive, :monotonic])
-    result = Hermetic.cast(peer, shape.(n))
+    result = Tether.cast(peer, shape.(n))
     %{w | ledger: Ledger.cast(w.ledger, n, %{dir: dir, sender: peer, result: result})}
   end
 
@@ -715,7 +714,7 @@ defmodule Hermetic.SoakTest do
 
     since = Map.get(w.marks, peer, 0)
 
-    case Hermetic.sync(peer, 300) do
+    case Tether.sync(peer, 300) do
       :ok ->
         w = collect(w)
         back = Map.get(w.handed, peer, MapSet.new())
@@ -757,10 +756,10 @@ defmodule Hermetic.SoakTest do
     # replaced. The newest can be replaced and the last of the others
     # killed (an older run, down when the newest came in and so never
     # retired, takes the id back, and is then killed): then none can.
-    can? = fn c -> Process.alive?(c) and Hermetic.Test.Peers.info(c).status != :replaced end
+    can? = fn c -> Process.alive?(c) and Tether.Test.Peers.info(c).status != :replaced end
     w = if Enum.any?(w.clients, can?), do: w, else: dial(w)
     live = Enum.filter(w.clients, &Process.alive?/1)
-    statuses = Enum.map(live, &Hermetic.Test.Peers.info(&1).status)
+    statuses = Enum.map(live, &Tether.Test.Peers.info(&1).status)
     up = Enum.count(statuses, &(&1 == :up))
 
     cond do
@@ -794,7 +793,7 @@ defmodule Hermetic.SoakTest do
 
   defp calls_one(w, client, n) do
     t0 = System.monotonic_time(:millisecond)
-    result = Hermetic.call(client, {:ask, n, :answer, 0}, 2_000)
+    result = Tether.call(client, {:ask, n, :answer, 0}, 2_000)
     elapsed = System.monotonic_time(:millisecond) - t0
 
     ledger =
@@ -844,7 +843,7 @@ defmodule Hermetic.SoakTest do
         driver_idle(d)
     after
       :rand.uniform(5) ->
-        case d.listener.() && Hermetic.peers(d.listener.()) do
+        case d.listener.() && Tether.peers(d.listener.()) do
           [_ | _] = peers ->
             {_id, peer} = Enum.random(peers)
             d = watch(d, peer)
@@ -1020,7 +1019,7 @@ defmodule Hermetic.SoakTest do
   defp peers(c) do
     case c.listener.() do
       nil -> []
-      pid -> Hermetic.peers(pid)
+      pid -> Tether.peers(pid)
     end
   end
 

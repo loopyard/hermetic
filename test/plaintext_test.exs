@@ -1,12 +1,12 @@
-defmodule Hermetic.PlaintextTest.Handler do
+defmodule Tether.PlaintextTest.Handler do
   @moduledoc false
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:ping, _peer), do: :pong
 end
 
-defmodule Hermetic.PlaintextTest do
+defmodule Tether.PlaintextTest do
   @moduledoc """
   Where unencrypted TCP may go. Plain TCP is for loopback: a client
   refuses to dial anywhere else, LAN included, and a listener binds to
@@ -18,11 +18,11 @@ defmodule Hermetic.PlaintextTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.PlaintextTest.Handler
-  alias Hermetic.Test.Listening
-  alias Hermetic.Transport
+  alias Tether.PlaintextTest.Handler
+  alias Tether.Test.Listening
+  alias Tether.Transport
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -30,19 +30,19 @@ defmodule Hermetic.PlaintextTest do
   defp listen(opts) do
     defaults = [protocol: "plain", handler: Handler, transport: :tcp, anyone: true, port: 0]
 
-    start_supervised({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
+    start_supervised({Tether.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
       id: make_ref()
     )
   end
 
   defp dial(port, opts) do
     defaults = [protocol: "plain", transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
-    start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
+    start_supervised!({Tether.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
   # A client's options checked and resolved, without dialing anything.
   defp client(opts) do
-    Hermetic.Peer.init(
+    Tether.Peer.init(
       Keyword.merge(
         [protocol: "plain", transport: :tcp, anyone: true, hello: %{id: "x"}, port: 1],
         opts
@@ -71,20 +71,20 @@ defmodule Hermetic.PlaintextTest do
     test "is refused at start, either side, unless anyone: true" do
       assert {:argument, message} =
                start_error(fn ->
-                 Hermetic.listen(protocol: "plain", handler: Handler, port: 0, transport: :tcp)
+                 Tether.listen(protocol: "plain", handler: Handler, port: 0, transport: :tcp)
                end)
 
       assert message =~ "secret:" and message =~ "anyone: true"
 
       assert {:argument, _} =
                start_error(fn ->
-                 Hermetic.connect(protocol: "plain", host: "127.0.0.1", port: 1, transport: :tcp)
+                 Tether.connect(protocol: "plain", host: "127.0.0.1", port: 1, transport: :tcp)
                end)
 
       {:ok, l} = listen(anyone: true)
-      c = dial(Hermetic.address(l), anyone: true)
+      c = dial(Tether.address(l), anyone: true)
       assert eventually(fn -> up?(c) end)
-      assert {:ok, :pong} = Hermetic.call(c, :ping)
+      assert {:ok, :pong} = Tether.call(c, :ping)
     end
   end
 
@@ -109,7 +109,7 @@ defmodule Hermetic.PlaintextTest do
     # client bound to it can't connect, so one that comes up ignored ip:.
     test "connect: ip: binds the client's socket" do
       {:ok, listener} = listen([])
-      client = dial(Hermetic.address(listener), ip: {192, 0, 2, 1})
+      client = dial(Tether.address(listener), ip: {192, 0, 2, 1})
 
       assert never(fn -> up?(client) end, 1_000),
              "connected from an address this machine doesn't have: ip: was ignored"
@@ -168,7 +168,7 @@ defmodule Hermetic.PlaintextTest do
         send(
           self(),
           {:r,
-           Hermetic.listen(
+           Tether.listen(
              protocol: "plain",
              handler: Handler,
              transport: :tcp,

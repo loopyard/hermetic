@@ -1,17 +1,17 @@
-defmodule Hermetic.ConformanceCoreTest do
+defmodule Tether.ConformanceCoreTest do
   @moduledoc """
-  formal/tla/Peer.tla's connections, tied to lib/hermetic/peer/core.ex:
+  formal/tla/Peer.tla's connections, tied to lib/tether/peer/core.ex:
   every trace in formal/tla/traces/PeerTrace*.json is replayed through
-  `Hermetic.Peer.Core.handle/2`, one core for the client and one for each
+  `Tether.Peer.Core.handle/2`, one core for the client and one for each
   server peer. At each step the code must send the frames the model
   sent, answer the callers the model answered (with the answer made for
   that call), and be where the model is: up, down or gone, waiting on
   the same calls, running the same handlers. See
-  `Hermetic.Conformance.Core` for the mapping and the abstraction.
+  `Tether.Conformance.Core` for the mapping and the abstraction.
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Conformance
+  alias Tether.Conformance
 
   # The actions a peer decides, each seen in some trace.
   @actions ~w(Connect Abandon ServerReady ClientUp ServerHere Overtaken HandshakeEnd Replaced
@@ -32,8 +32,8 @@ defmodule Hermetic.ConformanceCoreTest do
     end
   end
 
-  test "Hermetic.Peer.Core does what Peer.tla's peers do, at every step of every trace" do
-    result = Conformance.replay_all(@files, Conformance.Core, Hermetic.Peer.Core)
+  test "Tether.Peer.Core does what Peer.tla's peers do, at every step of every trace" do
+    result = Conformance.replay_all(@files, Conformance.Core, Tether.Peer.Core)
 
     assert result.failures == [],
            Enum.map_join(result.failures, "\n", &Conformance.describe/1)

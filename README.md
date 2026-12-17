@@ -1,10 +1,10 @@
-# Hermetic
+# Tether
 
 **Call and cast between two Elixir applications that don't trust each other.**
 
 Two Elixir applications need to talk, and one of them runs somewhere you don't control: a customer's machine, an edge box, a partner's server. Distributed Erlang is out, because a connected node can run any code on the other. What's left is usually HTTP and JSON, with the retries, heartbeats and validation written by hand.
 
-Hermetic is a library for that. The two sides share one socket and the name of a protocol. Each side answers only the messages it has a function clause for, and only plain data crosses. On your side it feels like OTP: a supervised process you `call` and `cast` by name, and `watch` for ups and downs. When the network fails, every call tells you what it knows: it never left, it may have run, or it was answered.
+Tether is a library for that. The two sides share one socket and the name of a protocol. Each side answers only the messages it has a function clause for, and only plain data crosses. On your side it feels like OTP: a supervised process you `call` and `cast` by name, and `watch` for ups and downs. When the network fails, every call tells you what it knows: it never left, it may have run, or it was answered.
 
 ## Install
 
@@ -12,7 +12,7 @@ Not on Hex yet. Take it from GitHub in both applications, at the same commit:
 
 ```elixir
 def deps do
-  [{:hermetic, github: "loopyard/hermetic", ref: "<commit>"}]
+  [{:tether, github: "loopyard/tether", ref: "<commit>"}]
 end
 ```
 
@@ -28,7 +28,7 @@ A handler is a module with a clause for each message the other side may send, ma
 
 ```elixir
 defmodule Coffee.Headquarters do
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:charge, card, cents}, peer)
@@ -42,7 +42,7 @@ end
 
 ```elixir
 children = [
-  {Hermetic.Listener,
+  {Tether.Listener,
    name: Coffee.Shops,
    protocol: "coffee",
    versions: [1],
@@ -64,7 +64,7 @@ The shop has a handler too, for the one message headquarters sends it. The clien
 
 ```elixir
 defmodule Coffee.Shop do
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:price, item, cents}, peer) when is_binary(item) and cents in 0..10_000 do
@@ -73,7 +73,7 @@ defmodule Coffee.Shop do
 end
 
 children = [
-  {Hermetic.Client,
+  {Tether.Client,
    name: Coffee.HQ,
    protocol: "coffee",
    versions: [1],
@@ -90,14 +90,14 @@ children = [
 
 ```elixir
 # In the shop
-case Hermetic.call(Coffee.HQ, {:charge, card, 450}) do
+case Tether.call(Coffee.HQ, {:charge, card, 450}) do
   {:ok, {:approved, balance}} -> receipt(balance)
   {:ok, {:declined, reason}} -> decline(reason)
   {:error, _} -> take_cash()
 end
 
 # In headquarters: every connected shop gets it
-Hermetic.broadcast(Coffee.Shops, {:price, "latte", 525})
+Tether.broadcast(Coffee.Shops, {:price, "latte", 525})
 ```
 
 ### The Wi-Fi drops
@@ -105,10 +105,10 @@ Hermetic.broadcast(Coffee.Shops, {:price, "latte", 525})
 The call returns an error and the shop takes cash. The client reconnects by itself, and a watch says when:
 
 ```elixir
-ref = Hermetic.watch(Coffee.HQ)
+ref = Tether.watch(Coffee.HQ)
 
 receive do
-  {:hermetic, ^ref, :up} -> IO.puts("headquarters is back")
+  {:tether, ^ref, :up} -> IO.puts("headquarters is back")
 end
 ```
 
@@ -133,7 +133,7 @@ shop: a latte, $5.25: {:ok, {:approved, 1025}}
 
 ## A call tells you whether it ran
 
-| What happened | `Hermetic.call/3` returns | Safe to try again? |
+| What happened | `Tether.call/3` returns | Safe to try again? |
 |---|---|---|
 | Answered | `{:ok, reply}` | |
 | Never sent | `{:error, :disconnected}` or `{:error, :busy}` | Yes |
@@ -143,7 +143,7 @@ shop: a latte, $5.25: {:ok, {:approved, 1025}}
 | Not plain data, refused there | `{:error, :refused}` | No |
 | The other side was at its limit | `{:error, {:remote, :busy}}` | Yes, if you take its word |
 
-Hermetic never retries a call for you. Whether running twice is safe is something only your code knows.
+Tether never retries a call for you. Whether running twice is safe is something only your code knows.
 
 ## A cast is acknowledged, or handed back
 
@@ -158,15 +158,15 @@ Hermetic never retries a call for you. Whether running twice is safe is somethin
    └─ handed back: [cast 3]
 ```
 
-Casts are handled in order, and acknowledged once the handler has run. The receiver sets how many may be outstanding; past that, `cast/3` returns `{:error, :busy}` rather than queueing without limit. If the connection drops, every watcher gets `{:hermetic, ref, {:unacknowledged, casts}}` with the casts that weren't acknowledged. Sending them again is your call, because the acknowledgement may be what got lost.
+Casts are handled in order, and acknowledged once the handler has run. The receiver sets how many may be outstanding; past that, `cast/3` returns `{:error, :busy}` rather than queueing without limit. If the connection drops, every watcher gets `{:tether, ref, {:unacknowledged, casts}}` with the casts that weren't acknowledged. Sending them again is your call, because the acknowledgement may be what got lost.
 
 ## This is not distributed Erlang
 
 There is no such thing as an untrusted node. Once two nodes connect, each can `:erpc.call/4` any function on the other, spawn there, and load code. No setting takes that away.
 
-Hermetic doesn't connect nodes. There's no cookie, no EPMD and no distribution port, and `Node.list/0` stays `[]` on both sides ([a test](test/not_distribution_test.exs) holds it to that). The link is an ordinary socket with its own framing and handshake, closer to a Phoenix Channel than to the distribution protocol.
+Tether doesn't connect nodes. There's no cookie, no EPMD and no distribution port, and `Node.list/0` stays `[]` on both sides ([a test](test/not_distribution_test.exs) holds it to that). The link is an ordinary socket with its own framing and handshake, closer to a Phoenix Channel than to the distribution protocol.
 
-| | Distributed Erlang | Hermetic |
+| | Distributed Erlang | Tether |
 |---|---|---|
 | What the other side can do | Anything: call any function, spawn, load code | Send plain data to the clauses you wrote |
 | What crosses | Any term: pids, references, funs | Plain data: binaries, numbers, existing atoms, lists, tuples and maps |
@@ -174,7 +174,7 @@ Hermetic doesn't connect nodes. There's no cookie, no EPMD and no distribution p
 | Trust | One cookie, total | A shared secret or a certificate, then only your clauses |
 | When the link drops | `:nodedown`; what was in flight is gone | Each call says whether it ran; unacknowledged casts are handed back |
 
-You give up what makes a cluster a cluster: remote pids, process groups, a global registry. Those are exactly the powers an untrusted peer must not have. Use distribution inside a cluster you own, and Hermetic at its edge.
+You give up what makes a cluster a cluster: remote pids, process groups, a global registry. Those are exactly the powers an untrusted peer must not have. Use distribution inside a cluster you own, and Tether at its edge.
 
 ## Links
 
@@ -193,11 +193,11 @@ Plain TCP off loopback is refused unless you say the network encrypts, so nobody
 
 With a secret, TLS needs no certificates. The listener makes its own at start, and each end proves it holds the secret with a proof tied to that one TLS session, so nobody in the middle can relay it. The secret itself is never sent.
 
-A secret can't tell machines apart, since they all hold the same one. When that matters, `Hermetic.Authority` issues each machine its own certificate from a root you keep, and `authenticate:` gets the name in it. Clients pin the server's name, and server certificates last 30 days. [docs/operations.md](docs/operations.md) covers issuing, renewing and revoking them, and rotating a secret without downtime.
+A secret can't tell machines apart, since they all hold the same one. When that matters, `Tether.Authority` issues each machine its own certificate from a root you keep, and `authenticate:` gets the name in it. Clients pin the server's name, and server certificates last 30 days. [docs/operations.md](docs/operations.md) covers issuing, renewing and revoking them, and rotating a secret without downtime.
 
 ## Changing a protocol
 
-Each side says the versions it speaks, `versions: [1, 2]`, and the two use the highest they share. Your handler sees it as `peer.version` and can match on it. The handshake proves both sides saw the same lists, so nobody on the path can push them down to an older version. Wire revisions are negotiated the same way, so a future Hermetic can roll out one side at a time.
+Each side says the versions it speaks, `versions: [1, 2]`, and the two use the highest they share. Your handler sees it as `peer.version` and can match on it. The handshake proves both sides saw the same lists, so nobody on the path can push them down to an older version. Wire revisions are negotiated the same way, so a future Tether can roll out one side at a time.
 
 A new message on one side needs no version bump. The older side answers `{:error, :not_understood}`, even when the message names an atom it has never loaded. [docs/evolving.md](docs/evolving.md) says when to add a clause and when to add a version.
 
@@ -211,7 +211,7 @@ For files, send a URL or open a socket of their own. [docs/limits.md](docs/limit
 
 ### Your guards are the only field checks
 
-A message that reaches a clause is plain data and nothing more. Hermetic doesn't know that `card` should be a short string. A clause without guards will accept any binary, up to the frame limit. Guard every clause, check `authenticate:`'s hello, and treat replies as input.
+A message that reaches a clause is plain data and nothing more. Tether doesn't know that `card` should be a short string. A clause without guards will accept any binary, up to the frame limit. Guard every clause, check `authenticate:`'s hello, and treat replies as input.
 
 ### A cast is never resent for you
 
@@ -219,7 +219,7 @@ Cast while the connection is down and you get `{:error, :disconnected}`. Nothing
 
 ### A call can overtake a cast sent before it
 
-Casts are handled one at a time, in order. Calls each run as soon as they arrive. So a call right after a cast can see the state from before the cast. When that matters, `Hermetic.sync/2` waits until every cast sent so far has been handled.
+Casts are handled one at a time, in order. Calls each run as soon as they arrive. So a call right after a cast can see the state from before the cast. When that matters, `Tether.sync/2` waits until every cast sent so far has been handled.
 
 ### A shared secret is one shared identity
 
@@ -235,12 +235,12 @@ Every machine holding the secret is equally trusted and names itself in its hell
 | Tamarin model | The handshake against an attacker who controls the network: secrets, rotation, certificates, no downgrade; tied to the code by test vectors |
 | Dialyzer | Types |
 
-CI runs all of it. [docs/testing.md](docs/testing.md) says what each check covers and what none of them do, and [docs/security.md](docs/security.md) what Hermetic protects against. No one outside the project has reviewed its security.
+CI runs all of it. [docs/testing.md](docs/testing.md) says what each check covers and what none of them do, and [docs/security.md](docs/security.md) what Tether protects against. No one outside the project has reviewed its security.
 
 ## Status
 
-Early, and used in production by [Loopyard](https://loopyard.ai): since December 2026 its relays and loopyard.ai talk over handshake revision 5, the current one. It isn't on Hex yet, and `Hermetic.Authority` is experimental. Changes are in the [changelog](CHANGELOG.md), and [docs/upgrading.md](https://github.com/loopyard/hermetic/blob/main/docs/upgrading.md) covers moving between commits.
+Early, and used in production by [Loopyard](https://loopyard.ai): since December 2026 its relays and loopyard.ai talk over handshake revision 5, the current one. It was called Hermetic until it was renamed before its first Hex release; nothing on the wire changed. It isn't on Hex yet, and `Tether.Authority` is experimental. Changes are in the [changelog](CHANGELOG.md), and [docs/upgrading.md](https://github.com/loopyard/tether/blob/main/docs/upgrading.md) covers moving between commits.
 
-[docs/why.md](docs/why.md) compares Hermetic with distributed Erlang, Partisan, gen_rpc, HTTP, gRPC, MQTT, ZeroMQ and Phoenix Channels, and traces the ideas it borrows back to Argus, UBF and the end-to-end argument.
+[docs/why.md](docs/why.md) compares Tether with distributed Erlang, Partisan, gen_rpc, HTTP, gRPC, MQTT, ZeroMQ and Phoenix Channels, and traces the ideas it borrows back to Argus, UBF and the end-to-end argument.
 
-Contributing? Start with [AGENTS.md](https://github.com/loopyard/hermetic/blob/main/AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.
+Contributing? Start with [AGENTS.md](https://github.com/loopyard/tether/blob/main/AGENTS.md): the layers, the design rules, and how the proofs stay tied to the code.

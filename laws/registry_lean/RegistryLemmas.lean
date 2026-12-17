@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.RegistryLawsTest
+public import Elixir.Tether.RegistryLawsTest
 public import Erlang.program
 public import MapLemmas
 
@@ -13,7 +13,7 @@ entries `ids`, `pids`, `ret` and `away`, and whose mark counter is `m`. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.RegistryLawsTest
+namespace Elixir.Tether.RegistryLawsTest
 open Lynx
 
 def Reg (es ids pids ret away : List (Term × Term)) (m : Int) : Prop :=
@@ -98,7 +98,7 @@ theorem t_turned_away (reg id pid reaper inst : Term) (_cr : Term.Canonical reg)
   generalize hv : (Term.mapLookup ret id).getD Term.nil = v at hm
   have hl : Erlang.erlang.«is_list/1» v = .ok (.atom "true") := by
     cases v <;> simp [Erlang.lists.«member/2»] at hm ⊢ <;> rfl
-  simp [«turned_away:ensures/5», Elixir.Hermetic.Listener.Registry.«register/5», Term.getMapKeys_single,
+  simp [«turned_away:ensures/5», Elixir.Tether.Listener.Registry.«register/5», Term.getMapKeys_single,
     lr, get3, hv, Elixir.Enum.«__in__/2», hm, hl, Erlang.erlang.«/=/2», hn, Term.true, Term.false]
 
 theorem orElse_true {a b : Except Exception Term} {bb : Bool}
@@ -138,7 +138,7 @@ theorem t_forget_stays (reg id mark : Term) (_cr : Term.Canonical reg)
   obtain ⟨es, ids, pids, ret, away, m, rfl, li, lp, lr, la, lm⟩ := reg_shape _ hr
   simp [«stays?/3», Term.getMapKeys_single, li, la, Erlang.erlang.«is_map_key/2», Erlang.maps.«find/2»] at hs
   cases hk : (Term.mapLookup ids id).isSome <;> cases hw : Term.mapLookup away id <;>
-    simp_all [«forget_stays:ensures/3», Elixir.Hermetic.Listener.Registry.«forget/3», Term.getMapKeys_single,
+    simp_all [«forget_stays:ensures/3», Elixir.Tether.Listener.Registry.«forget/3», Term.getMapKeys_single,
       Erlang.erlang.«is_map_key/2», Erlang.maps.«find/2», Erlang.erlang.«=:=/2», Erlang.erlang.«=/=/2»,
       Term.true, Term.false]
 
@@ -150,7 +150,7 @@ theorem t_forget_forgets (reg id mark : Term) (_cr : Term.Canonical reg)
   obtain ⟨es, ids, pids, ret, away, m, rfl, li, lp, lr, la, lm⟩ := reg_shape _ hr
   simp [Term.getMapKeys_single, li, la, get2, Erlang.erlang.«is_map_key/2», Erlang.maps.«find/2»] at hc hm
   cases hk : (Term.mapLookup ids id).isSome
-  · simp [«forget_forgets:ensures/3», Elixir.Hermetic.Listener.Registry.«forget/3», Term.getMapKeys_single, li, la,
+  · simp [«forget_forgets:ensures/3», Elixir.Tether.Listener.Registry.«forget/3», Term.getMapKeys_single, li, la,
       lr, Erlang.erlang.«is_map_key/2», Erlang.maps.«find/2», hk, hm, Term.true, Term.false, remove_eq, upd _ lr]
     rw [upd (v := .map away) _ (by simp [la])]
     simp
@@ -209,7 +209,7 @@ theorem t_down_keeps (reg pid : Term) (_cr : Term.Canonical reg)
       .ok (.tuple #[i, r, n]) := by
     rcases hp with ⟨h, rfl, rfl, rfl⟩ | h <;> simp [get3, h]
   clear hp
-  simp [«down_keeps:ensures/2», Elixir.Hermetic.Listener.Registry.«down/2», «down_ok?/3», Term.getMapKeys_single, li, lp, lr, la, lm,
+  simp [«down_keeps:ensures/2», Elixir.Tether.Listener.Registry.«down/2», «down_ok?/3», Term.getMapKeys_single, li, lp, lr, la, lm,
     pop, get, get2, Erlang.erlang.«element/2»]
   generalize hw : (Term.mapLookup ids i).getD (Term.atom "nil") = w
   by_cases hq : Term.compareExact (Term.fuel w pid) w pid = .eq <;>
@@ -282,19 +282,19 @@ def Put (es : List (Term × Term)) (id pid reaper inst : Term) (ids pids : List 
 theorem reg_admitted (d : Dispatcher) {es ids pids ret away : List (Term × Term)} {m : Int} (R : Reg es ids pids ret away m)
     (id pid reaper inst : Term) (xs : List Term) (hxs : (Term.mapLookup ret id).getD .nil = Term.list xs)
     (hadm : inst = .atom "nil" ∨ ∀ x ∈ xs, ¬ Term.compareExact (Term.fuel x inst) x inst = .eq) :
-    Elixir.Hermetic.Listener.Registry.«register/5» d (.map es) id pid reaper inst =
-      Elixir.Hermetic.Listener.Registry.«put/5» d (.map es) id pid reaper inst := by
+    Elixir.Tether.Listener.Registry.«register/5» d (.map es) id pid reaper inst =
+      Elixir.Tether.Listener.Registry.«put/5» d (.map es) id pid reaper inst := by
   obtain ⟨li, lp, lr, la, lm⟩ := R
   rcases hadm with rfl | hadm
-  · simp [Elixir.Hermetic.Listener.Registry.«register/5», Erlang.erlang.«/=/2», Term.true, Term.false]
-  · simp [Elixir.Hermetic.Listener.Registry.«register/5», Term.getMapKeys_single, lr, get3, hxs,
+  · simp [Elixir.Tether.Listener.Registry.«register/5», Erlang.erlang.«/=/2», Term.true, Term.false]
+  · simp [Elixir.Tether.Listener.Registry.«register/5», Term.getMapKeys_single, lr, get3, hxs,
       Elixir.Enum.«__in__/2», Term.true, Term.false]
     have hn : ¬ ∃ x, x ∈ xs ∧ Term.compareExact (Term.fuel x inst) x inst = .eq := fun ⟨x, m, h⟩ => hadm x m h
     by_cases hi : inst = .atom "nil" <;> simp [hn, hi, Erlang.erlang.«/=/2»]
 
 theorem put_none (d : Dispatcher) {es ids pids ret away : List (Term × Term)} {m : Int} (R : Reg es ids pids ret away m)
     (id pid reaper inst : Term) (hw : ∀ a, (Term.mapLookup ids id).getD (.atom "nil") = .pid a → pid = .pid a) :
-    Elixir.Hermetic.Listener.Registry.«put/5» d (.map es) id pid reaper inst =
+    Elixir.Tether.Listener.Registry.«put/5» d (.map es) id pid reaper inst =
       .ok (.tuple #[.atom "ok", .map (Put es id pid reaper inst ids pids), Term.list [.tuple #[.atom "monitor", pid]]]) := by
   obtain ⟨li, lp, lr, la, lm⟩ := R
   generalize hv : (Term.mapLookup ids id).getD (.atom "nil") = w at hw
@@ -304,7 +304,7 @@ theorem put_none (d : Dispatcher) {es ids pids ret away : List (Term × Term)} {
       obtain rfl := hw a rfl
       simp [Erlang.erlang.«/=/2», Term.true, Term.false]
     | _ => simp [Term.true, Term.false, Except.andAlso, bind, Except.bind]
-  simp [Elixir.Hermetic.Listener.Registry.«put/5», Term.getMapKeys_single, li, lp, get2, upd', Erlang.maps.«put/3», Put, hv,
+  simp [Elixir.Tether.Listener.Registry.«put/5», Term.getMapKeys_single, li, lp, get2, upd', Erlang.maps.«put/3», Put, hv,
     hg, Erlang.erlang.«++/2»]
 
 theorem put_keep (d : Dispatcher) {es ids pids ret away : List (Term × Term)} {m : Int} (R : Reg es ids pids ret away m)
@@ -312,19 +312,19 @@ theorem put_keep (d : Dispatcher) {es ids pids ret away : List (Term × Term)} {
     (r oi : Term) (hp : (Term.mapLookup pids (.pid a) = none ∧ r = .atom "nil" ∧ oi = .atom "nil") ∨
       ∃ i, Term.mapLookup pids (.pid a) = some (.tuple #[i, r, oi]))
     (hk : oi = .atom "nil" ∨ Term.compareExact (Term.fuel oi inst) oi inst = .eq) :
-    Elixir.Hermetic.Listener.Registry.«put/5» d (.map es) id pid reaper inst =
+    Elixir.Tether.Listener.Registry.«put/5» d (.map es) id pid reaper inst =
       .ok (.tuple #[.atom "ok", .map (Put es id pid reaper inst ids pids),
         Term.list [.tuple #[.atom "replace", .pid a, r], .tuple #[.atom "monitor", pid]]]) := by
   obtain ⟨li, lp, lr, la, lm⟩ := R
   have hg : Erlang.erlang.«/=/2» (.pid a) pid = .ok (.atom "true") := by
     simp [Erlang.erlang.«/=/2», pid_compare_eq, hne, Term.true, Term.false]
-  have hr : Elixir.Hermetic.Listener.Registry.«retire/4» d (.map es) id inst oi = .ok (.map es) := by
+  have hr : Elixir.Tether.Listener.Registry.«retire/4» d (.map es) id inst oi = .ok (.map es) := by
     rcases hk with rfl | hk
     · by_cases he : Term.compareExact (Term.fuel (.atom "nil") inst) (.atom "nil") inst = .eq <;>
-        simp [Elixir.Hermetic.Listener.Registry.«retire/4», Erlang.erlang.«=:=/2», he, Term.true, Term.false]
-    · simp [Elixir.Hermetic.Listener.Registry.«retire/4», Erlang.erlang.«=:=/2», hk, Term.true, Term.false]
+        simp [Elixir.Tether.Listener.Registry.«retire/4», Erlang.erlang.«=:=/2», he, Term.true, Term.false]
+    · simp [Elixir.Tether.Listener.Registry.«retire/4», Erlang.erlang.«=:=/2», hk, Term.true, Term.false]
   rcases hp with ⟨h, rfl, rfl⟩ | ⟨i, h⟩ <;>
-  simp [Elixir.Hermetic.Listener.Registry.«put/5», Term.getMapKeys_single, li, lp, get2, upd', Erlang.maps.«put/3», Put, hw,
+  simp [Elixir.Tether.Listener.Registry.«put/5», Term.getMapKeys_single, li, lp, get2, upd', Erlang.maps.«put/3», Put, hw,
     hg, h, hr, Erlang.erlang.«++/2», Term.list]
 
 /-- The retired runs after old instance `oi` is retired under id. -/
@@ -335,19 +335,19 @@ theorem put_retire (d : Dispatcher) {es ids pids ret away : List (Term × Term)}
     (i r oi : Term) (hp : Term.mapLookup pids (.pid a) = some (.tuple #[i, r, oi]))
     (hn : oi ≠ .atom "nil") (hk : ¬ Term.compareExact (Term.fuel oi inst) oi inst = .eq)
     (xs : List Term) (hxs : (Term.mapLookup ret id).getD .nil = Term.list xs) :
-    Elixir.Hermetic.Listener.Registry.«put/5» d (.map es) id pid reaper inst =
+    Elixir.Tether.Listener.Registry.«put/5» d (.map es) id pid reaper inst =
       .ok (.tuple #[.atom "ok",
         .map (Put (Term.mapPut (.atom "retired") (.map (Term.mapPut id (Ret oi xs) ret)) es) id pid reaper inst ids pids),
         Term.list [.tuple #[.atom "replace", .pid a, r], .tuple #[.atom "monitor", pid]]]) := by
   obtain ⟨li, lp, lr, la, lm⟩ := R
   have hg : Erlang.erlang.«/=/2» (.pid a) pid = .ok (.atom "true") := by
     simp [Erlang.erlang.«/=/2», pid_compare_eq, hne, Term.true, Term.false]
-  have hr : Elixir.Hermetic.Listener.Registry.«retire/4» d (.map es) id inst oi =
+  have hr : Elixir.Tether.Listener.Registry.«retire/4» d (.map es) id inst oi =
       .ok (.map (Term.mapPut (.atom "retired") (.map (Term.mapPut id (Ret oi xs) ret)) es)) := by
     have t : Elixir.Enum.«take/2» d (.cons oi (Term.list xs)) (.integer 16) = .ok (Ret oi xs) := take16 d (oi :: xs)
-    simp [Elixir.Hermetic.Listener.Registry.«retire/4», Erlang.erlang.«=:=/2», hk, hn, Term.true, Term.false,
+    simp [Elixir.Tether.Listener.Registry.«retire/4», Erlang.erlang.«=:=/2», hk, hn, Term.true, Term.false,
       Term.getMapKeys_single, lr, get3, hxs, Erlang.maps.«put/3», upd _ lr, t]
-  simp [Elixir.Hermetic.Listener.Registry.«put/5», Term.getMapKeys_single, li, lp, get2, upd', Erlang.maps.«put/3», Put, hw,
+  simp [Elixir.Tether.Listener.Registry.«put/5», Term.getMapKeys_single, li, lp, get2, upd', Erlang.maps.«put/3», Put, hw,
     hg, hp, hr, Erlang.erlang.«++/2», Term.list]
 
 theorem adm_of {es ids pids ret away : List (Term × Term)} {m : Int} (R : Reg es ids pids ret away m) (id inst : Term)
@@ -391,19 +391,19 @@ theorem t_newest_wins (reg id pid reaper inst : Term) (_cr : Term.Canonical reg)
     rcases entry_of es pids _ lp he with hp | ⟨i, r, oi, hp⟩
     · have hput := put_keep d R id pid reaper inst a hw hne _ _ (.inl ⟨hp, rfl, rfl⟩) (.inl rfl)
       simp [«newest_wins:ensures/5», hreg, hput, «newest_ok?/6», «effects_ok?/4», Put, Term.getMapKeys_single, li, lp, la, lm, 
-          Elixir.Hermetic.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
+          Elixir.Tether.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
           pid_compareExact_eq, hne, Erlang.erlang.«=:=/2», Term.true, Term.false,
           get2, hw, hp]
     · by_cases hk : oi = .atom "nil" ∨ Term.compareExact (Term.fuel oi inst) oi inst = .eq
       · have hput := put_keep d R id pid reaper inst a hw hne r oi (.inr ⟨i, hp⟩) hk
         simp [«newest_wins:ensures/5», hreg, hput, «newest_ok?/6», «effects_ok?/4», Put, Term.getMapKeys_single, li, lp, la, lm, 
-          Elixir.Hermetic.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
+          Elixir.Tether.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
           pid_compareExact_eq, hne, Erlang.erlang.«=:=/2», Term.true, Term.false,
             get2, hw, hp]
       · simp only [not_or] at hk
         have hput := put_retire d R id pid reaper inst a hw hne i r oi hp hk.1 hk.2 xs hxs
         simp [«newest_wins:ensures/5», hreg, hput, «newest_ok?/6», «effects_ok?/4», Put, Term.getMapKeys_single, li, lp, la, lm, 
-          Elixir.Hermetic.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
+          Elixir.Tether.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
           pid_compareExact_eq, hne, Erlang.erlang.«=:=/2», Term.true, Term.false,
             get2, hw, hp]
   · have hw' : ∀ a, (Term.mapLookup ids id).getD (.atom "nil") = .pid a → pid = .pid a := by
@@ -422,7 +422,7 @@ theorem t_newest_wins (reg id pid reaper inst : Term) (_cr : Term.Canonical reg)
         simp [Term.true, Term.false]
       | _ => simp [Term.true, Term.false, Except.andAlso, bind, Except.bind]
     simp [«newest_wins:ensures/5», hreg, hput, «newest_ok?/6», «effects_ok?/4», Put, Term.getMapKeys_single, li, lp, la, lm,
-      Elixir.Hermetic.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
+      Elixir.Tether.Listener.Registry.«whereis/2», Erlang.erlang.«map_get/2», «reaper_of/2», Erlang.erlang.«=/=/2»,
       Erlang.erlang.«=:=/2», Term.true, Term.false, get2, hw, hg]
 
 theorem run_of {es ids pids ret away : List (Term × Term)} {m : Int} (R : Reg es ids pids ret away m)
@@ -449,12 +449,12 @@ theorem run_of {es ids pids ret away : List (Term × Term)} {m : Int} (R : Reg e
 theorem reg_turned (d : Dispatcher) {E ret' : List (Term × Term)}
     (lr : Term.mapLookup E (.atom "retired") = some (.map ret')) (id p r oi : Term) (hn : oi ≠ .atom "nil")
     (hm : Erlang.lists.«member/2» oi ((Term.mapLookup ret' id).getD .nil) = .ok (.atom "true")) :
-    Elixir.Hermetic.Listener.Registry.«register/5» d (.map E) id p r oi =
+    Elixir.Tether.Listener.Registry.«register/5» d (.map E) id p r oi =
       .ok (.tuple #[.atom "error", .atom "replaced", .map E]) := by
   generalize hv : (Term.mapLookup ret' id).getD Term.nil = v at hm
   have hl : Erlang.erlang.«is_list/1» v = .ok (.atom "true") := by
     cases v <;> simp [Erlang.lists.«member/2»] at hm ⊢ <;> rfl
-  simp [Elixir.Hermetic.Listener.Registry.«register/5», Term.getMapKeys_single,
+  simp [Elixir.Tether.Listener.Registry.«register/5», Term.getMapKeys_single,
     lr, get3, hv, Elixir.Enum.«__in__/2», hm, hl, Erlang.erlang.«/=/2», hn, Term.true, Term.false]
 
 theorem t_replaced_remembered (reg id pid reaper inst pid2 reaper2 : Term) (_cr : Term.Canonical reg)
@@ -484,7 +484,7 @@ theorem t_replaced_remembered (reg id pid reaper inst pid2 reaper2 : Term) (_cr 
       ids pids) (.atom "ids") = some (.map (Term.mapPut id pid ids)) := by simp [Put]
   simp [«replaced_remembered:ensures/7», hreg, hput, k1, k2, «remembered_ok?/6», «instance_of/2», «retired_of/2»,
     Term.getMapKeys_single, li, lp, lr, get2, get3, hw, hp, hxs, t, ht, Erlang.maps.«put/3»,
-    Elixir.Hermetic.Listener.Registry.«whereis/2», Erlang.erlang.«=:=/2», Term.true, Term.false]
+    Elixir.Tether.Listener.Registry.«whereis/2», Erlang.erlang.«=:=/2», Term.true, Term.false]
 
 theorem t_retired_kept (reg id pid reaper inst : Term) (_cr : Term.Canonical reg)
     (requires : «retired_kept:requires/5» reg id pid reaper inst = .ok Term.true) :
@@ -550,7 +550,7 @@ theorem t_check_turned_away (reg id inst : Term) (_cr : Term.Canonical reg)
   generalize hv : (Term.mapLookup ret id).getD Term.nil = v at hm
   have hl : Erlang.erlang.«is_list/1» v = .ok (.atom "true") := by
     cases v <;> simp [Erlang.lists.«member/2»] at hm ⊢ <;> rfl
-  simp [«check_turned_away:ensures/3», Elixir.Hermetic.Listener.Registry.«check/3», Term.getMapKeys_single,
+  simp [«check_turned_away:ensures/3», Elixir.Tether.Listener.Registry.«check/3», Term.getMapKeys_single,
     lr, get3, hv, Elixir.Enum.«__in__/2», hm, hl, Erlang.erlang.«/=/2», hn, Term.true, Term.false]
 
 theorem t_check_admits (reg id inst : Term) (_cr : Term.Canonical reg)
@@ -565,10 +565,10 @@ theorem t_check_admits (reg id inst : Term) (_cr : Term.Canonical reg)
   obtain ⟨xs, hxs, hadm⟩ := adm_of R id inst ha
   obtain ⟨li, lp, lr, la, lm⟩ := R
   rcases hadm with rfl | hadm
-  · simp [«check_admits:ensures/3», Elixir.Hermetic.Listener.Registry.«check/3», Erlang.erlang.«/=/2», Term.true, Term.false]
+  · simp [«check_admits:ensures/3», Elixir.Tether.Listener.Registry.«check/3», Erlang.erlang.«/=/2», Term.true, Term.false]
   · have hn : ¬ ∃ x, x ∈ xs ∧ Term.compareExact (Term.fuel x inst) x inst = .eq := fun ⟨x, m, h⟩ => hadm x m h
     by_cases hi : inst = .atom "nil" <;>
-      simp [«check_admits:ensures/3», Elixir.Hermetic.Listener.Registry.«check/3», Term.getMapKeys_single, lr, get3, hxs,
+      simp [«check_admits:ensures/3», Elixir.Tether.Listener.Registry.«check/3», Term.getMapKeys_single, lr, get3, hxs,
         Elixir.Enum.«__in__/2», Term.true, Term.false, hn, hi, Erlang.erlang.«/=/2»]
 
-end Elixir.Hermetic.RegistryLawsTest
+end Elixir.Tether.RegistryLawsTest

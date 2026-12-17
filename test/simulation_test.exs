@@ -1,8 +1,8 @@
-defmodule Hermetic.SimulationTest do
+defmodule Tether.SimulationTest do
   @moduledoc """
   The client and its server peers, as their cores, over a simulated
   network that is slow, one-way, lossy and paused, under virtual time
-  (`Hermetic.Test.Simulation`), for many seeds. Each run is held to the
+  (`Tether.Test.Simulation`), for many seeds. Each run is held to the
   ledger of `test/whole_test.exs` and to the limits a core keeps.
 
   `SIM_SEEDS=n` runs n seeds (default: a few seconds' worth), from
@@ -14,8 +14,8 @@ defmodule Hermetic.SimulationTest do
   # time are not starved while it does.
   use ExUnit.Case, async: false
 
-  alias Hermetic.Conformance.Mutants
-  alias Hermetic.Test.Simulation
+  alias Tether.Conformance.Mutants
+  alias Tether.Test.Simulation
 
   @moduletag timeout: :infinity
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Simulates Casts.tla and Peer.tla with TLC and writes the traces as JSON,
-# for the conformance tests to replay through lib/hermetic/casts.ex,
-# lib/hermetic/calls.ex and lib/hermetic/peer/core.ex
+# for the conformance tests to replay through lib/tether/casts.ex,
+# lib/tether/calls.ex and lib/tether/peer/core.ex
 # (test/conformance_casts_test.exs, test/conformance_calls_test.exs,
 # test/conformance_core_test.exs).
 #
@@ -60,7 +60,7 @@ set_of() {  # set_of MODEL TRACEMODULE CONFIG TRACES DEPTH DROP
 # Left out, to keep the files small: history kept only for the models' own
 # invariants, and (for Peer) the ghosts the replays do not read. The
 # handlers, which connections still carry bytes, and what each caller
-# was answered stay in: the replay through Hermetic.Peer.Core reads them.
+# was answered stay in: the replay through Tether.Peer.Core reads them.
 casts_drop="sent handled acked alive lostOne answer"
 peer_drop="hphase started sentEp outcome evict over"
 set_of Casts CastsTrace CastsTraceDesign 30 30 "$casts_drop"

@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.CallsLawsTest
+public import Elixir.Tether.CallsLawsTest
 public import Erlang.program
 public import MapLemmas
 public import CallsLemmas
@@ -13,7 +13,7 @@ entries (`maps:fold/3`), and `Map.new/1` puts the others back one by one. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CallsLawsTest
+namespace Elixir.Tether.CallsLawsTest
 open Lynx
 
 abbrev D (k : Nat) : Lynx.Dispatcher := Lynx.Dispatcher.ofTable Erlang.program.fun_table k
@@ -25,7 +25,7 @@ def asker (e : Term × Term) : Term :=
 
 def Mine (who : Term) (e : Term × Term) : Bool := Term.equalExact (Term.fuel (asker e) who) (asker e) who
 
-def predF (who : Term) : Term := .function false "Elixir.Hermetic.Calls" "-gone/2-fun-0-" 1 #[who]
+def predF (who : Term) : Term := .function false "Elixir.Tether.Calls" "-gone/2-fun-0-" 1 #[who]
 def splitF (who : Term) : Term := .function false "Elixir.Enum" "-split_with/2-fun-0-" 2 #[predF who]
 def foldF (who : Term) : Term := .function false "Elixir.Enum" "-split_with/2-anonymous-2-" 3 #[splitF who]
 
@@ -35,7 +35,7 @@ theorem step_split (k : Nat) (who : Term) (n : Int) (e : Term × Term) (g : Good
            else .tuple #[Term.list A, Term.list (tup e :: B)]) := by
   obtain ⟨key, w, kept, rfl, -⟩ := g
   simp [foldF, splitF, predF, D, Elixir.Enum.«-split_with/2-anonymous-2-/4»,
-    Elixir.Enum.«-split_with/2-fun-0-/3», Elixir.Hermetic.Calls.«-gone/2-fun-0-/2», Erlang.erlang.«=:=/2»,
+    Elixir.Enum.«-split_with/2-fun-0-/3», Elixir.Tether.Calls.«-gone/2-fun-0-/2», Erlang.erlang.«=:=/2»,
     Mine, asker, tup]
   by_cases m : Term.compareExact (Term.fuel w who) w who = .eq <;> simp [m, Term.isMember, Term.list, Term.true,
     Term.false]
@@ -88,7 +88,7 @@ theorem split_eq (k : Nat) (who : Term) {n : Int} {ws : List (Term × Term)} (hg
 
 theorem reduce_theirs (k : Nat) (n : Int) : ∀ (Q : List (Term × Term)) (acc : List Term), (∀ e ∈ Q, Good n e) →
     ∃ out : List Term, Elixir.Enum.«-reduce/3-lists^foldl/2-/3» (D k) (Term.list (Q.map tup)) (Term.list acc)
-      (.function false "Elixir.Hermetic.Calls" "-gone/2-fun-1-" 2 #[]) = .ok (Term.list out)
+      (.function false "Elixir.Tether.Calls" "-gone/2-fun-1-" 2 #[]) = .ok (Term.list out)
   | [], acc, _ => ⟨acc, by
       simp [Elixir.Enum.«-reduce/3-lists^foldl/2-/3», Term.list, Erlang.erlang.«is_function/2», Term.true]⟩
   | e :: Q, acc, h => by
@@ -98,7 +98,7 @@ theorem reduce_theirs (k : Nat) (n : Int) : ∀ (Q : List (Term × Term)) (acc :
     rw [show Term.list ((((Term.integer key, Term.tuple #[w, kept]) :: Q).map tup)) =
       .cons (tup (Term.integer key, Term.tuple #[w, kept])) (Term.list (Q.map tup)) from rfl,
       Elixir.Enum.«-reduce/3-lists^foldl/2-/3»]
-    simp [tup, Elixir.Hermetic.Calls.«-gone/2-fun-1-/2»]
+    simp [tup, Elixir.Tether.Calls.«-gone/2-fun-1-/2»]
     simpa [Term.list] using ho
 
 theorem putAll_dist : ∀ (P acc : List (Term × Term)), Dist (acc ++ P) → Term.mapPutAll acc P = acc ++ P
@@ -184,9 +184,9 @@ theorem t_gone_theirs (c who : Term) (cc : Term.Canonical c)
   have nd := new_dist (k + 2) dOt
   simp only [Term.list, D] at ho
   simp only [predF, D] at se nd
-  simp [Lynx.apply_eq, «gone_theirs:ensures/2», Elixir.Hermetic.Calls.«gone/2», Term.getMapKeys_map, lw,
+  simp [Lynx.apply_eq, «gone_theirs:ensures/2», Elixir.Tether.Calls.«gone/2», Term.getMapKeys_map, lw,
     se, Elixir.Enum.«reduce/3», is_list_list, ho, reverse1, nd,
     upd _ lw, «gone_ok?/3», ct, ln, ln', lw', size_dist d, size_dist dOt, lenOt, to_list_map, no, ke, Term.true]
   done
 
-end Elixir.Hermetic.CallsLawsTest
+end Elixir.Tether.CallsLawsTest

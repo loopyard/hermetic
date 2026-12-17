@@ -1,7 +1,7 @@
-defmodule Hermetic.ListenerTest.ServerHandler do
+defmodule Tether.ListenerTest.ServerHandler do
   @moduledoc false
   # The listener's side of the protocol "listener".
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   # Tells the test where it runs, then takes `ms`.
   @impl true
@@ -15,15 +15,15 @@ defmodule Hermetic.ListenerTest.ServerHandler do
   def handle_call(:quick, _peer), do: :done
 end
 
-defmodule Hermetic.ListenerTest.ClientHandler do
+defmodule Tether.ListenerTest.ClientHandler do
   @moduledoc false
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast(:poke, peer), do: if(pid = peer.assigns[:test], do: send(pid, :poked))
 end
 
-defmodule Hermetic.ListenerTest do
+defmodule Tether.ListenerTest do
   @moduledoc """
   What a listener is and does: a supervisor of its registrar, its peers
   and its acceptor, each started again when it crashes; where it listens,
@@ -34,11 +34,11 @@ defmodule Hermetic.ListenerTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.ListenerTest.{ServerHandler, ClientHandler}
-  alias Hermetic.Test.{Greeter, Listening, Peers, Wire}
-  alias Hermetic.Transport
+  alias Tether.ListenerTest.{ServerHandler, ClientHandler}
+  alias Tether.Test.{Greeter, Listening, Peers, Wire}
+  alias Tether.Transport
 
   @moduletag :capture_log
 
@@ -61,9 +61,9 @@ defmodule Hermetic.ListenerTest do
     ]
 
     listener =
-      start_supervised!({Hermetic.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
+      start_supervised!({Tether.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
 
-    {listener, Hermetic.address(listener)}
+    {listener, Tether.address(listener)}
   end
 
   defp dial(port, id, opts \\ []) do
@@ -76,7 +76,7 @@ defmodule Hermetic.ListenerTest do
       hello: %{id: id}
     ]
 
-    start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
+    start_supervised!({Tether.Peer, opts ++ defaults ++ @fast}, id: make_ref())
   end
 
   # The options of a listener of the protocol "listener", started linked
@@ -112,12 +112,12 @@ defmodule Hermetic.ListenerTest do
   end
 
   defp start_listener(opts \\ []) do
-    {:ok, l} = Hermetic.listen(server(opts))
-    {l, Hermetic.address(l)}
+    {:ok, l} = Tether.listen(server(opts))
+    {l, Tether.address(l)}
   end
 
   defp connect(port, opts \\ []) do
-    {:ok, c} = Hermetic.connect(client(port, opts))
+    {:ok, c} = Tether.connect(client(port, opts))
     wait_up(c)
   end
 
@@ -132,7 +132,7 @@ defmodule Hermetic.ListenerTest do
   # A listener on the in-BEAM link, at an address of its own.
   defp memory_listen do
     start_supervised!(
-      {Hermetic.Listener,
+      {Tether.Listener,
        transport: :memory,
        address: {:listener_test, make_ref()},
        protocol: "greeting",
@@ -147,17 +147,17 @@ defmodule Hermetic.ListenerTest do
   defp memory_dial(l, id) do
     c =
       start_supervised!(
-        {Hermetic.Peer,
+        {Tether.Peer,
          transport: :memory,
-         address: Hermetic.address(l),
+         address: Tether.address(l),
          protocol: "greeting",
          hello: %{id: id},
          backoff_ms: {5, 20}},
         id: make_ref()
       )
 
-    ref = Hermetic.watch(c)
-    assert_receive {:hermetic, ^ref, :up}, 5_000
+    ref = Tether.watch(c)
+    assert_receive {:tether, ^ref, :up}, 5_000
     {c, ref}
   end
 
@@ -200,7 +200,7 @@ defmodule Hermetic.ListenerTest do
       secret = :crypto.strong_rand_bytes(32)
       opts = server(secret: secret)
 
-      {:ok, sup} = Supervisor.start_link([{Hermetic.Listener, opts}], strategy: :one_for_one)
+      {:ok, sup} = Supervisor.start_link([{Tether.Listener, opts}], strategy: :one_for_one)
       [{_, l, :supervisor, _}] = Supervisor.which_children(sup)
 
       printed =
@@ -214,7 +214,7 @@ defmodule Hermetic.ListenerTest do
 
       # The acceptor is a plain process, as ranch's are: it answers no :sys.
       for {id, child, _, _} <- Supervisor.which_children(l),
-          id != Hermetic.Listener.Acceptor do
+          id != Tether.Listener.Acceptor do
         refute inspect(:sys.get_status(child), limit: :infinity, printable_limit: :infinity) =~
                  secret
       end
@@ -222,14 +222,14 @@ defmodule Hermetic.ListenerTest do
       Supervisor.stop(sup)
     end
 
-    test "a peer can be named {:via, Hermetic.Listener, {listener, id}}" do
+    test "a peer can be named {:via, Tether.Listener, {listener, id}}" do
       l = memory_listen()
       memory_dial(l, "a")
       [{"a", server}] = Listening.peers(l)
 
-      assert GenServer.whereis({:via, Hermetic.Listener, {l, "a"}}) == server
-      assert GenServer.whereis({:via, Hermetic.Listener, {l, "b"}}) == nil
-      assert {:ok, %{status: :up}} = Hermetic.info({:via, Hermetic.Listener, {l, "a"}})
+      assert GenServer.whereis({:via, Tether.Listener, {l, "a"}}) == server
+      assert GenServer.whereis({:via, Tether.Listener, {l, "b"}}) == nil
+      assert {:ok, %{status: :up}} = Tether.info({:via, Tether.Listener, {l, "a"}})
     end
   end
 
@@ -238,7 +238,7 @@ defmodule Hermetic.ListenerTest do
       {listener, port} = listen()
       a = dial(port, "a")
       b = dial(port, "b")
-      assert eventually(fn -> length(Hermetic.peers(listener)) == 2 end)
+      assert eventually(fn -> length(Tether.peers(listener)) == 2 end)
 
       assert {:ok,
               %{
@@ -251,13 +251,13 @@ defmodule Hermetic.ListenerTest do
                 max_peers_per_address: 1_000,
                 accepted: 2,
                 turned_away: 0
-              }} = Hermetic.listener_info(listener)
+              }} = Tether.listener_info(listener)
 
-      assert {:ok, {:you, "a", :paid}} = Hermetic.call(a, :me)
-      assert :ok = Hermetic.cast(b, {:shout, "hi"})
-      assert :ok = Hermetic.sync(b)
+      assert {:ok, {:you, "a", :paid}} = Tether.call(a, :me)
+      assert :ok = Tether.cast(b, {:shout, "hi"})
+      assert :ok = Tether.sync(b)
 
-      connections = Hermetic.connections(listener)
+      connections = Tether.connections(listener)
       assert length(connections) == 2
 
       by_id =
@@ -272,7 +272,7 @@ defmodule Hermetic.ListenerTest do
         assert is_integer(info.up_ms)
       end
 
-      assert Hermetic.whereis(listener, "a") == by_id["a"].pid
+      assert Tether.whereis(listener, "a") == by_id["a"].pid
 
       # A heartbeat on, the client has a round trip.
       rtt = eventually(fn -> Peers.info(a).rtt_ms end)
@@ -284,7 +284,7 @@ defmodule Hermetic.ListenerTest do
       :sys.suspend(stuck)
 
       try do
-        {micros, connections} = :timer.tc(fn -> Hermetic.connections(listener, 200) end)
+        {micros, connections} = :timer.tc(fn -> Tether.connections(listener, 200) end)
         assert {stuck, {:error, :timeout}} in connections
         assert [{_, {:ok, %{id: "b"}}}] = Enum.reject(connections, &(elem(&1, 0) == stuck))
         assert micros < 2_000_000
@@ -295,16 +295,16 @@ defmodule Hermetic.ListenerTest do
 
     test "the pid and the name callers hold keep working for port, peers, whereis and broadcast" do
       name = :"listener_test_#{System.unique_integer([:positive])}"
-      {:ok, l} = Hermetic.listen(server(name: name))
-      port = Hermetic.address(name)
-      assert port == Hermetic.address(l)
+      {:ok, l} = Tether.listen(server(name: name))
+      port = Tether.address(name)
+      assert port == Tether.address(l)
       c = connect(port)
 
       assert [{"c", s}] = Listening.peers(name)
-      assert Hermetic.peers(l) == [{"c", s}]
-      assert Hermetic.whereis(name, "c") == s
-      assert Hermetic.whereis(l, "nobody") == nil
-      assert {:ok, 1} = Hermetic.broadcast(name, :poke)
+      assert Tether.peers(l) == [{"c", s}]
+      assert Tether.whereis(name, "c") == s
+      assert Tether.whereis(l, "nobody") == nil
+      assert {:ok, 1} = Tether.broadcast(name, :poke)
       assert_receive :poked, 1_000
       GenServer.stop(c)
       GenServer.stop(name)
@@ -313,17 +313,17 @@ defmodule Hermetic.ListenerTest do
 
     test "peers, whereis and address answer while the registrar is too busy to" do
       l = memory_listen()
-      at = Hermetic.address(l)
+      at = Tether.address(l)
       memory_dial(l, "a")
       [{"a", server}] = Listening.peers(l)
 
       registrar = Listening.registrar(l)
       :ok = :sys.suspend(registrar)
 
-      assert Hermetic.address(l) == at
-      assert Hermetic.peers(l) == [{"a", server}]
-      assert Hermetic.whereis(l, "a") == server
-      assert Hermetic.whereis(l, "b") == nil
+      assert Tether.address(l) == at
+      assert Tether.peers(l) == [{"a", server}]
+      assert Tether.whereis(l, "a") == server
+      assert Tether.whereis(l, "b") == nil
 
       :ok = :sys.resume(registrar)
     end
@@ -332,13 +332,13 @@ defmodule Hermetic.ListenerTest do
       {_, port} =
         listen(
           protocol: "demo",
-          handler: Hermetic.Test.ServerHandler,
+          handler: Tether.Test.ServerHandler,
           ip: {0, 0, 0, 0, 0, 0, 0, 1}
         )
 
       peer = wait_up(dial(port, "v6", protocol: "demo", host: "::1"))
-      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
-      assert {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} = Hermetic.Transport.resolve("::1")
+      assert {:ok, {:granted, 1}} = Tether.call(peer, {:grant, "a"})
+      assert {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} = Tether.Transport.resolve("::1")
     end
   end
 
@@ -372,32 +372,32 @@ defmodule Hermetic.ListenerTest do
 
   describe "a kick" do
     test "a kick closes one connection, and its client comes back" do
-      attach([[:hermetic, :connection, :down]])
+      attach([[:tether, :connection, :down]])
       {listener, port} = listen()
       client = dial(port, "a")
-      assert eventually(fn -> Hermetic.whereis(listener, "a") end)
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :up}
-      server = Hermetic.whereis(listener, "a")
+      assert eventually(fn -> Tether.whereis(listener, "a") end)
+      ref = Tether.watch(client)
+      assert_receive {:tether, ^ref, :up}
+      server = Tether.whereis(listener, "a")
 
-      assert :ok = Hermetic.kick({:via, Hermetic.Listener, {listener, "a"}})
+      assert :ok = Tether.kick({:via, Tether.Listener, {listener, "a"}})
 
-      assert_receive {:event, [:hermetic, :connection, :down], %{duration: d},
+      assert_receive {:event, [:tether, :connection, :down], %{duration: d},
                       %{role: :server, reason: :kicked}}
 
       assert d > 0
-      assert_receive {:hermetic, ^ref, :down}
-      assert_receive {:hermetic, ^ref, :up}, 5_000
+      assert_receive {:tether, ^ref, :down}
+      assert_receive {:tether, ^ref, :up}, 5_000
       assert %{connections: 2, last_down: :closed} = Peers.info(client)
-      assert eventually(fn -> Hermetic.whereis(listener, "a") not in [nil, server] end)
+      assert eventually(fn -> Tether.whereis(listener, "a") not in [nil, server] end)
 
       # A client kicked dials again by itself.
-      assert :ok = Hermetic.kick(client)
-      assert_receive {:hermetic, ^ref, :down}
-      assert_receive {:hermetic, ^ref, :up}, 5_000
+      assert :ok = Tether.kick(client)
+      assert_receive {:tether, ^ref, :down}
+      assert_receive {:tether, ^ref, :up}, 5_000
       assert %{connections: 3, last_down: :kicked} = Peers.info(client)
 
-      assert Hermetic.kick(:nobody) == {:error, :disconnected}
+      assert Tether.kick(:nobody) == {:error, :disconnected}
     end
   end
 
@@ -423,11 +423,11 @@ defmodule Hermetic.ListenerTest do
       peers = Listening.peer_sup(l)
 
       Process.exit(peers, :kill)
-      assert_receive {:hermetic, ^ref, :down}, 5_000
+      assert_receive {:tether, ^ref, :down}, 5_000
 
       # The client dials again, and is taken by the new one.
-      assert_receive {:hermetic, ^ref, :up}, 5_000
-      assert eventually(fn -> match?([{"a", p}] when p != server, Hermetic.peers(l)) end, 5_000)
+      assert_receive {:tether, ^ref, :up}, 5_000
+      assert eventually(fn -> match?([{"a", p}] when p != server, Tether.peers(l)) end, 5_000)
       assert Listening.peer_sup(l) not in [nil, peers]
       assert Process.alive?(l)
     end
@@ -437,7 +437,7 @@ defmodule Hermetic.ListenerTest do
     test "stopping it returns only once its peers and their handlers are gone" do
       {l, port} = start_listener(shutdown_grace_ms: 300)
       c = connect(port)
-      caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
+      caller = Task.async(fn -> Tether.call(c, {:hang, 60_000}, :infinity) end)
       handler = hanging()
       [{_, s}] = Listening.peers(l)
 
@@ -455,7 +455,7 @@ defmodule Hermetic.ListenerTest do
       memory =
         (fn ->
            {:ok, l} =
-             Hermetic.Listener.start_link(
+             Tether.Listener.start_link(
                server(transport: :memory, address: {:listener_test, make_ref()})
              )
 
@@ -473,7 +473,7 @@ defmodule Hermetic.ListenerTest do
 
       local =
         (fn ->
-           {:ok, l} = Hermetic.Listener.start_link(server(transport: :local, path: path))
+           {:ok, l} = Tether.Listener.start_link(server(transport: :local, path: path))
            %Transport{socket: socket} = Listening.socket(l)
            :gen_tcp.close(socket)
 
@@ -497,17 +497,17 @@ defmodule Hermetic.ListenerTest do
 
     test "a listener says where it listens until it stops, even once its socket has gone" do
       Process.flag(:trap_exit, true)
-      {:ok, listener} = Hermetic.listen(protocol: "demo", transport: :tcp, anyone: true, port: 0)
-      port = Hermetic.address(listener)
+      {:ok, listener} = Tether.listen(protocol: "demo", transport: :tcp, anyone: true, port: 0)
+      port = Tether.address(listener)
       assert is_integer(port)
 
-      # Where it listens is read from Hermetic.Listeners, not asked of
+      # Where it listens is read from Tether.Listeners, not asked of
       # the socket: closed under it, the listener still says where until
       # its acceptor notices and it stops.
       acceptor = Listening.acceptor(listener)
       :erlang.suspend_process(acceptor)
-      Hermetic.Transport.close(Listening.socket(listener))
-      assert Hermetic.address(listener) == port
+      Tether.Transport.close(Listening.socket(listener))
+      assert Tether.address(listener) == port
 
       log =
         capture_log(fn ->
@@ -516,7 +516,7 @@ defmodule Hermetic.ListenerTest do
         end)
 
       assert log =~ "listening socket closed"
-      assert Hermetic.address(listener) == nil
+      assert Tether.address(listener) == nil
     end
 
     test "a listener that stops mid-handshakes leaves no peer, and no peer crashes" do
@@ -532,7 +532,7 @@ defmodule Hermetic.ListenerTest do
             for j <- 1..80 do
               {:ok, c} =
                 GenServer.start(
-                  Hermetic.Peer,
+                  Tether.Peer,
                   client(nil, transport: :memory, address: at, hello: %{id: "c#{j}"})
                   |> Keyword.drop([:host, :port])
                 )
@@ -583,34 +583,34 @@ defmodule Hermetic.ListenerTest do
       l = memory_listen()
       memory_dial(l, "a")
       [{"a", _}] = Listening.peers(l)
-      :ok = Hermetic.stop(l)
+      :ok = Tether.stop(l)
 
-      assert Hermetic.address(l) == nil
-      assert Hermetic.peers(l) == []
-      assert Hermetic.whereis(l, "a") == nil
-      assert Hermetic.broadcast(l, :anything) == {:error, :disconnected}
+      assert Tether.address(l) == nil
+      assert Tether.peers(l) == []
+      assert Tether.whereis(l, "a") == nil
+      assert Tether.broadcast(l, :anything) == {:error, :disconnected}
     end
 
     test "peers, whereis, port and broadcast answer, and stop/1 stops either" do
       {l, port} = start_listener()
       c = connect(port)
-      assert :ok = Hermetic.stop(c)
+      assert :ok = Tether.stop(c)
       refute Process.alive?(c)
-      assert :ok = Hermetic.stop(c)
+      assert :ok = Tether.stop(c)
 
-      assert :ok = Hermetic.stop(l)
+      assert :ok = Tether.stop(l)
       refute Process.alive?(l)
 
-      assert Hermetic.peers(l) == []
-      assert Hermetic.whereis(l, :anyone) == nil
-      assert Hermetic.address(l) == nil
-      assert Hermetic.broadcast(l, :ping) == {:error, :disconnected}
-      assert :ok = Hermetic.stop(l)
+      assert Tether.peers(l) == []
+      assert Tether.whereis(l, :anyone) == nil
+      assert Tether.address(l) == nil
+      assert Tether.broadcast(l, :ping) == {:error, :disconnected}
+      assert :ok = Tether.stop(l)
     end
 
     test "nothing to say of a listener that is not running" do
-      assert Hermetic.connections(:no_listener) == []
-      assert Hermetic.listener_info(:no_listener) == {:error, :disconnected}
+      assert Tether.connections(:no_listener) == []
+      assert Tether.listener_info(:no_listener) == {:error, :disconnected}
     end
   end
 
@@ -621,7 +621,7 @@ defmodule Hermetic.ListenerTest do
       at = {:listener_restart, make_ref()}
 
       listen = fn ->
-        Hermetic.listen(
+        Tether.listen(
           transport: :memory,
           address: at,
           anyone: true,
@@ -634,7 +634,7 @@ defmodule Hermetic.ListenerTest do
 
       # A client that keeps dialing, so the old listener has dials queued.
       {:ok, client} =
-        Hermetic.connect(
+        Tether.connect(
           transport: :memory,
           address: at,
           anyone: true,
@@ -646,7 +646,7 @@ defmodule Hermetic.ListenerTest do
       last =
         Enum.reduce(1..1_000, first, fn i, listener ->
           if rem(i, 3) == 0 do
-            :ok = Hermetic.stop(listener)
+            :ok = Tether.stop(listener)
           else
             ref = Process.monitor(listener)
             Process.exit(listener, :kill)
@@ -657,20 +657,20 @@ defmodule Hermetic.ListenerTest do
           next
         end)
 
-      Hermetic.stop(client)
-      Hermetic.stop(last)
+      Tether.stop(client)
+      Tether.stop(last)
     end
 
     test "an address a live listener holds is still refused at once" do
       Process.flag(:trap_exit, true)
       at = {:listener_restart, make_ref()}
       opts = [transport: :memory, address: at, anyone: true, protocol: "whole"]
-      {:ok, listener} = Hermetic.listen(opts)
+      {:ok, listener} = Tether.listen(opts)
 
-      {took, result} = :timer.tc(fn -> Hermetic.listen(opts) end)
+      {took, result} = :timer.tc(fn -> Tether.listen(opts) end)
       assert {:error, _} = result
       assert took < 1_000_000
-      Hermetic.stop(listener)
+      Tether.stop(listener)
     end
   end
 end

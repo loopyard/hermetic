@@ -1,12 +1,12 @@
-defmodule Hermetic.OutboxLawsTest do
+defmodule Tether.OutboxLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Outbox
+  alias Tether.Outbox
 
   @moduletag timeout: :infinity
 
-  # Hermetic.Outbox as data, from any well-formed outbox: a map with
+  # Tether.Outbox as data, from any well-formed outbox: a map with
   # integer queued, written and limit, 0 <= written <= queued and
   # limit > 0 (other keys allowed), which new/1 makes and queued/2 and
   # written/2 keep. Pending is queued - written.
@@ -19,7 +19,7 @@ defmodule Hermetic.OutboxLawsTest do
   # of at most twice the limit; so a frame room?/2 lets in never makes
   # the outbox over?/1; over?/1 is exactly pending > 2 * limit.
   #
-  # Left out: Hermetic.Peer. That the peer asks room?/2 before every call
+  # Left out: Tether.Peer. That the peer asks room?/2 before every call
   # and cast, queues every frame it hands its writer, and reports only
   # what the writer wrote is held by tests, not proved here. queued/2 and
   # room?/2 are covered for integer byte counts >= 0 only.

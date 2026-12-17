@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.CastsLawsTest
+public import Elixir.Tether.CastsLawsTest
 public import Erlang.program
 public import CastsLemmas
 public import QueueLemmas
@@ -15,7 +15,7 @@ says a map's entries hold a well-formed sender whose queue `q` holds `L`. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CastsLawsTest
+namespace Elixir.Tether.CastsLawsTest
 open Lynx
 
 def Num : List Term → Int → Int → Prop
@@ -151,11 +151,11 @@ theorem bytes_drop_le : ∀ (L : List Term) (f t : Int) (j : Nat), Num L f t →
     omega
 
 theorem drop3 : ∀ (L : List Term) (q : Term) (f t n u : Int), Q q L → Num L f t → f - 1 ≤ n → n ≤ t →
-    ∃ q' v, Elixir.Hermetic.Casts.«drop/3» q (.integer n) (.integer u) = .ok (.tuple #[q', .integer v]) ∧
+    ∃ q' v, Elixir.Tether.Casts.«drop/3» q (.integer n) (.integer u) = .ok (.tuple #[q', .integer v]) ∧
       Q q' (L.drop (n - f + 1).toNat) ∧ v = u - bytesOf L + bytesOf (L.drop (n - f + 1).toNat)
   | [], q, f, t, n, u, hq, hn, h1, h2 => by
     refine ⟨q, u, ?_, by simpa using hq, by simp [bytesOf]⟩
-    rw [Elixir.Hermetic.Casts.«drop/3»]
+    rw [Elixir.Tether.Casts.«drop/3»]
     simp [peek_nil hq]
   | x :: L, q, f, t, n, u, hq, ⟨m, z, hx, hz, hn⟩, h1, h2 => by
     subst hx
@@ -164,7 +164,7 @@ theorem drop3 : ∀ (L : List Term) (q : Term) (f t n u : Int), Q q L → Num L 
       obtain ⟨q2, v, e2, hq2, hv⟩ := drop3 L q1 (f + 1) t n (u - z) hq1 hn (by omega) h2
       have k : (n - f + 1).toNat = (n - (f + 1) + 1).toNat + 1 := by omega
       refine ⟨q2, v, ?_, ?_, ?_⟩
-      · rw [Elixir.Hermetic.Casts.«drop/3»]
+      · rw [Elixir.Tether.Casts.«drop/3»]
         simp [peek_cons hq, c, e1, e2]
       · rw [k, List.drop_succ_cons]
         exact hq2
@@ -172,7 +172,7 @@ theorem drop3 : ∀ (L : List Term) (q : Term) (f t n u : Int), Q q L → Num L 
         omega
     · have k : (n - f + 1).toNat = 0 := by omega
       refine ⟨q, u, ?_, ?_, ?_⟩
-      · rw [Elixir.Hermetic.Casts.«drop/3»]
+      · rw [Elixir.Tether.Casts.«drop/3»]
         simp [peek_cons hq, c]
       · rw [k]; simpa using hq
       · rw [k]; simp
@@ -185,7 +185,7 @@ abbrev acked_map (es : List (Term × Term)) (n : Int) (q' : Term) (v : Int) : Te
 theorem acked_good {es : List (Term × Term)} {nx a w b u : Int} {q : Term} {L : List Term}
     (S : Snd es nx a w b u q L) (n : Int) (h1 : a ≤ n) (h2 : n ≤ nx) :
     ∃ q', Q q' (L.drop (n - a).toNat) ∧
-      Elixir.Hermetic.Casts.«acked/2» (.map es) (.integer n) =
+      Elixir.Tether.Casts.«acked/2» (.map es) (.integer n) =
         .ok (.tuple #[.atom "ok", acked_map es n q' (bytesOf (L.drop (n - a).toNat))]) := by
   obtain ⟨ln, la, lw, lb, lu, lq, hq, hn, hu, g1, g2, g3, g4, g5⟩ := S
   obtain ⟨q', v, e, hq', hv⟩ := drop3 L q (a + 1) nx n u hq hn (by omega) h2
@@ -201,13 +201,13 @@ theorem acked_good {es : List (Term × Term)} {nx a w b u : Int} {q : Term} {L :
       .ok (acked_map es n q' v) :=
     upd (v := .integer u) _ (by simp [lu])
   rw [← hv]
-  simp [Elixir.Hermetic.Casts.«acked/2», Term.getMapKeys_map, la, ln, lq, lu, h1, h2, e, u1, u2, u3]
+  simp [Elixir.Tether.Casts.«acked/2», Term.getMapKeys_map, la, ln, lq, lu, h1, h2, e, u1, u2, u3]
 
 theorem acked_bad {es : List (Term × Term)} {nx a w b u : Int} {q : Term} {L : List Term}
     (S : Snd es nx a w b u q L) (x : Term) (h : ¬ ∃ n, x = .integer n ∧ a ≤ n ∧ n ≤ nx) :
-    Elixir.Hermetic.Casts.«acked/2» (.map es) x = .ok (.tuple #[.atom "error", .atom "bad_ack"]) := by
+    Elixir.Tether.Casts.«acked/2» (.map es) x = .ok (.tuple #[.atom "error", .atom "bad_ack"]) := by
   obtain ⟨ln, la, -⟩ := S
-  cases x <;> simp [Elixir.Hermetic.Casts.«acked/2», Term.getMapKeys_map, la, ln, Erlang.erlang.«is_integer/1»]
+  cases x <;> simp [Elixir.Tether.Casts.«acked/2», Term.getMapKeys_map, la, ln, Erlang.erlang.«is_integer/1»]
   rename_i n
   by_cases c1 : a ≤ n <;> by_cases c2 : n ≤ nx <;> simp [c1, c2] <;> simp_all
 
@@ -266,11 +266,11 @@ theorem next_eq {es : List (Term × Term)} {nx a w b u : Int}
     (lw : Term.mapLookup es (.atom "window") = some (.integer w))
     (lb : Term.mapLookup es (.atom "bytes") = some (.integer b))
     (lu : Term.mapLookup es (.atom "used") = some (.integer u)) (z : Int) (hz : 0 ≤ z) :
-    Elixir.Hermetic.Casts.«next/2» (.map es) (.integer z) =
+    Elixir.Tether.Casts.«next/2» (.map es) (.integer z) =
       if b < z then .ok (.tuple #[.atom "error", .atom "too_big"])
       else if w ≤ nx - a ∨ b < u + z then .ok (.tuple #[.atom "error", .atom "busy"])
       else .ok (.tuple #[.atom "ok", .integer (nx + 1)]) := by
-  simp [Elixir.Hermetic.Casts.«next/2», Term.getMapKeys_map, la, ln, lw, lb, lu, hz]
+  simp [Elixir.Tether.Casts.«next/2», Term.getMapKeys_map, la, ln, lw, lb, lu, hz]
   by_cases c1 : b < z <;> by_cases c2 : w ≤ nx - a <;> by_cases c3 : b < u + z <;>
     simp [c1, c2, c3, Term.true, Term.false]
 
@@ -321,7 +321,7 @@ abbrev D (k : Nat) : Lynx.Dispatcher := Lynx.Dispatcher.ofTable Erlang.program.f
 
 theorem foldl_unack (k : Nat) : ∀ (L acc : List Term), Triples L →
     Elixir.Enum.«-reduce/3-lists^foldl/2-/3» (D k) (Term.list L) (Term.list acc)
-      (.function false "Elixir.Hermetic.Casts" "-unacknowledged/1-fun-0-" 2 #[]) =
+      (.function false "Elixir.Tether.Casts" "-unacknowledged/1-fun-0-" 2 #[]) =
       .ok (Term.list ((L.map mid3).reverse ++ acc))
   | [], acc, _ => by
     simp [Elixir.Enum.«-reduce/3-lists^foldl/2-/3», Term.list, Erlang.erlang.«is_function/2», Term.true]
@@ -330,7 +330,7 @@ theorem foldl_unack (k : Nat) : ∀ (L acc : List Term), Triples L →
     have ih := foldl_unack k L (b :: acc) (fun y hy => hp y (by simp [hy]))
     rw [show Term.list (.tuple #[a, b, c] :: L) = .cons (.tuple #[a, b, c]) (Term.list L) from rfl,
       Elixir.Enum.«-reduce/3-lists^foldl/2-/3»]
-    simp [Elixir.Hermetic.Casts.«-unacknowledged/1-fun-0-/2», mid3]
+    simp [Elixir.Tether.Casts.«-unacknowledged/1-fun-0-/2», mid3]
     simpa [Term.list] using ih
 
 theorem reverse1 (l : List Term) : Erlang.lists.«reverse/1» (Term.list l) = .ok (Term.list l.reverse) := by
@@ -347,10 +347,10 @@ theorem reverse1 (l : List Term) : Erlang.lists.«reverse/1» (Term.list l) = .o
 
 theorem unack (k : Nat) {es : List (Term × Term)} {q : Term} {L : List Term}
     (lq : Term.mapLookup es (.atom "unacked") = some q) (hq : Q q L) (hp : Triples L) :
-    Elixir.Hermetic.Casts.«unacknowledged/1» (D k) (.map es) = .ok (Term.list (L.map mid3)) := by
+    Elixir.Tether.Casts.«unacknowledged/1» (D k) (.map es) = .ok (Term.list (L.map mid3)) := by
   have f := foldl_unack k L [] hp
   simp [Term.list] at f
-  simp [Elixir.Hermetic.Casts.«unacknowledged/1», Term.getMapKeys_map, lq, to_list_Q hq,
+  simp [Elixir.Tether.Casts.«unacknowledged/1», Term.getMapKeys_map, lq, to_list_Q hq,
     Elixir.Enum.«reduce/3», is_list_list, f, reverse1]
 
 theorem above_Num : ∀ (L : List Term) (f t n : Int), Num L f t →
@@ -436,13 +436,13 @@ theorem t_sent_appends (s m size : Term)
       .ok (.map (Term.mapPut (.atom "unacked") q'
         (Term.mapPut (.atom "used") (.integer (u + z)) (Term.mapPut (.atom "next") (.integer (nx + 1)) es)))) :=
     upd (v := q) q' (by simp [lq])
-  have sent : Elixir.Hermetic.Casts.«sent/4» (.map es) (.integer (nx + 1)) m (.integer z) =
+  have sent : Elixir.Tether.Casts.«sent/4» (.map es) (.integer (nx + 1)) m (.integer z) =
       .ok (.map (Term.mapPut (.atom "unacked") q'
         (Term.mapPut (.atom "used") (.integer (u + z)) (Term.mapPut (.atom "next") (.integer (nx + 1)) es)))) := by
-    simp [Elixir.Hermetic.Casts.«sent/4», Term.getMapKeys_map, ln, lu, lq, hz, ei, p1, p2, p3]
+    simp [Elixir.Tether.Casts.«sent/4», Term.getMapKeys_map, ln, lu, lq, hz, ei, p1, p2, p3]
   simp only [Lynx.apply_eq]
   simp [«sent_appends:ensures/3», Term.getMapKeys_map, ln, sent, u1, u2, st, mid3, Term.true]
   rw [Erlang.erlang.«++/2_lists»]
   simp
 
-end Elixir.Hermetic.CastsLawsTest
+end Elixir.Tether.CastsLawsTest

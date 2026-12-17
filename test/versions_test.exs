@@ -1,4 +1,4 @@
-defmodule Hermetic.VersionsTest do
+defmodule Tether.VersionsTest do
   @moduledoc """
   Versions of a protocol. Each side lists the versions it speaks, and two
   sides speak the highest version both list: the handler and `info/1`
@@ -12,9 +12,9 @@ defmodule Hermetic.VersionsTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.{Listening, Peers, ServerHandler, Wire}
+  alias Tether.Test.{Listening, Peers, ServerHandler, Wire}
 
   @moduletag :capture_log
 
@@ -26,7 +26,7 @@ defmodule Hermetic.VersionsTest do
     test = self()
     name = "versions_test_#{System.unique_integer([:positive])}"
     id = make_ref()
-    :telemetry.attach(id, [:hermetic, :refused], &__MODULE__.heard/4, {test, name})
+    :telemetry.attach(id, [:tether, :refused], &__MODULE__.heard/4, {test, name})
     on_exit(fn -> :telemetry.detach(id) end)
     %{name: name}
   end
@@ -40,7 +40,7 @@ defmodule Hermetic.VersionsTest do
     test = self()
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         opts ++
           [
             protocol: name,
@@ -52,13 +52,13 @@ defmodule Hermetic.VersionsTest do
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(listener) end)
+    on_exit(fn -> Tether.stop(listener) end)
     listener
   end
 
   defp dial(port, name, opts) do
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         opts ++
           [
             protocol: name,
@@ -70,14 +70,14 @@ defmodule Hermetic.VersionsTest do
           ] ++ @fast
       )
 
-    on_exit(fn -> Hermetic.stop(client) end)
+    on_exit(fn -> Tether.stop(client) end)
     client
   end
 
   defp connect(listener, name, opts),
-    do: wait_up(dial(Hermetic.address(listener), name, opts))
+    do: wait_up(dial(Tether.address(listener), name, opts))
 
-  # A client by hand (see Hermetic.Test.Wire), proving nothing: the socket
+  # A client by hand (see Tether.Test.Wire), proving nothing: the socket
   # and what the server said last.
   defp raw(port, opts), do: Wire.handshake(port, opts)
 
@@ -91,12 +91,12 @@ defmodule Hermetic.VersionsTest do
         id = "speaks-#{inspect(versions)}"
         client = connect(listener, name, versions: versions, hello: %{id: id})
 
-        assert {:ok, %{protocol: ^name, version: ^speaks, status: :up}} = Hermetic.info(client)
+        assert {:ok, %{protocol: ^name, version: ^speaks, status: :up}} = Tether.info(client)
         # The server's handler is told the same, as peer.version.
-        assert {:ok, {:version, ^speaks}} = Hermetic.call(client, :version)
+        assert {:ok, {:version, ^speaks}} = Tether.call(client, :version)
 
-        server = Hermetic.whereis(listener, id)
-        assert {:ok, %{protocol: ^name, version: ^speaks, role: :server}} = Hermetic.info(server)
+        server = Tether.whereis(listener, id)
+        assert {:ok, %{protocol: ^name, version: ^speaks, role: :server}} = Tether.info(server)
       end
     end
 
@@ -104,18 +104,18 @@ defmodule Hermetic.VersionsTest do
       listener = listen("demo", versions: [1, 2])
 
       old = connect(listener, "demo", versions: [1], hello: %{id: "old"})
-      assert {:ok, %{version: 1, protocol: "demo"}} = Hermetic.info(old)
-      assert {:ok, {:version, 1}} = Hermetic.call(old, :version)
+      assert {:ok, %{version: 1, protocol: "demo"}} = Tether.info(old)
+      assert {:ok, {:version, 1}} = Tether.call(old, :version)
 
       new = connect(listener, "demo", versions: [2, 1, 3], hello: %{id: "new"})
-      assert {:ok, %{version: 2}} = Hermetic.info(new)
-      assert {:ok, {:version, 2}} = Hermetic.call(new, :version)
+      assert {:ok, %{version: 2}} = Tether.info(new)
+      assert {:ok, {:version, 2}} = Tether.call(new, :version)
 
       # Version 2's grant says where; version 1 does not understand it.
-      assert {:ok, {:granted, 10}} = Hermetic.call(new, {:grant, "a", "sjc"})
+      assert {:ok, {:granted, 10}} = Tether.call(new, {:grant, "a", "sjc"})
 
       capture_log(fn ->
-        assert {:error, :not_understood} = Hermetic.call(old, {:grant, "a", "sjc"})
+        assert {:error, :not_understood} = Tether.call(old, {:grant, "a", "sjc"})
       end)
 
       for {_, server} <- Listening.peers(listener),
@@ -124,7 +124,7 @@ defmodule Hermetic.VersionsTest do
 
     test "sides at different versions connect, and speak the highest both know", %{name: name} do
       listener = listen(name, versions: [1, 2])
-      client = dial(Hermetic.address(listener), name, versions: [2, 3])
+      client = dial(Tether.address(listener), name, versions: [2, 3])
 
       assert eventually(fn -> up?(client) end, 1_000)
       assert Peers.info(client).version == 2
@@ -138,17 +138,17 @@ defmodule Hermetic.VersionsTest do
       new = connect(listener, name, versions: [1, 2], hello: %{id: "new"})
 
       capture_log(fn ->
-        assert {:error, :not_understood} = Hermetic.call(old, {:grant, "a.example", "eu"})
+        assert {:error, :not_understood} = Tether.call(old, {:grant, "a.example", "eu"})
       end)
 
-      assert {:ok, {:granted, 90}} = Hermetic.call(new, {:grant, "a.example", "eu"})
+      assert {:ok, {:granted, 90}} = Tether.call(new, {:grant, "a.example", "eu"})
       # What version 1 had, both still understand.
-      assert {:ok, {:granted, 9}} = Hermetic.call(old, {:grant, "a.example"})
-      assert {:ok, {:granted, 9}} = Hermetic.call(new, {:grant, "a.example"})
+      assert {:ok, {:granted, 9}} = Tether.call(old, {:grant, "a.example"})
+      assert {:ok, {:granted, 9}} = Tether.call(new, {:grant, "a.example"})
     end
 
     test "by hand: the welcome says the pick", %{name: name} do
-      port = Hermetic.address(listen(name, versions: [1, 2, 5]))
+      port = Tether.address(listen(name, versions: [1, 2, 5]))
       assert {_, {:ready, 1}} = raw(port, protocol: name)
       assert {_, {:ready, 2}} = raw(port, protocol: name, versions: [2, 3, 4])
       assert {_, {:ready, 5}} = raw(port, protocol: name, versions: [1, 2, 5, 9])
@@ -156,7 +156,7 @@ defmodule Hermetic.VersionsTest do
 
     test "by hand: the server says the version it picked and the ones it speaks", %{name: name} do
       listener = listen(name, versions: [1, 2])
-      port = Hermetic.address(listener)
+      port = Tether.address(listener)
 
       assert {_s, {:ready, 1}} = Wire.handshake(port, protocol: name, versions: [1])
       assert {_s, {:ready, 2}} = Wire.handshake(port, protocol: name, versions: [1, 2, 7])
@@ -179,60 +179,60 @@ defmodule Hermetic.VersionsTest do
   describe "no version in common, or another protocol" do
     test "with no version in common the client is refused, and never comes up", %{name: name} do
       listener = listen(name, versions: [1, 2])
-      client = dial(Hermetic.address(listener), name, versions: [3], backoff_ms: {10, 30})
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :down}
+      client = dial(Tether.address(listener), name, versions: [3], backoff_ms: {10, 30})
+      ref = Tether.watch(client)
+      assert_receive {:tether, ^ref, :down}
 
       # Refused, and refused again at each redial.
       for _ <- 1..2 do
-        assert_receive {:event, [:hermetic, :refused],
+        assert_receive {:event, [:tether, :refused],
                         %{role: :server, what: :hello, reason: :no_common_version}},
                        5_000
       end
 
-      refute_received {:hermetic, ^ref, :up}
-      assert {:ok, %{status: :down, version: nil}} = Hermetic.info(client)
-      assert Hermetic.peers(listener) == []
+      refute_received {:tether, ^ref, :up}
+      assert {:ok, %{status: :down, version: nil}} = Tether.info(client)
+      assert Tether.peers(listener) == []
     end
 
     test "another protocol's client is refused :wrong_protocol", %{name: name} do
       listener = listen(name)
-      client = dial(Hermetic.address(listener), name <> "_other", backoff_ms: {10, 30})
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :down}
+      client = dial(Tether.address(listener), name <> "_other", backoff_ms: {10, 30})
+      ref = Tether.watch(client)
+      assert_receive {:tether, ^ref, :down}
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :server, what: :hello, reason: :wrong_protocol}},
                      5_000
 
-      refute_received {:hermetic, ^ref, :up}
-      assert Hermetic.peers(listener) == []
+      refute_received {:tether, ^ref, :up}
+      assert Tether.peers(listener) == []
     end
 
     test "no version in common, or another protocol, is refused", %{name: name} do
-      port = Hermetic.address(listen(name, versions: [2, 3]))
+      port = Tether.address(listen(name, versions: [2, 3]))
 
       assert {_, {:refused, :no_common_version, <<2::32, 3::32>>}} =
                raw(port, protocol: name, versions: [1, 4])
 
-      assert_receive {:event, [:hermetic, :refused], %{what: :hello, reason: :no_common_version}}
+      assert_receive {:event, [:tether, :refused], %{what: :hello, reason: :no_common_version}}
       assert {_, {:refused, :wrong_protocol}} = raw(port, protocol: "other", versions: [2])
-      assert_receive {:event, [:hermetic, :refused], %{what: :hello, reason: :wrong_protocol}}
+      assert_receive {:event, [:tether, :refused], %{what: :hello, reason: :wrong_protocol}}
 
       # A real client with nothing in common stays down.
       peer = dial(port, name, versions: [1])
 
-      assert_receive {:event, [:hermetic, :refused], %{what: :hello, reason: :no_common_version}},
+      assert_receive {:event, [:tether, :refused], %{what: :hello, reason: :no_common_version}},
                      2_000
 
       assert Peers.info(peer).status == :down
-      assert {:ok, %{version: nil}} = Hermetic.info(peer)
+      assert {:ok, %{version: nil}} = Tether.info(peer)
     end
 
     test "by hand: versions that are not one to 32 of them, positive and ascending, are no hello",
          %{name: name} do
       listener = listen(name, versions: [1, 2])
-      port = Hermetic.address(listener)
+      port = Tether.address(listener)
       nonce = :crypto.strong_rand_bytes(32)
 
       for versions <- [
@@ -266,23 +266,23 @@ defmodule Hermetic.VersionsTest do
       base = [transport: :tcp, anyone: true, host: "127.0.0.1", port: 1]
 
       assert_raise ArgumentError, ~r/missing option protocol:/, fn ->
-        Hermetic.Options.validate!(base, :client)
+        Tether.Options.validate!(base, :client)
       end
 
       for bad <- [[], [0], [1, 1], ["1"], 1, Enum.to_list(1..33)] do
         assert_raise ArgumentError, ~r/versions:/, fn ->
-          Hermetic.Options.validate!([protocol: "demo", versions: bad] ++ base, :client)
+          Tether.Options.validate!([protocol: "demo", versions: bad] ++ base, :client)
         end
       end
 
       assert %{protocol: "Coffee.Protocol", versions: [1, 2, 3]} =
-               Hermetic.Options.validate!(
+               Tether.Options.validate!(
                  [protocol: Coffee.Protocol, versions: [3, 1, 2]] ++ base,
                  :client
                )
 
       assert_raise ArgumentError, ~r/it is protocol: now/, fn ->
-        Hermetic.Options.validate!([contract: Coffee.Protocol] ++ base, :client)
+        Tether.Options.validate!([contract: Coffee.Protocol] ++ base, :client)
       end
     end
   end
@@ -329,8 +329,8 @@ defmodule Hermetic.VersionsTest do
         port: port
       ]
 
-      {:ok, t} = Hermetic.Transport.connect(:tcp, "127.0.0.1", port, opts, 1_000)
-      Hermetic.Handshake.client(t, opts, %{id: "c"}, "run")
+      {:ok, t} = Tether.Transport.connect(:tcp, "127.0.0.1", port, opts, 1_000)
+      Tether.Handshake.client(t, opts, %{id: "c"}, "run")
     end
 
     test "is refused :wrong_version, and is sent nothing more", %{name: name} do
@@ -370,11 +370,11 @@ defmodule Hermetic.VersionsTest do
     test "leaves a real client down", %{name: name} do
       port = by_hand(1, Wire.pack([1, 2]))
       client = dial(port, name, versions: [1, 2], backoff_ms: {5_000, 5_000})
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :down}
+      ref = Tether.watch(client)
+      assert_receive {:tether, ^ref, :down}
       assert_receive {:by_hand, [1, 2], {:error, :closed}}, 5_000
-      refute_received {:hermetic, ^ref, :up}
-      assert {:ok, %{status: :down, version: nil}} = Hermetic.info(client)
+      refute_received {:tether, ^ref, :up}
+      assert {:ok, %{status: :down, version: nil}} = Tether.info(client)
     end
 
     test "a server that picks a version that is not the highest in common is not believed" do
@@ -418,7 +418,7 @@ defmodule Hermetic.VersionsTest do
       log =
         capture_log(fn ->
           {:ok, c} =
-            Hermetic.connect(
+            Tether.connect(
               protocol: "wire",
               transport: :tcp,
               anyone: true,
@@ -429,8 +429,8 @@ defmodule Hermetic.VersionsTest do
             )
 
           for n <- 1..3, do: assert_receive({:refused, ^n}, 5_000)
-          assert {:ok, %{status: :down}} = Hermetic.info(c)
-          Hermetic.stop(c)
+          assert {:ok, %{status: :down}} = Tether.info(c)
+          Tether.stop(c)
         end)
 
       said =

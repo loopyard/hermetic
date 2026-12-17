@@ -1,8 +1,8 @@
-defmodule Hermetic.FrameLawsTest do
+defmodule Tether.FrameLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Frame
+  alias Tether.Frame
 
   @moduletag timeout: :infinity
 

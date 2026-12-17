@@ -1,4 +1,4 @@
-defmodule Hermetic.AdmissionTest do
+defmodule Tether.AdmissionTest do
   @moduledoc """
   The listener's limit on handshakes in progress (`max_handshakes:`), as
   data: direct cases, and a property over random runs.
@@ -6,7 +6,7 @@ defmodule Hermetic.AdmissionTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.Listener.Admission
+  alias Tether.Listener.Admission
 
   # Pids that need no process: they are only kept and compared.
   defp pid(n), do: :erlang.list_to_pid(~c"<0.#{100_000 + n}.0>")

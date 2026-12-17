@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.RunningLawsTest
+public import Elixir.Tether.RunningLawsTest
 public import RunningMapLemmas
 
 /-! Lemmas for the laws in `running_laws_test.exs`. `W es h l hs rs` says a
@@ -14,7 +14,7 @@ and every refs entry `Bw` (its handler runs that number). -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.RunningLawsTest
+namespace Elixir.Tether.RunningLawsTest
 open Lynx
 
 def tup (e : Term × Term) : Term := .tuple #[e.1, e.2]
@@ -205,7 +205,7 @@ theorem t_full_exact (c : Term) (cc : Term.Canonical c)
     «full_exact:ensures/1» c = .ok Term.true := by
   obtain ⟨es, hi, l, hs, rs, rfl, lh, lr, lhi, ll, dh, -⟩ := wf_shape c cc requires
   by_cases f : l ≤ (hs.length : Int) <;>
-    simp [«full_exact:ensures/1», Elixir.Hermetic.Running.«full?/1», Term.getMapKeys_map, lh, ll,
+    simp [«full_exact:ensures/1», Elixir.Tether.Running.«full?/1», Term.getMapKeys_map, lh, ll,
       size_dist dh, f, Term.true, Term.false]
 
 theorem t_seen_once (c ref : Term) (cc : Term.Canonical c)
@@ -223,15 +223,15 @@ theorem t_seen_once (c ref : Term) (cc : Term.Canonical c)
       exact ⟨r, kept, v, a, b, by omega, d, f⟩
     have wt := wf_true T'
     obtain ⟨-, -, lhi', -⟩ := T'
-    simp [«seen_once:ensures/2», Elixir.Hermetic.Running.«seen/2», «seen_ok?/3», Term.getMapKeys_map, lhi, lt,
+    simp [«seen_once:ensures/2», Elixir.Tether.Running.«seen/2», «seen_ok?/3», Term.getMapKeys_map, lhi, lt,
       upd _ lhi, wt, lhi', Term.true, Erlang.erlang.«is_map/1»]
   · simp only [not_exists, not_and] at go
     cases ref
     case integer n =>
       have := go n rfl
-      simp [«seen_once:ensures/2», Elixir.Hermetic.Running.«seen/2», «seen_ok?/3», Term.getMapKeys_map, lhi,
+      simp [«seen_once:ensures/2», Elixir.Tether.Running.«seen/2», «seen_ok?/3», Term.getMapKeys_map, lhi,
         this, Term.true, Term.false, Erlang.erlang.«not/1»]
-    all_goals simp [«seen_once:ensures/2», Elixir.Hermetic.Running.«seen/2», «seen_ok?/3», Term.getMapKeys_map,
+    all_goals simp [«seen_once:ensures/2», Elixir.Tether.Running.«seen/2», «seen_ok?/3», Term.getMapKeys_map,
       lhi, Term.true, Term.false]
 
 /-! ### `finish/2`, `expire/2` and `cancel/2` -/
@@ -331,7 +331,7 @@ theorem finish_eval_some {es : List (Term × Term)} {hs rs : List (Term × Term)
     (lh : Term.mapLookup es (.atom "handlers") = some (.map hs))
     (lr : Term.mapLookup es (.atom "refs") = some (.map rs))
     {x : Term} {r : Int} {kept : Term} (lk : Term.mapLookup hs x = some (.tuple #[.integer r, kept])) :
-    Elixir.Hermetic.Running.«finish/2» (.map es) x =
+    Elixir.Tether.Running.«finish/2» (.map es) x =
       .ok (.tuple #[.tuple #[.integer r, kept],
         .map (after es (hs.filter (NotKey x)) (rs.filter (NotKey (.integer r))))]) := by
   have u1 := upd (.map (hs.filter (NotKey x))) lh
@@ -339,15 +339,15 @@ theorem finish_eval_some {es : List (Term × Term)} {hs rs : List (Term × Term)
       (.map (Term.mapPut (.atom "handlers") (.map (hs.filter (NotKey x))) es)) =
       .ok (.map (after es (hs.filter (NotKey x)) (rs.filter (NotKey (.integer r))))) :=
     upd (v := .map rs) _ (by simp [lr])
-  simp [Elixir.Hermetic.Running.«finish/2», Term.getMapKeys_map, lh, lr, Term.getMapKeys_single, lk, remove_eq,
+  simp [Elixir.Tether.Running.«finish/2», Term.getMapKeys_map, lh, lr, Term.getMapKeys_single, lk, remove_eq,
     u1, u2, Erlang.erlang.«is_map/1»]
 
 theorem finish_eval_none {es : List (Term × Term)} {hs rs : List (Term × Term)}
     (lh : Term.mapLookup es (.atom "handlers") = some (.map hs))
     (lr : Term.mapLookup es (.atom "refs") = some (.map rs))
     {x : Term} (lk : Term.mapLookup hs x = none) :
-    Elixir.Hermetic.Running.«finish/2» (.map es) x = .ok (.tuple #[.atom "nil", .map es]) := by
-  simp [Elixir.Hermetic.Running.«finish/2», Term.getMapKeys_map, lh, lr, Term.getMapKeys_single, lk]
+    Elixir.Tether.Running.«finish/2» (.map es) x = .ok (.tuple #[.atom "nil", .map es]) := by
+  simp [Elixir.Tether.Running.«finish/2», Term.getMapKeys_map, lh, lr, Term.getMapKeys_single, lk]
 
 theorem kept_ok (x : Term) (P : List (Term × Term)) : ∀ (L : List (Term × Term)),
     (∀ e ∈ L, KEq e.1 x ∨ Term.mapLookup P e.1 = some e.2) →
@@ -392,7 +392,7 @@ theorem finish_ok_some {es : List (Term × Term)} {hi l : Int} {hs rs : List (Te
 
 theorem finish_good {es : List (Term × Term)} {hi l : Int} {hs rs : List (Term × Term)}
     (T : W es hi l hs rs) (x : Term) :
-    ∃ R, Elixir.Hermetic.Running.«finish/2» (.map es) x = .ok R ∧ «finish_ok?/3» (.map es) x R = .ok Term.true := by
+    ∃ R, Elixir.Tether.Running.«finish/2» (.map es) x = .ok R ∧ «finish_ok?/3» (.map es) x R = .ok Term.true := by
   have T0 := T
   obtain ⟨lh, lr, -⟩ := T0
   cases lk : Term.mapLookup hs x with
@@ -416,7 +416,7 @@ theorem t_expire_once (c h : Term) (cc : Term.Canonical c)
     «expire_once:ensures/2» c h = .ok Term.true := by
   obtain ⟨es, hi, l, hs, rs, rfl, T⟩ := wf_shape c cc requires
   obtain ⟨R, e1, e2⟩ := finish_good T h
-  simp [«expire_once:ensures/2», Elixir.Hermetic.Running.«expire/2», e1, e2]
+  simp [«expire_once:ensures/2», Elixir.Tether.Running.«expire/2», e1, e2]
 
 theorem t_cancel_once (c ref : Term) (cc : Term.Canonical c)
     (requires : «cancel_once:requires/2» c ref = .ok Term.true) :
@@ -426,7 +426,7 @@ theorem t_cancel_once (c ref : Term) (cc : Term.Canonical c)
   obtain ⟨lh, lr, lhi, ll, dh, dr, fw, bw, -⟩ := T0
   cases lk : Term.mapLookup rs ref with
   | none =>
-    simp [«cancel_once:ensures/2», Elixir.Hermetic.Running.«cancel/2», Term.getMapKeys_map, lr,
+    simp [«cancel_once:ensures/2», Elixir.Tether.Running.«cancel/2», Term.getMapKeys_map, lr,
       Term.getMapKeys_single, lk, «cancel_ok?/3», Erlang.erlang.«is_map_key/2», Erlang.erlang.«not/1»,
       Term.true, Term.false]
   | some w =>
@@ -441,11 +441,11 @@ theorem t_cancel_once (c ref : Term) (cc : Term.Canonical c)
     have fe := finish_eval_some lh lr lw
     have fo := finish_ok_some T lw T' n1 n2
     obtain ⟨lh', lr', -⟩ := T'
-    have cn : Elixir.Hermetic.Running.«cancel/2»
+    have cn : Elixir.Tether.Running.«cancel/2»
         (.map (after es (hs.filter (NotKey f.2)) (rs.filter (NotKey (.integer r))))) (.integer r) =
         .ok (.tuple #[.atom "nil", .map (after es (hs.filter (NotKey f.2)) (rs.filter (NotKey (.integer r))))]) := by
-      simp [Elixir.Hermetic.Running.«cancel/2», Term.getMapKeys_map, lr', Term.getMapKeys_single, filter_none]
-    simp [«cancel_once:ensures/2», Elixir.Hermetic.Running.«cancel/2», Term.getMapKeys_map, lr,
+      simp [Elixir.Tether.Running.«cancel/2», Term.getMapKeys_map, lr', Term.getMapKeys_single, filter_none]
+    simp [«cancel_once:ensures/2», Elixir.Tether.Running.«cancel/2», Term.getMapKeys_map, lr,
       Term.getMapKeys_single, lk, fe, «cancel_ok?/3», Erlang.maps.«find/2», fo, cn, lr', filter_none, Term.true]
 
 /-! ### `start/4` -/
@@ -530,16 +530,16 @@ theorem t_start_bounded (c ref handler kept : Term) (cc : Term.Canonical c)
         rw [Term.mapLookup_append, hh]; simp [Term.mapLookup]
       have room' : (hs.length : Int) + 1 ≤ l := by omega
       have wt := wf_true T2
-      simp [«start_bounded:ensures/4», «start_safe?/4», Elixir.Hermetic.Running.«start/4», Term.getMapKeys_map,
+      simp [«start_bounded:ensures/4», «start_safe?/4», Elixir.Tether.Running.«start/4», Term.getMapKeys_map,
         lh, lr, lhi, ll, size_dist dh, room, Erlang.erlang.«is_map_key/2», hr, hh, Erlang.erlang.«not/1»,
         Erlang.erlang.«and/2», Erlang.maps.«put/3», ph, pr, u1, u2, lh2, ll2, size_dist dh2, room',
-        Elixir.Hermetic.Running.«running?/2», run, h0, wt, Term.true, Term.false, Erlang.erlang.«is_map/1»]
+        Elixir.Tether.Running.«running?/2», run, h0, wt, Term.true, Term.false, Erlang.erlang.«is_map/1»]
     · by_cases h0 : 0 ≤ hi <;>
       by_cases room : (hs.length : Int) < l <;>
       cases hr : Term.mapLookup rs (.integer hi) <;>
       cases hh : Term.mapLookup hs handler <;>
       simp [h0, hr, hh, room] at go <;>
-      simp [«start_bounded:ensures/4», «start_safe?/4», Elixir.Hermetic.Running.«start/4», Term.getMapKeys_map,
+      simp [«start_bounded:ensures/4», «start_safe?/4», Elixir.Tether.Running.«start/4», Term.getMapKeys_map,
         lh, lr, lhi, ll, size_dist dh, room, h0, Erlang.erlang.«is_map_key/2», hr, hh, Erlang.erlang.«not/1»,
         Erlang.erlang.«and/2», Erlang.erlang.«=:=/2», Term.true, Term.false, Lynx.Exception.classTerm, Lynx.Exception.reason]
   · have ne : Erlang.erlang.«=:=/2» ref (.integer hi) = .ok (.atom "false") := by
@@ -549,8 +549,8 @@ theorem t_start_bounded (c ref handler kept : Term) (cc : Term.Canonical c)
     by_cases room : (hs.length : Int) < l <;>
     cases hr : Term.mapLookup rs (.integer hi) <;>
     cases hh : Term.mapLookup hs handler <;>
-    simp [«start_bounded:ensures/4», «start_safe?/4», Elixir.Hermetic.Running.«start/4», Term.getMapKeys_map,
+    simp [«start_bounded:ensures/4», «start_safe?/4», Elixir.Tether.Running.«start/4», Term.getMapKeys_map,
       lh, lr, lhi, ll, size_dist dh, room, h0, ne, Erlang.erlang.«is_map_key/2», hr, hh, Erlang.erlang.«not/1»,
       Erlang.erlang.«and/2», ex_ft, ex_tt, Term.true, Term.false, Lynx.Exception.classTerm, Lynx.Exception.reason]
 
-end Elixir.Hermetic.RunningLawsTest
+end Elixir.Tether.RunningLawsTest

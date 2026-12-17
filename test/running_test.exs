@@ -1,13 +1,13 @@
-defmodule Hermetic.RunningTest do
+defmodule Tether.RunningTest do
   @moduledoc """
-  `Hermetic.Running`: which handler runs which of the other side's calls,
+  `Tether.Running`: which handler runs which of the other side's calls,
   under `max_calls:`, each number at most once, each handler taken out
   once however its call ends.
   """
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.Running
+  alias Tether.Running
 
   defp pid(n), do: :c.pid(0, 900, n)
 

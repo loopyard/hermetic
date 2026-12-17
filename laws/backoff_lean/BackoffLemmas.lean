@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.BackoffLawsTest
+public import Elixir.Tether.BackoffLawsTest
 
 /-! Lemmas for the laws in `backoff_laws_test.exs`. -/
 
@@ -9,7 +9,7 @@ public import Elixir.Hermetic.BackoffLawsTest
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.BackoffLawsTest
+namespace Elixir.Tether.BackoffLawsTest
 open Lynx
 
 theorem andAlso_true {a b : Except Exception Term} {bb : Bool}
@@ -36,13 +36,13 @@ theorem t_reset_exact (up_at now heartbeat : Term)
   obtain ⟨h, rfl⟩ := int_of _ ih
   by_cases hn : up_at = .atom "nil"
   · subst hn
-    simp [«reset_exact:ensures/3», Elixir.Hermetic.Backoff.«reset?/3», «reset_ok?/4», Term.true, Term.false]
+    simp [«reset_exact:ensures/3», Elixir.Tether.Backoff.«reset?/3», «reset_ok?/4», Term.true, Term.false]
   · have iu : Erlang.erlang.«is_integer/1» up_at = .ok (.atom "true") := by
       cases up_at <;> simp_all [Except.orElse, Erlang.erlang.«=:=/2», Erlang.erlang.«is_integer/1», Term.true,
         Term.false]
     obtain ⟨u, rfl⟩ := int_of _ iu
     by_cases c : h ≤ n - u <;>
-      simp [«reset_exact:ensures/3», Elixir.Hermetic.Backoff.«reset?/3», «reset_ok?/4», c, Term.true, Term.false]
+      simp [«reset_exact:ensures/3», Elixir.Tether.Backoff.«reset?/3», «reset_ok?/4», c, Term.true, Term.false]
 
 theorem band_one (m : Nat) :
     Erlang.erlang.«band/2» (.integer (m : Int)) (.integer 1) = .ok (.integer ((m % 2 : Nat) : Int)) := by
@@ -116,7 +116,7 @@ theorem t_wait_integer (attempt min max rand : Term)
   rcases rand_of rand hr with rfl | rfl
   all_goals
     by_cases c : hi ≤ lo * p <;>
-      simp [«wait_integer:ensures/4», Elixir.Hermetic.Backoff.«wait/4», Elixir.Integer.«pow/2»,
+      simp [«wait_integer:ensures/4», Elixir.Tether.Backoff.«wait/4», Elixir.Integer.«pow/2»,
         Elixir.Kernel.«**/2», «wait_ok?/3», Term.true, Term.false, hat, hmin, hmax, hk, k0, k1, ep, c,
           Erlang.erlang.«trunc/1», Erlang.erlang.«is_integer/1»]
   all_goals omega
@@ -242,7 +242,7 @@ theorem t_wait_float (attempt min max rand : Term)
   simp [Term.true, Term.false] at hbig
   obtain ⟨v, ev, v0⟩ := mul_float f (min hi (lo * p) - lo) f0 f1 (by omega) (by omega)
   have t0 := tdiv_nonneg v.toRat v0
-  simp [«wait_float:ensures/4», Elixir.Hermetic.Backoff.«wait/4», Elixir.Integer.«pow/2»,
+  simp [«wait_float:ensures/4», Elixir.Tether.Backoff.«wait/4», Elixir.Integer.«pow/2»,
     Elixir.Kernel.«**/2», «wait_ok?/3», Term.true, Term.false, hat, hmin, hmax, hk, k0, k1, ep, r0, r1,
     Erlang.erlang.«is_number/1», ev, Erlang.erlang.«trunc/1», Erlang.erlang.«is_integer/1»]
   omega
@@ -278,11 +278,11 @@ theorem t_wait_float_any (attempt min max rand : Term)
   · have t0 := tdiv_nonneg v.toRat v0
     have hA : lo ≤ lo + min (min hi (lo * p) - lo) (v.toRat.num.tdiv v.toRat.den) := by omega
     have hB : lo + min (min hi (lo * p) - lo) (v.toRat.num.tdiv v.toRat.den) ≤ hi := by omega
-    simp [hA, hB, «wait_float_any:ensures/4», «wait_safe?/4», Elixir.Hermetic.Backoff.«wait/4», Elixir.Integer.«pow/2»,
+    simp [hA, hB, «wait_float_any:ensures/4», «wait_safe?/4», Elixir.Tether.Backoff.«wait/4», Elixir.Integer.«pow/2»,
       Elixir.Kernel.«**/2», «wait_ok?/3», Term.true, Term.false, hat, hmin, hmax, hk, k0, k1, ep, r0, r1,
       Erlang.erlang.«is_number/1», ev, Erlang.erlang.«trunc/1», Erlang.erlang.«is_integer/1», Except.tryWith]
-  · simp [«wait_float_any:ensures/4», «wait_safe?/4», Elixir.Hermetic.Backoff.«wait/4», Elixir.Integer.«pow/2»,
+  · simp [«wait_float_any:ensures/4», «wait_safe?/4», Elixir.Tether.Backoff.«wait/4», Elixir.Integer.«pow/2»,
       Elixir.Kernel.«**/2», Term.true, Term.false, hat, hmin, hmax, hk, k0, k1, ep, r0, r1,
       Erlang.erlang.«is_number/1», ev, Except.tryWith, Lynx.Exception.classTerm, Lynx.Exception.reason]
 
-end Elixir.Hermetic.BackoffLawsTest
+end Elixir.Tether.BackoffLawsTest

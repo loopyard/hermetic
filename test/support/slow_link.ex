@@ -1,12 +1,12 @@
-defmodule Hermetic.Test.SlowLink do
+defmodule Tether.Test.SlowLink do
   @moduledoc """
   A link that is healthy and slow: a TCP proxy that moves bytes, each way,
   at no more than `rate` bytes a second.
 
-      link = start_supervised!({Hermetic.Test.SlowLink, to: server_port, rate: 250_000})
+      link = start_supervised!({Tether.Test.SlowLink, to: server_port, rate: 250_000})
       client connects to SlowLink.port(link)
 
-  Unlike `Hermetic.Test.Proxy`, it knows nothing of frames: it reads what
+  Unlike `Tether.Test.Proxy`, it knows nothing of frames: it reads what
   has come, a little at a time, and passes it on at the rate, so a big
   frame crosses as it would a slow uplink. It reads no faster than it
   sends, so a sender's writes wait on it as they would on the network.

@@ -1,6 +1,6 @@
-defmodule Hermetic.DocsTest do
+defmodule Tether.DocsTest do
   @moduledoc """
-  The samples in the README, the `Hermetic` moduledoc and docs/guide.md
+  The samples in the README, the `Tether` moduledoc and docs/guide.md
   start as they are written there: each test starts the same child spec,
   with a handler shaped like the one the sample names.
   """
@@ -12,7 +12,7 @@ defmodule Hermetic.DocsTest do
   defmodule Coffee.Shop do
     @moduledoc false
     # The README's shop: headquarters tells it prices.
-    @behaviour Hermetic.Handler
+    @behaviour Tether.Handler
 
     @impl true
     def handle_cast({:price, item, cents}, _peer) when is_binary(item) and cents in 0..10_000,
@@ -22,7 +22,7 @@ defmodule Hermetic.DocsTest do
   defmodule Mothership.Handler do
     @moduledoc false
     # docs/guide.md's mothership.
-    @behaviour Hermetic.Handler
+    @behaviour Tether.Handler
 
     @impl true
     def handle_call({:grant, key}, _peer) when is_binary(key), do: :refused
@@ -32,7 +32,7 @@ defmodule Hermetic.DocsTest do
   defmodule Relay.Handler do
     @moduledoc false
     # Not in the guide; the guide's client child spec names one.
-    @behaviour Hermetic.Handler
+    @behaviour Tether.Handler
 
     @impl true
     def handle_cast({:revoke, key}, _peer) when is_binary(key), do: :ok
@@ -53,9 +53,9 @@ defmodule Hermetic.DocsTest do
     end
   end
 
-  # A listener is a supervisor (Hermetic.Listener), started linked to
+  # A listener is a supervisor (Tether.Listener), started linked to
   # nothing as GenServer.start/2 starts a peer.
-  defp start_unlinked(Hermetic.Listener, opts), do: Hermetic.Test.Listening.start(opts)
+  defp start_unlinked(Tether.Listener, opts), do: Tether.Test.Listening.start(opts)
   defp start_unlinked(module, opts), do: GenServer.start(module, opts)
 
   defp why({:error, {%{__exception__: true} = e, _}}), do: Exception.message(e)
@@ -66,7 +66,7 @@ defmodule Hermetic.DocsTest do
     # certificate against a CA, with a secret.
     test "README: the shop dials headquarters as written" do
       result =
-        start_quietly(Hermetic.Peer,
+        start_quietly(Tether.Peer,
           protocol: "coffee",
           handler: Coffee.Shop,
           host: "hq.example",
@@ -80,11 +80,11 @@ defmodule Hermetic.DocsTest do
       assert result == :started, "README's connect is refused: #{why(result)}"
     end
 
-    # The Hermetic moduledoc: the README's coffee shops, the same protocol
+    # The Tether moduledoc: the README's coffee shops, the same protocol
     # and the same client, with no transport: (so TLS) and a secret.
-    test "Hermetic moduledoc: the client dials as written" do
+    test "Tether moduledoc: the client dials as written" do
       result =
-        start_quietly(Hermetic.Peer,
+        start_quietly(Tether.Peer,
           protocol: "coffee",
           handler: Coffee.Shop,
           host: "hq.example",
@@ -100,7 +100,7 @@ defmodule Hermetic.DocsTest do
     # name off loopback, saying the network encrypts it.
     test "guide: the relay's child spec starts as written" do
       result =
-        start_quietly(Hermetic.Peer,
+        start_quietly(Tether.Peer,
           protocol: "relay",
           handler: Relay.Handler,
           host: "mothership.internal",
@@ -120,7 +120,7 @@ defmodule Hermetic.DocsTest do
     # loopback, saying the network encrypts it.
     test "guide: the mothership's listener starts as written" do
       result =
-        start_quietly(Hermetic.Listener,
+        start_quietly(Tether.Listener,
           protocol: "relay",
           handler: Mothership.Handler,
           port: 0,

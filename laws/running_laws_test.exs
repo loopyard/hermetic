@@ -1,19 +1,19 @@
-defmodule Hermetic.RunningLawsTest do
+defmodule Tether.RunningLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Running
+  alias Tether.Running
 
   @moduletag timeout: :infinity
 
-  # What these laws cover: Hermetic.Running's seen/2, start/4, finish/2,
+  # What these laws cover: Tether.Running's seen/2, start/4, finish/2,
   # expire/2, cancel/2 and full?/1, on every well-formed state (wf?/1
   # below), with any term as a handler, a call number or what is kept.
   # Handlers are pids in a real peer; the laws hold for any term.
   #
   # What they leave out: new/1 (so not that the first state is
   # well-formed), handlers/1 and size/1, and running?/2 except as start/4's
-  # result is checked with it; and how Hermetic.Peer uses these functions
+  # result is checked with it; and how Tether.Peer uses these functions
   # (that seen/2 comes before start/4, and that the handler is a live
   # process).
 

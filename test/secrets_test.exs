@@ -1,4 +1,4 @@
-defmodule Hermetic.SecretsTest do
+defmodule Tether.SecretsTest do
   @moduledoc """
   The shared secret: what it must be, how it changes, and where it never
   shows.
@@ -18,9 +18,9 @@ defmodule Hermetic.SecretsTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.{Greeter, Listening, ServerHandler, Wire}
+  alias Tether.Test.{Greeter, Listening, ServerHandler, Wire}
 
   # Printable, so it shows in a log or an inspect however it's printed.
   @secret "secrets-test-0123456789-abcdefghijklmnopqrstuvwxyz"
@@ -57,22 +57,22 @@ defmodule Hermetic.SecretsTest do
   # A listener and a client over TLS that has no certificates to check:
   # the secret is what proves each end.
   defp listen_tls(opts),
-    do: Hermetic.listen(listener(opts ++ [transport: :tls, ip: "127.0.0.1"]))
+    do: Tether.listen(listener(opts ++ [transport: :tls, ip: "127.0.0.1"]))
 
   defp connect_tls(listener, opts),
     do:
-      Hermetic.connect(
-        client(Hermetic.address(listener), opts ++ [transport: :tls, hello: %{id: "runner"}])
+      Tether.connect(
+        client(Tether.address(listener), opts ++ [transport: :tls, hello: %{id: "runner"}])
       )
 
   # What a new client comes to: `:up`, or `:nothing` after a second and a
   # half of not coming up.
   defp outcome(peer) do
-    peer_ref = Hermetic.watch(peer)
+    peer_ref = Tether.watch(peer)
 
     receive do
-      {:hermetic, ^peer_ref, :up} -> :up
-      {:hermetic, ^peer_ref, {:down, why}} -> {:down, why}
+      {:tether, ^peer_ref, :up} -> :up
+      {:tether, ^peer_ref, {:down, why}} -> {:down, why}
     after
       1_500 -> :nothing
     end
@@ -105,7 +105,7 @@ defmodule Hermetic.SecretsTest do
         id: make_ref(),
         start:
           {Supervisor, :start_link,
-           [[{Hermetic.Listener, listener(listener_opts)}], [strategy: :one_for_one]]},
+           [[{Tether.Listener, listener(listener_opts)}], [strategy: :one_for_one]]},
         type: :supervisor,
         restart: :temporary
       })
@@ -115,7 +115,7 @@ defmodule Hermetic.SecretsTest do
     {:ok, client} =
       Supervisor.start_child(
         sup,
-        {Hermetic.Peer, client(Hermetic.address(listener), client_opts)}
+        {Tether.Peer, client(Tether.address(listener), client_opts)}
       )
 
     wait_up(client, 3_000)
@@ -127,8 +127,8 @@ defmodule Hermetic.SecretsTest do
   defp printable(%{sup: sup, listener: listener, client: client, server: server}) do
     [
       {"the supervisor's children", Supervisor.which_children(sup)},
-      {"the listener's child spec", :supervisor.get_childspec(sup, Hermetic.Listener)},
-      {"the client's child spec", :supervisor.get_childspec(sup, Hermetic.Peer)},
+      {"the listener's child spec", :supervisor.get_childspec(sup, Tether.Listener)},
+      {"the client's child spec", :supervisor.get_childspec(sup, Tether.Peer)},
       {"the supervisor's status", :sys.get_status(sup)},
       {"the listener's children", Supervisor.which_children(listener)},
       {"the listener's status", :sys.get_status(listener)},
@@ -166,7 +166,7 @@ defmodule Hermetic.SecretsTest do
   describe "what a secret must be" do
     test "is refused: a secret is at least 32 random bytes" do
       assert_raise ArgumentError, ~r/at least 32/, fn ->
-        Hermetic.Peer.init(
+        Tether.Peer.init(
           protocol: "demo",
           transport: :tcp,
           anyone: true,
@@ -178,21 +178,21 @@ defmodule Hermetic.SecretsTest do
     end
 
     test "the two ends given different secrets do not come up" do
-      {:ok, listener} = Hermetic.listen(listener(secret: fn -> @secret end))
+      {:ok, listener} = Tether.listen(listener(secret: fn -> @secret end))
 
       {:ok, client} =
-        Hermetic.connect(
-          client(Hermetic.address(listener),
+        Tether.connect(
+          client(Tether.address(listener),
             secret: fn -> String.duplicate("x", 40) end,
             backoff_ms: {20, 20}
           )
         )
 
-      client_ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^client_ref, :down}
-      refute_receive {:hermetic, ^client_ref, :up}, 200
-      Hermetic.stop(client)
-      Hermetic.stop(listener)
+      client_ref = Tether.watch(client)
+      assert_receive {:tether, ^client_ref, :down}
+      refute_receive {:tether, ^client_ref, :up}, 200
+      Tether.stop(client)
+      Tether.stop(listener)
     end
 
     test "that gives no secret worth the name fails the start, and says so without it" do
@@ -202,13 +202,13 @@ defmodule Hermetic.SecretsTest do
       log =
         capture_log(fn ->
           assert {:error, {%ArgumentError{message: message}, _}} =
-                   Hermetic.listen(listener(secret: fn -> short end))
+                   Tether.listen(listener(secret: fn -> short end))
 
           assert message =~ "secret"
           refute message =~ short
 
           assert {:error, {%ArgumentError{message: message}, _}} =
-                   Hermetic.connect(client(1, secret: {String, :duplicate, ["s", 8]}))
+                   Tether.connect(client(1, secret: {String, :duplicate, ["s", 8]}))
 
           assert message =~ "secret"
         end)
@@ -219,8 +219,8 @@ defmodule Hermetic.SecretsTest do
 
   describe "a proof of the wrong size" do
     test "is refused, not raised on, and the secret reaches no log" do
-      listener = start_supervised!({Hermetic.Listener, listener(secret: @secret)}, id: make_ref())
-      port = Hermetic.address(listener)
+      listener = start_supervised!({Tether.Listener, listener(secret: @secret)}, id: make_ref())
+      port = Tether.address(listener)
       :ok = :logger.add_handler(:secrets_sink, Sink, %{level: :all, config: %{test: self()}})
       on_exit(fn -> :logger.remove_handler(:secrets_sink) end)
 
@@ -243,7 +243,7 @@ defmodule Hermetic.SecretsTest do
 
       client =
         start_supervised!(
-          {Hermetic.Peer, client(port, secret: @secret, backoff_ms: {20, 100})},
+          {Tether.Peer, client(port, secret: @secret, backoff_ms: {20, 100})},
           id: make_ref()
         )
 
@@ -280,7 +280,7 @@ defmodule Hermetic.SecretsTest do
       {:ok, listener} = listen_tls(secret: @new)
       {:ok, both} = connect_tls(listener, secret: [@new, @old])
       assert outcome(both) == :up
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(both, :me)
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(both, :me)
       {:ok, behind} = connect_tls(listener, secret: @old)
       refute outcome(behind) == :up
 
@@ -311,7 +311,7 @@ defmodule Hermetic.SecretsTest do
 
         assert %ArgumentError{} =
                  assert_raise(ArgumentError, fn ->
-                   Hermetic.connect(
+                   Tether.connect(
                      protocol: "greeting",
                      host: "127.0.0.1",
                      port: 1,
@@ -335,7 +335,7 @@ defmodule Hermetic.SecretsTest do
       # the old one first finds it second in its list.
       old = String.duplicate("o", 40)
       ends = both([secret: fn -> [@secret, old] end], secret: fn -> [old, @secret] end)
-      assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
+      assert {:ok, {:you, "shop", :paid}} = Tether.call(ends.client, :me)
     end
   end
 
@@ -349,7 +349,7 @@ defmodule Hermetic.SecretsTest do
         secret = unquote(form)
         ends = both([secret: secret], secret: secret)
 
-        assert {:ok, {:you, "shop", :paid}} = Hermetic.call(ends.client, :me)
+        assert {:ok, {:you, "shop", :paid}} = Tether.call(ends.client, :me)
 
         for {what, term} <- printable(ends),
             do: refute(shows?(term, @secret), "#{what} shows the secret")
@@ -362,14 +362,14 @@ defmodule Hermetic.SecretsTest do
       {:ok, sup} =
         Supervisor.start_link(
           [
-            {Hermetic.Listener,
+            {Tether.Listener,
              listener(transport: :memory, address: at, secret: fn -> @secret end)}
           ],
           strategy: :one_for_one
         )
 
       [{_, l, _, _}] = Supervisor.which_children(sup)
-      {:ok, spec} = :supervisor.get_childspec(sup, Hermetic.Listener)
+      {:ok, spec} = :supervisor.get_childspec(sup, Tether.Listener)
       refute inspect(spec, limit: :infinity, printable_limit: :infinity) =~ @secret
       refute inspect(Supervisor.which_children(sup)) =~ @secret
       refute inspect(:sys.get_status(l), limit: :infinity, printable_limit: :infinity) =~ @secret
@@ -387,9 +387,9 @@ defmodule Hermetic.SecretsTest do
       {:ok, sup} =
         Supervisor.start_link(
           [
-            {Hermetic.Listener,
+            {Tether.Listener,
              listener(transport: :memory, address: at, secret: fn -> @secret end)},
-            Hermetic.Peer.child_spec(
+            Tether.Peer.child_spec(
               protocol: "greeting",
               hello: %{id: "shop"},
               transport: :memory,
@@ -413,7 +413,7 @@ defmodule Hermetic.SecretsTest do
       {:ok, sup} =
         Supervisor.start_link(
           [
-            {Hermetic.Listener,
+            {Tether.Listener,
              [
                protocol: "demo",
                handler: ServerHandler,
@@ -451,7 +451,7 @@ defmodule Hermetic.SecretsTest do
       state = %{secret: 0, opts: [secret: [@marked, "OTHER" <> @marked], identity: %{key: "K"}]}
 
       status =
-        Hermetic.Peer.format_status(%{
+        Tether.Peer.format_status(%{
           state: state,
           message: {:connected, self(), %{secret: @marked, nested: [{:a, [@marked]}]}},
           reason: {:function_clause, [opts: [secret: "OTHER" <> @marked]]},
@@ -469,7 +469,7 @@ defmodule Hermetic.SecretsTest do
 
       listener =
         start_supervised!(
-          {Hermetic.Listener,
+          {Tether.Listener,
            listener(
              secret: @marked,
              authenticate: fn _hello ->
@@ -483,8 +483,8 @@ defmodule Hermetic.SecretsTest do
       log =
         capture_log(fn ->
           {:ok, c} =
-            Hermetic.connect(
-              client(Hermetic.address(listener), secret: @marked, backoff_ms: {5_000, 5_000})
+            Tether.connect(
+              client(Tether.address(listener), secret: @marked, backoff_ms: {5_000, 5_000})
             )
 
           Process.unlink(c)
@@ -538,7 +538,7 @@ defmodule Hermetic.SecretsTest do
     test "isn't in the crash report of a listener that crashes" do
       log =
         capture_log(fn ->
-          {:ok, listener} = Hermetic.listen(listener(secret: @secret))
+          {:ok, listener} = Tether.listen(listener(secret: @secret))
           parts = [Listening.registrar(listener), Listening.peer_sup(listener)]
           Process.unlink(listener)
           ref = Process.monitor(listener)
@@ -564,7 +564,7 @@ defmodule Hermetic.SecretsTest do
 
         log =
           capture_log(fn ->
-            send(self(), {:result, refused(fn -> Hermetic.listen(opts) end)})
+            send(self(), {:result, refused(fn -> Tether.listen(opts) end)})
             # A process that failed its start reports it as it exits,
             # after the caller has its error, and nothing announces it.
             Process.sleep(50)
@@ -585,7 +585,7 @@ defmodule Hermetic.SecretsTest do
             self(),
             {:result,
              refused(fn ->
-               Hermetic.connect(protocol: "demo", transport: :tcp, port: 1, secret: @secret)
+               Tether.connect(protocol: "demo", transport: :tcp, port: 1, secret: @secret)
              end)}
           )
 
@@ -610,7 +610,7 @@ defmodule Hermetic.SecretsTest do
         capture_log(fn ->
           started =
             try do
-              Hermetic.listen([
+              Tether.listen([
                 {"region", "sjc"},
                 protocol: "demo",
                 transport: :tcp,
@@ -626,7 +626,7 @@ defmodule Hermetic.SecretsTest do
           reason =
             case started do
               {:ok, l} ->
-                port = Hermetic.address(l)
+                port = Tether.address(l)
 
                 {:ok, s} =
                   :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
@@ -677,7 +677,7 @@ defmodule Hermetic.SecretsTest do
           capture_log(fn ->
             result =
               try do
-                Hermetic.listen(opts ++ [transport: :tcp, secret: @secret])
+                Tether.listen(opts ++ [transport: :tcp, secret: @secret])
               catch
                 kind, reason -> {kind, reason}
               end
@@ -705,7 +705,7 @@ defmodule Hermetic.SecretsTest do
           capture_log(fn ->
             result =
               try do
-                Hermetic.connect([protocol: "demo", secret: @secret] ++ opts ++ [transport: :tcp])
+                Tether.connect([protocol: "demo", secret: @secret] ++ opts ++ [transport: :tcp])
               catch
                 kind, reason -> {kind, reason}
               end

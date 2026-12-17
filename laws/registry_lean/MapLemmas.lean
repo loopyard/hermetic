@@ -10,7 +10,7 @@ the `calls` laws' `MapLemmas.lean` (only the parts these laws use). -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.RegistryLawsTest
+namespace Elixir.Tether.RegistryLawsTest
 open Lynx
 
 abbrev KEq (a b : Term) : Prop := Term.compareExact (Term.fuel a b) a b = .eq
@@ -38,4 +38,4 @@ theorem lookup_none {es : List (Term × Term)} {k : Term} (h : ∀ e ∈ es, ¬ 
   intro e m
   simpa using h e m
 
-end Elixir.Hermetic.RegistryLawsTest
+end Elixir.Tether.RegistryLawsTest

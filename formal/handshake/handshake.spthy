@@ -1,9 +1,9 @@
-theory HermeticHandshake
+theory TetherHandshake
 begin
 
 /*
-  Symbolic (Dolev-Yao) model of the Hermetic handshake, revision 5
-  (lib/hermetic/handshake.ex: client/4, server/4, transcript/2, mac/4,
+  Symbolic (Dolev-Yao) model of the Tether handshake, revision 5
+  (lib/tether/handshake.ex: client/4, server/4, transcript/2, mac/4,
   held/4, secrets/1, replaced_frame/2, replaced?/3). References below are
   to function names in that module unless another file is named.
 
@@ -16,7 +16,7 @@ begin
   exporter value known only to its two endpoints; the attacker may be an
   endpoint of its own connections with any honest client or server.
   -D=TLS -D=IDENTITY is identity-only: per-machine certificates
-  (Hermetic.Authority), mutual TLS, and no secret. -D=ROTATE gives each
+  (Tether.Authority), mutual TLS, and no secret. -D=ROTATE gives each
   client a list of two secrets (secret: [a, b]).
 
   Abstractions:
@@ -24,7 +24,7 @@ begin
     is a free binary function hmac(k, <label, T, bytes>). The real input
     is unambiguous (labels hold no 0 byte, T is length-prefixed), so
     tupling is faithful.
-  - Hermetic.Canonical.encode of the transcript is tupling; T is
+  - Tether.Canonical.encode of the transcript is tupling; T is
     {revision, client revisions, server revisions, name, client versions,
     server versions, version, client max frame, server max frame, cnonce,
     snonce, binding}.
@@ -55,7 +55,7 @@ begin
     max_cast_bytes} are pairs of public names, each side's its own.
   - After `ready` a client says one frame, the bare atom :here ('here'),
     and only then does the server register the connection under its id
-    (Hermetic.Peer.Core's arriving, Hermetic.Listener.Registry.register/5):
+    (Tether.Peer.Core's arriving, Tether.Listener.Registry.register/5):
     registering is what makes it visible and what evicts an older
     connection of the same id. The registry, ids and newest-wins are not
     modelled here (formal/tla/Peer.tla has them); what is, is the order:
@@ -194,8 +194,8 @@ rule Reveal_secret:
 // depends on.
 
 #ifdef IDENTITY
-// identity: on both ends (Hermetic.Transport.TLS issued/2, own/1): each
-// shows a certificate from Hermetic.Authority; the client takes the
+// identity: on both ends (Tether.Transport.TLS issued/2, own/1): each
+// shows a certificate from Tether.Authority; the client takes the
 // server's only if the root signed it, its EKU is serverAuth and it was
 // issued to the name the client means (server:, issued_for/3); the
 // listener demands one (fail_if_no_peer_cert) with EKU clientAuth. The
@@ -265,7 +265,7 @@ rule TLS_adv_to_server:
 
 #ifdef TLS & NOVERIFY & not IDENTITY
 // The client does not check the certificate against the name it dialed
-// (Hermetic leaves verify: to the caller's ssl options), or instances
+// (Tether leaves verify: to the caller's ssl options), or instances
 // share one certificate: a redirected dial reaches another honest server.
 rule TLS_misdirected:
   [ Fr(~b) ] --[ TLSHonest(~b, $C, $S2) ]-> [ CEnd(~b, $C, $S), SEnd(~b, $S2) ]
@@ -406,7 +406,7 @@ rule C_welcome_older_r6:
 #endif
 
 // {:ready, bytes, mac} with proven(:ready) and windowed/1. Up at once,
-// and :here is the first frame the client sends (Hermetic.Peer.Core's
+// and :here is the first frame the client sends (Tether.Peer.Core's
 // here/1).
 rule C_ready:
   [ CProof(b, C, S, k, T, wc),
@@ -553,7 +553,7 @@ rule S_ready:
     SArriving(b, S, k, T), SLive(b, S, k, T) ]
 
 // Arriving: ready is sent, and the connection is in no registry until
-// the client's :here is read (Hermetic.Peer.Core, {:data, :here} then
+// the client's :here is read (Tether.Peer.Core, {:data, :here} then
 // :register). -D=NOHERE is a control only: the server registers once it
 // has sent ready, as revision 3 did, to show here_before_register fails:
 // a handshake its client gave up on registers, and evicts whoever holds
@@ -606,7 +606,7 @@ rule S_refuse_replaced:
 // have to go through :here, which over TCP anyone can write. The server sends
 // replaced_frame/2, {:replaced, mac(:replaced, T, "")} with T from that
 // connection's handshake; the client stops for good only if replaced?/3
-// holds (Hermetic.Peer's arrived({:replaced, mac}, _)). A bare or bad frame
+// holds (Tether.Peer's arrived({:replaced, mac}, _)). A bare or bad frame
 // closes the connection and the client dials again: no event here. "" is
 // 'empty'.
 #ifdef OLDLIVE

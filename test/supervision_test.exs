@@ -1,7 +1,7 @@
-defmodule Hermetic.SupervisionTest.Handler do
+defmodule Tether.SupervisionTest.Handler do
   @moduledoc false
   # What the listeners here answer with: the protocol "supervision".
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:ping, _peer), do: :pong
@@ -13,25 +13,25 @@ defmodule Hermetic.SupervisionTest.Handler do
     do: Process.sleep(ms)
 end
 
-defmodule Hermetic.SupervisionTest do
+defmodule Tether.SupervisionTest do
   @moduledoc """
-  Supervision is the front door: `{Hermetic.Listener, opts}` and
-  `{Hermetic.Client, opts}` in an application's children, each found by
+  Supervision is the front door: `{Tether.Listener, opts}` and
+  `{Tether.Client, opts}` in an application's children, each found by
   its `name:`, an atom or `{:via, ...}`, started again by its supervisor
   when it dies. A child spec is plain data: it keeps its id, name and
   restart, refuses a bad option as it is built, and starts again after
-  `:hermetic` restarts or Hermetic's own modules are loaded anew.
+  `:tether` restarts or Tether's own modules are loaded anew.
   """
-  # Fixed registered names, an Application.stop(:hermetic), and Hermetic's
+  # Fixed registered names, an Application.stop(:tether), and Tether's
   # own modules loaded again under every other test: nothing else may run.
   use ExUnit.Case, async: false
 
   @moduletag :capture_log
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.SupervisionTest.Handler
-  alias Hermetic.Test.Greeter
+  alias Tether.SupervisionTest.Handler
+  alias Tether.Test.Greeter
 
   @secret String.duplicate("s", 32)
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {10, 50}]
@@ -72,8 +72,8 @@ defmodule Hermetic.SupervisionTest do
         {Supervisor, :start_link,
          [
            [
-             {Hermetic.Listener, listener(name: listener_name, address: at)},
-             {Hermetic.Client, client(name: client_name, address: at)}
+             {Tether.Listener, listener(name: listener_name, address: at)},
+             {Tether.Client, client(name: client_name, address: at)}
            ],
            [strategy: :rest_for_one]
          ]}
@@ -99,14 +99,14 @@ defmodule Hermetic.SupervisionTest do
 
   # A listener and a client over TCP, each stopped when the test ends.
   defp tcp_listen do
-    {:ok, l} = Hermetic.Test.Listening.start(server(transport: :tcp, port: 0))
+    {:ok, l} = Tether.Test.Listening.start(server(transport: :tcp, port: 0))
     on_exit(fn -> halt(l) end)
     l
   end
 
   defp tcp_connect(l) do
     {:ok, c} =
-      Hermetic.connect(dialer(transport: :tcp, host: "127.0.0.1", port: Hermetic.address(l)))
+      Tether.connect(dialer(transport: :tcp, host: "127.0.0.1", port: Tether.address(l)))
 
     Process.unlink(c)
     on_exit(fn -> halt(c) end)
@@ -124,16 +124,16 @@ defmodule Hermetic.SupervisionTest do
       sup = tree(:supervision_hq, :supervision_shop)
 
       assert [
-               {Hermetic.Client, client, :worker, _},
-               {Hermetic.Listener, listener, :supervisor, _}
+               {Tether.Client, client, :worker, _},
+               {Tether.Listener, listener, :supervisor, _}
              ] =
                Supervisor.which_children(sup)
 
       assert Process.whereis(:supervision_hq) == listener
       assert Process.whereis(:supervision_shop) == client
       assert eventually(fn -> up?(:supervision_shop) end, 3_000)
-      assert {:ok, {:you, "shop", :paid}} = Hermetic.call(:supervision_shop, :me)
-      assert eventually(fn -> match?([{"shop", _}], Hermetic.peers(:supervision_hq)) end, 3_000)
+      assert {:ok, {:you, "shop", :paid}} = Tether.call(:supervision_shop, :me)
+      assert eventually(fn -> match?([{"shop", _}], Tether.peers(:supervision_hq)) end, 3_000)
     end
 
     test "and by {:via, Registry, ...}" do
@@ -146,10 +146,10 @@ defmodule Hermetic.SupervisionTest do
       assert [{listener, _}] = Registry.lookup(registry, :hq)
       assert [{client, _}] = Registry.lookup(registry, :shop)
       assert eventually(fn -> up?(shop) end, 3_000)
-      assert {:ok, {:you, "shop", :paid}} = Hermetic.call(shop, :me)
-      assert Hermetic.address(hq) == Hermetic.address(listener)
-      assert eventually(fn -> match?([{"shop", _}], Hermetic.peers(hq)) end, 3_000)
-      assert :ok = Hermetic.sync(shop)
+      assert {:ok, {:you, "shop", :paid}} = Tether.call(shop, :me)
+      assert Tether.address(hq) == Tether.address(listener)
+      assert eventually(fn -> match?([{"shop", _}], Tether.peers(hq)) end, 3_000)
+      assert :ok = Tether.sync(shop)
       assert up?(client)
     end
 
@@ -173,26 +173,26 @@ defmodule Hermetic.SupervisionTest do
 
   describe "child specs" do
     test "the child specs: ids, restart, and a bad option refused as the spec is built" do
-      spec = Hermetic.Client.child_spec(client(address: :x))
+      spec = Tether.Client.child_spec(client(address: :x))
 
       assert %{
-               id: Hermetic.Client,
+               id: Tether.Client,
                restart: :transient,
-               start: {Hermetic.Client, :start_link, [_]}
+               start: {Tether.Client, :start_link, [_]}
              } =
                spec
 
-      assert Hermetic.Client.child_spec(client(address: :x, id: :mine)).id == :mine
+      assert Tether.Client.child_spec(client(address: :x, id: :mine)).id == :mine
 
-      spec = Hermetic.Listener.child_spec(listener(address: :x))
-      assert %{id: Hermetic.Listener, type: :supervisor} = spec
+      spec = Tether.Listener.child_spec(listener(address: :x))
+      assert %{id: Tether.Listener, type: :supervisor} = spec
 
       assert_raise ArgumentError, ~r/secert:.*secret:/, fn ->
-        Supervisor.child_spec({Hermetic.Client, client(address: :x, secert: @secret)}, [])
+        Supervisor.child_spec({Tether.Client, client(address: :x, secert: @secret)}, [])
       end
 
       assert_raise ArgumentError, ~r/backoff_ms: is not an option of a listener/, fn ->
-        Supervisor.child_spec({Hermetic.Listener, listener(address: :x, backoff_ms: {1, 2})}, [])
+        Supervisor.child_spec({Tether.Listener, listener(address: :x, backoff_ms: {1, 2})}, [])
       end
     end
 
@@ -203,7 +203,7 @@ defmodule Hermetic.SupervisionTest do
 
       spec =
         Supervisor.child_spec(
-          {Hermetic.Listener, server(transport: :memory, address: at, name: name)},
+          {Tether.Listener, server(transport: :memory, address: at, name: name)},
           id: :mine
         )
 
@@ -221,33 +221,31 @@ defmodule Hermetic.SupervisionTest do
              )
 
       {:ok, c} =
-        Hermetic.Peer.start_link(
-          dialer(transport: :memory, address: at, name: :supervision_client)
-        )
+        Tether.Peer.start_link(dialer(transport: :memory, address: at, name: :supervision_client))
 
       assert Process.whereis(:supervision_client) == c
       assert eventually(fn -> up?(c) end, 2_000)
       GenServer.stop(c)
 
       # A peer's spec: transient, and an :id given in opts is its id.
-      peer_spec = Hermetic.Peer.child_spec(dialer(transport: :memory, address: at, id: :p))
+      peer_spec = Tether.Peer.child_spec(dialer(transport: :memory, address: at, id: :p))
       assert peer_spec.id == :p and peer_spec.restart == :transient
       assert {:ok, _} = Supervisor.start_child(sup, peer_spec)
       Supervisor.stop(sup)
     end
 
-    # A hot code upgrade (a release upgrade, or recompiling Hermetic in a
-    # running node) changes Hermetic.Listener and purges the old version.
+    # A hot code upgrade (a release upgrade, or recompiling Tether in a
+    # running node) changes Tether.Listener and purges the old version.
     # A child spec that held a fun of the old module would raise
     # BadFunctionError on every restart, until its supervisor gave up. The
-    # child spec is the options as given, plain data, and nothing Hermetic
+    # child spec is the options as given, plain data, and nothing Tether
     # keeps is a fun, so the listener starts again on the new code.
-    test "survive a hot upgrade of Hermetic.Listener" do
+    test "survive a hot upgrade of Tether.Listener" do
       Process.flag(:trap_exit, true)
 
       {:ok, sup} =
         Supervisor.start_link(
-          [{Hermetic.Listener, server(transport: :memory, address: address())}],
+          [{Tether.Listener, server(transport: :memory, address: address())}],
           strategy: :one_for_one
         )
 
@@ -257,14 +255,14 @@ defmodule Hermetic.SupervisionTest do
             %{
               id: :plain,
               start:
-                {Hermetic.Listener, :start_link, [server(transport: :memory, address: address())]},
+                {Tether.Listener, :start_link, [server(transport: :memory, address: address())]},
               type: :supervisor
             }
           ],
           strategy: :one_for_one
         )
 
-      source = File.read!(Path.expand("../lib/hermetic/listener.ex", __DIR__))
+      source = File.read!(Path.expand("../lib/tether/listener.ex", __DIR__))
 
       upgraded =
         String.replace_suffix(
@@ -278,7 +276,7 @@ defmodule Hermetic.SupervisionTest do
       try do
         Code.put_compiler_option(:ignore_module_conflict, true)
         Code.compile_string(upgraded, "listener_upgraded.ex")
-        :code.purge(Hermetic.Listener)
+        :code.purge(Tether.Listener)
         # Time for a supervisor whose restarts fail to run out of its
         # restart intensity and give up: what this test proves doesn't happen.
         Process.sleep(300)
@@ -294,7 +292,7 @@ defmodule Hermetic.SupervisionTest do
         assert plain_ok, "even a child spec of data didn't survive; the test is wrong"
         assert listener_ok, "the supervisor holding the listener's child spec gave up"
       after
-        Code.compile_string(source, Path.expand("../lib/hermetic/listener.ex", __DIR__))
+        Code.compile_string(source, Path.expand("../lib/tether/listener.ex", __DIR__))
         Code.put_compiler_option(:ignore_module_conflict, conflicts)
         if Process.alive?(sup), do: Supervisor.stop(sup)
         if Process.alive?(plain), do: Supervisor.stop(plain)
@@ -302,24 +300,24 @@ defmodule Hermetic.SupervisionTest do
     end
 
     # A child spec once held the options encrypted under a key made each
-    # time :hermetic started: a spec built before a restart of :hermetic
+    # time :tether started: a spec built before a restart of :tether
     # could no longer start, and took its supervisor down. A child spec
     # holds the options as given now, which start the same after any
     # restart.
-    test "a listener started before :hermetic restarts can still be restarted by its supervisor" do
+    test "a listener started before :tether restarts can still be restarted by its supervisor" do
       Process.flag(:trap_exit, true)
 
       {:ok, sup} =
         Supervisor.start_link(
-          [{Hermetic.Listener, server(transport: :tcp, anyone: true, port: 0)}],
+          [{Tether.Listener, server(transport: :tcp, anyone: true, port: 0)}],
           strategy: :one_for_one,
           max_restarts: 3
         )
 
       [{_, l, _, _}] = Supervisor.which_children(sup)
 
-      :ok = Application.stop(:hermetic)
-      {:ok, _} = Application.ensure_all_started(:hermetic)
+      :ok = Application.stop(:tether)
+      {:ok, _} = Application.ensure_all_started(:tether)
 
       Process.exit(l, :kill)
 
@@ -335,7 +333,7 @@ defmodule Hermetic.SupervisionTest do
       if Process.alive?(sup), do: Supervisor.stop(sup)
 
       assert restarted,
-             "after :hermetic restarted, the supervisor couldn't start the listener again " <>
+             "after :tether restarted, the supervisor couldn't start the listener again " <>
                "(supervisor alive: #{Process.alive?(sup)})"
     end
   end
@@ -345,20 +343,20 @@ defmodule Hermetic.SupervisionTest do
       l = tcp_listen()
       c = tcp_connect(l)
       # Its server peer is the listener's once it has read the client's :here.
-      [{"c", server}] = Hermetic.Test.Listening.peers(l)
+      [{"c", server}] = Tether.Test.Listening.peers(l)
       # A peer's inbox, writer and supervisor are its own processes, which
       # no public function names: read from its state.
       %{inbox: inbox, writer: writer, supervisor: supervisor} = :sys.get_state(server)
       client_supervisor = :sys.get_state(c).supervisor
-      c_ref = Hermetic.watch(c)
-      assert_receive {:hermetic, ^c_ref, :up}
+      c_ref = Tether.watch(c)
+      assert_receive {:tether, ^c_ref, :up}
 
       for module <- [
-            Hermetic.Peer,
-            Hermetic.Peer.Inbox,
-            Hermetic.Peer.Writer,
-            Hermetic.Peer.Supervisor,
-            Hermetic.Listener.Acceptor
+            Tether.Peer,
+            Tether.Peer.Inbox,
+            Tether.Peer.Writer,
+            Tether.Peer.Supervisor,
+            Tether.Listener.Acceptor
           ] do
         {^module, bin, file} = :code.get_object_code(module)
 
@@ -377,10 +375,10 @@ defmodule Hermetic.SupervisionTest do
       assert Process.alive?(client_supervisor)
       assert Process.alive?(server)
       assert Process.alive?(l)
-      refute_received {:hermetic, ^c_ref, :down}
-      assert {:ok, :pong} = Hermetic.call(c, :ping)
-      assert :ok = Hermetic.cast(c, {:slow, 0})
-      assert :ok = Hermetic.sync(c)
+      refute_received {:tether, ^c_ref, :down}
+      assert {:ok, :pong} = Tether.call(c, :ping)
+      assert :ok = Tether.cast(c, {:slow, 0})
+      assert :ok = Tether.sync(c)
 
       # And the listener still accepts.
       tcp_connect(l)

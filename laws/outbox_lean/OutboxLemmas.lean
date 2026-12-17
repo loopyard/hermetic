@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.OutboxLawsTest
+public import Elixir.Tether.OutboxLawsTest
 
 /-! Lemmas for the laws in `outbox_laws_test.exs`. `WF es q w l` says a map's
 entries `es` hold a well-formed outbox: queued `q`, written `w`, limit `l`,
@@ -11,7 +11,7 @@ integers with `0 ≤ w ≤ q` and `0 < l` (other keys allowed). -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.OutboxLawsTest
+namespace Elixir.Tether.OutboxLawsTest
 open Lynx
 
 def WF (es : List (Term × Term)) (q w l : Int) : Prop :=
@@ -73,9 +73,9 @@ theorem outbox_true {es : List (Term × Term)} {q w l : Int} (T : WF es q w l) :
   simp [«outbox?/1», Term.getMapKeys_map, lq, lw, ll, g1, g2, g3, Term.true]
 
 theorem pending_of {es : List (Term × Term)} {q w l : Int} (T : WF es q w l) :
-    Elixir.Hermetic.Outbox.«pending/1» (.map es) = .ok (.integer (q - w)) := by
+    Elixir.Tether.Outbox.«pending/1» (.map es) = .ok (.integer (q - w)) := by
   obtain ⟨lq, lw, ll, -⟩ := T
-  simp [Elixir.Hermetic.Outbox.«pending/1», Term.getMapKeys_map, lq, lw]
+  simp [Elixir.Tether.Outbox.«pending/1», Term.getMapKeys_map, lq, lw]
 
 theorem lim_of {es : List (Term × Term)} {q w l : Int} (T : WF es q w l) :
     «lim/1» (.map es) = .ok (.integer l) := by
@@ -91,7 +91,7 @@ theorem t_new_empty (limit : Term)
   have T : WF [(Term.atom "queued", Term.integer 0), (Term.atom "written", Term.integer 0),
       (Term.atom "limit", Term.integer l)] 0 0 l := by
     refine ⟨?_, ?_, ?_, Int.le_refl _, Int.le_refl _, g⟩ <;> simp [Term.mapLookup] <;> decide
-  simp [«new_empty:ensures/1», Elixir.Hermetic.Outbox.«new/1», g, «new_ok?/2», outbox_true T,
+  simp [«new_empty:ensures/1», Elixir.Tether.Outbox.«new/1», g, «new_ok?/2», outbox_true T,
     pending_of T, lim_of T, Term.true]
 
 theorem t_over_exact (o : Term) (co : Term.Canonical o)
@@ -100,7 +100,7 @@ theorem t_over_exact (o : Term) (co : Term.Canonical o)
   obtain ⟨es, q, w, l, rfl, T⟩ := outbox_shape o requires
   have T0 := T
   obtain ⟨lq, lw, ll, -⟩ := T0
-  simp [«over_exact:ensures/1», Elixir.Hermetic.Outbox.«over?/1», Term.getMapKeys_map, ll, pending_of T,
+  simp [«over_exact:ensures/1», Elixir.Tether.Outbox.«over?/1», Term.getMapKeys_map, ll, pending_of T,
     «over_ok?/2», lim_of T]
 
 theorem upd {es : List (Term × Term)} {k v : Term} (x : Term) (h : Term.mapLookup es k = some v) :
@@ -119,10 +119,10 @@ theorem wf_written {es : List (Term × Term)} {q w l : Int} (T : WF es q w l) (b
   refine ⟨?_, ?_, ?_, by omega, by omega, g3⟩ <;> simp [lq, lw, ll] <;> decide
 
 theorem queued_eq {es : List (Term × Term)} {q w l : Int} (T : WF es q w l) (b : Int) (hb : 0 ≤ b) :
-    Elixir.Hermetic.Outbox.«queued/2» (.map es) (.integer b) =
+    Elixir.Tether.Outbox.«queued/2» (.map es) (.integer b) =
       .ok (.map (Term.mapPut (.atom "queued") (.integer (q + b)) es)) := by
   obtain ⟨lq, lw, ll, -⟩ := T
-  simp [Elixir.Hermetic.Outbox.«queued/2», Term.getMapKeys_single, lq, hb, upd _ lq]
+  simp [Elixir.Tether.Outbox.«queued/2», Term.getMapKeys_single, lq, hb, upd _ lq]
 
 theorem t_queued_grows (o bytes : Term) (co : Term.Canonical o)
     (requires : «queued_grows:requires/2» o bytes = .ok Term.true) :
@@ -148,14 +148,14 @@ theorem t_written_exact (o bytes : Term) (co : Term.Canonical o)
     by_cases fit : 0 ≤ b ∧ b ≤ q - w
     · obtain ⟨h1, h2⟩ := fit
       have T' := wf_written T b h1 h2
-      simp [«written_exact:ensures/2», «written_safe?/2», Elixir.Hermetic.Outbox.«written/2»,
+      simp [«written_exact:ensures/2», «written_safe?/2», Elixir.Tether.Outbox.«written/2»,
         Term.getMapKeys_single, lw, h1, h2, Erlang.erlang.«map_get/2», lq,
         upd _ lw, «fits?/2», pending_of T, pending_of T', outbox_true T', lim_of T, lim_of T', Term.true]
       have e : q - (w + b) = q - w - b := by omega
       simp [e, Except.tryWith]
     · have hf : «fits?/2» (.map es) (.integer b) = .ok Term.false := by
         by_cases h1 : 0 ≤ b <;> simp [«fits?/2», h1, pending_of T, Term.true, Term.false] <;> omega
-      simp [«written_exact:ensures/2», «written_safe?/2», Elixir.Hermetic.Outbox.«written/2»,
+      simp [«written_exact:ensures/2», «written_safe?/2», Elixir.Tether.Outbox.«written/2»,
         Term.getMapKeys_single, lw, Erlang.erlang.«map_get/2», lq, hf, Except.tryWith]
       by_cases h1 : 0 ≤ b
       · have h2 : ¬ b ≤ q - w := fun h2 => fit ⟨h1, h2⟩
@@ -167,17 +167,17 @@ theorem t_written_exact (o bytes : Term) (co : Term.Canonical o)
       cases bytes <;> simp_all [Erlang.erlang.«is_integer/1», Term.false]
     have hf : «fits?/2» (.map es) bytes = .ok Term.false := by
       simp [«fits?/2», hi, Term.false]
-    simp [«written_exact:ensures/2», «written_safe?/2», Elixir.Hermetic.Outbox.«written/2»,
+    simp [«written_exact:ensures/2», «written_safe?/2», Elixir.Tether.Outbox.«written/2»,
       Term.getMapKeys_single, lw, hi, hf, Except.tryWith, Lynx.Exception.classTerm, Lynx.Exception.reason,
       Term.true, Term.false, Erlang.erlang.«not/1»]
 
 theorem room_eq {es : List (Term × Term)} {q w l : Int} (T : WF es q w l) (b : Int) :
-    Elixir.Hermetic.Outbox.«room?/2» (.map es) (.integer b) =
+    Elixir.Tether.Outbox.«room?/2» (.map es) (.integer b) =
       .ok (if (q - w = 0 ∧ b ≤ 2 * l) ∨ q - w + b ≤ l then Term.true else Term.false) := by
   have T0 := T
   obtain ⟨lq, lw, ll, -⟩ := T0
   by_cases h0 : q - w = 0 <;> by_cases h2 : b ≤ 2 * l <;> by_cases h1 : q - w + b ≤ l <;>
-    simp [Elixir.Hermetic.Outbox.«room?/2», Term.getMapKeys_single, ll, pending_of T, h0, h1, h2,
+    simp [Elixir.Tether.Outbox.«room?/2», Term.getMapKeys_single, ll, pending_of T, h0, h1, h2,
       Term.true, Term.false]
 
 theorem t_room_bound (o bytes : Term) (co : Term.Canonical o)
@@ -220,7 +220,7 @@ theorem t_room_never_over (o bytes : Term) (co : Term.Canonical o)
     · exact h
     · simp [room_eq T, h, Term.true, Term.false] at hr
   have h1 : ¬ 2 * l < q - w + b := by omega
-  simp [«room_never_over:ensures/2», queued_eq T b hb, Elixir.Hermetic.Outbox.«over?/1»,
+  simp [«room_never_over:ensures/2», queued_eq T b hb, Elixir.Tether.Outbox.«over?/1»,
     Term.getMapKeys_single, ll', pending_of T', e1, h1, Term.true, Term.false]
 
-end Elixir.Hermetic.OutboxLawsTest
+end Elixir.Tether.OutboxLawsTest

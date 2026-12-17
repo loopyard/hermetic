@@ -1,6 +1,6 @@
-defmodule Hermetic.TelemetryTest.Handler do
+defmodule Tether.TelemetryTest.Handler do
   @moduledoc false
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:echo, n}, _peer) when n in 0..100, do: {:echoed, n}
@@ -18,32 +18,32 @@ defmodule Hermetic.TelemetryTest.Handler do
   def handle_cast(:crash, _peer), do: raise("crash")
 end
 
-defmodule Hermetic.TelemetryTest do
+defmodule Tether.TelemetryTest do
   @moduledoc """
-  What Hermetic tells `:telemetry`: a connection's up and down, its
+  What Tether tells `:telemetry`: a connection's up and down, its
   stats at each heartbeat, a call's start and stop on the caller's side,
   a handler's span on the side that runs it, a refusal and a `:busy`.
-  Each event's measurements and metadata are as `Hermetic.Telemetry`
+  Each event's measurements and metadata are as `Tether.Telemetry`
   says.
   """
   # Each test hears only the events of protocols named for this file.
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.TelemetryTest.Handler
-  alias Hermetic.Test.{Greeter, ServerHandler, Wire}
+  alias Tether.TelemetryTest.Handler
+  alias Tether.Test.{Greeter, ServerHandler, Wire}
 
   @moduletag :capture_log
 
   @name "telemetry_test"
 
   @events [
-    [:hermetic, :call, :start],
-    [:hermetic, :call, :stop],
-    [:hermetic, :handler, :start],
-    [:hermetic, :handler, :stop],
-    [:hermetic, :handler, :exception]
+    [:tether, :call, :start],
+    [:tether, :call, :stop],
+    [:tether, :handler, :start],
+    [:tether, :handler, :stop],
+    [:tether, :handler, :exception]
   ]
 
   setup do
@@ -73,7 +73,7 @@ defmodule Hermetic.TelemetryTest do
     test = self()
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         opts ++
           [
             protocol: name,
@@ -84,26 +84,26 @@ defmodule Hermetic.TelemetryTest do
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(listener) end)
+    on_exit(fn -> Tether.stop(listener) end)
     listener
   end
 
   # A client of `name`, dialed and not waited for.
   defp dial(listener, name, opts) do
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         opts ++
           [
             protocol: name,
             transport: :tcp,
             anyone: true,
             host: "127.0.0.1",
-            port: Hermetic.address(listener),
+            port: Tether.address(listener),
             backoff_ms: {10, 30}
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(client) end)
+    on_exit(fn -> Tether.stop(client) end)
     client
   end
 
@@ -112,9 +112,9 @@ defmodule Hermetic.TelemetryTest do
   test "a call is a start and a stop on the caller's side, joined, with its duration", %{
     client: c
   } do
-    assert {:ok, {:echoed, 7}} = Hermetic.call(c, {:echo, 7})
+    assert {:ok, {:echoed, 7}} = Tether.call(c, {:echo, 7})
 
-    assert_receive {:event, [:hermetic, :call, :start], start, start_meta}
+    assert_receive {:event, [:tether, :call, :start], start, start_meta}
     assert %{monotonic_time: t0, system_time: wall} = start
     assert is_integer(t0) and is_integer(wall)
 
@@ -131,7 +131,7 @@ defmodule Hermetic.TelemetryTest do
     assert {pid, ref} = context
     assert is_pid(pid) and is_integer(ref)
 
-    assert_receive {:event, [:hermetic, :call, :stop], stop, stop_meta}
+    assert_receive {:event, [:tether, :call, :stop], stop, stop_meta}
     assert %{monotonic_time: t1, duration: duration} = stop
     assert duration == t1 - t0 and duration >= 0
 
@@ -144,22 +144,22 @@ defmodule Hermetic.TelemetryTest do
   end
 
   test "a call that fails stops with the error its caller was given", %{client: c} do
-    assert {:error, :raised} = Hermetic.call(c, :boom)
-    assert_receive {:event, [:hermetic, :call, :start], _, %{message: :boom}}
-    assert_receive {:event, [:hermetic, :call, :stop], _, %{message: :boom, result: :raised}}
+    assert {:error, :raised} = Tether.call(c, :boom)
+    assert_receive {:event, [:tether, :call, :start], _, %{message: :boom}}
+    assert_receive {:event, [:tether, :call, :stop], _, %{message: :boom, result: :raised}}
   end
 
   test "a call whose caller goes stops as :caller_gone", %{client: c} do
-    caller = spawn(fn -> Hermetic.call(c, :hold, 60_000) end)
+    caller = spawn(fn -> Tether.call(c, :hold, 60_000) end)
     assert_receive {:holding, _handler}, 2_000
     ref = Process.monitor(caller)
     Process.exit(caller, :kill)
     assert_receive {:DOWN, ^ref, :process, ^caller, :killed}
 
-    assert_receive {:event, [:hermetic, :call, :start], _, %{message: :hold} = meta}
+    assert_receive {:event, [:tether, :call, :start], _, %{message: :hold} = meta}
     context = meta.telemetry_span_context
 
-    assert_receive {:event, [:hermetic, :call, :stop], %{duration: duration},
+    assert_receive {:event, [:tether, :call, :stop], %{duration: duration},
                     %{message: :hold, result: :caller_gone, telemetry_span_context: ^context}},
                    2_000
 
@@ -167,9 +167,9 @@ defmodule Hermetic.TelemetryTest do
   end
 
   test "a call's handler is a span on the side that runs it", %{client: c} do
-    assert {:ok, {:echoed, 3}} = Hermetic.call(c, {:echo, 3})
+    assert {:ok, {:echoed, 3}} = Tether.call(c, {:echo, 3})
 
-    assert_receive {:event, [:hermetic, :handler, :start], %{monotonic_time: _, system_time: _},
+    assert_receive {:event, [:tether, :handler, :start], %{monotonic_time: _, system_time: _},
                     meta}
 
     assert %{
@@ -181,8 +181,7 @@ defmodule Hermetic.TelemetryTest do
              telemetry_span_context: context
            } = meta
 
-    assert_receive {:event, [:hermetic, :handler, :stop],
-                    %{monotonic_time: _, duration: duration},
+    assert_receive {:event, [:tether, :handler, :stop], %{monotonic_time: _, duration: duration},
                     %{what: :call, message: :echo, telemetry_span_context: ^context}}
 
     assert duration >= 0
@@ -190,9 +189,9 @@ defmodule Hermetic.TelemetryTest do
 
   test "a call's handler that raises is an exception event, and its caller is told :raised",
        %{client: c} do
-    assert {:error, :raised} = Hermetic.call(c, :boom)
+    assert {:error, :raised} = Tether.call(c, :boom)
 
-    assert_receive {:event, [:hermetic, :handler, :exception], %{duration: duration},
+    assert_receive {:event, [:tether, :handler, :exception], %{duration: duration},
                     %{
                       role: :server,
                       what: :call,
@@ -203,24 +202,24 @@ defmodule Hermetic.TelemetryTest do
                     }}
 
     assert duration >= 0
-    refute_received {:event, [:hermetic, :handler, :stop], _, %{message: :boom}}
+    refute_received {:event, [:tether, :handler, :stop], _, %{message: :boom}}
   end
 
   test "a cast's handler is a span too, and one that raises an exception event", %{client: c} do
-    :ok = Hermetic.cast(c, {:note, 5})
+    :ok = Tether.cast(c, {:note, 5})
     assert_receive {:noted, 5}
 
-    assert_receive {:event, [:hermetic, :handler, :start], _,
+    assert_receive {:event, [:tether, :handler, :start], _,
                     %{role: :server, id: "t", what: :cast, message: :note} = meta}
 
     context = meta.telemetry_span_context
 
-    assert_receive {:event, [:hermetic, :handler, :stop], %{duration: _},
+    assert_receive {:event, [:tether, :handler, :stop], %{duration: _},
                     %{what: :cast, message: :note, telemetry_span_context: ^context}}
 
-    :ok = Hermetic.cast(c, :crash)
+    :ok = Tether.cast(c, :crash)
 
-    assert_receive {:event, [:hermetic, :handler, :exception], %{duration: _},
+    assert_receive {:event, [:tether, :handler, :exception], %{duration: _},
                     %{what: :cast, message: :crash, kind: :error, reason: %RuntimeError{}}}
   end
 
@@ -228,43 +227,43 @@ defmodule Hermetic.TelemetryTest do
     name = "telemetry_test.reports"
 
     attach(
-      [[:hermetic, :connection, :up], [:hermetic, :call, :stop], [:hermetic, :refused]],
+      [[:tether, :connection, :up], [:tether, :call, :stop], [:tether, :refused]],
       name
     )
 
     listener = listen(name, handler: ServerHandler)
     peer = connect(listener, name, [])
-    assert_receive {:event, [:hermetic, :connection, :up], _, %{role: :client, version: 1}}
+    assert_receive {:event, [:tether, :connection, :up], _, %{role: :client, version: 1}}
 
-    {:ok, _} = Hermetic.call(peer, {:grant, "a"})
+    {:ok, _} = Tether.call(peer, {:grant, "a"})
 
-    assert_receive {:event, [:hermetic, :call, :stop], %{duration: d},
+    assert_receive {:event, [:tether, :call, :stop], %{duration: d},
                     %{message: :grant, result: :ok}}
                    when is_integer(d)
 
-    {s, _} = Wire.handshake(Hermetic.address(listener), protocol: name)
+    {s, _} = Wire.handshake(Tether.address(listener), protocol: name)
     :ok = Wire.send_term(s, {:call, 0, {:launch, 1}, nil})
 
-    assert_receive {:event, [:hermetic, :refused], %{count: 1}, %{what: :call, role: :server}}
+    assert_receive {:event, [:tether, :refused], %{count: 1}, %{what: :call, role: :server}}
   end
 
   test "every :up is followed by a :down, including when the peer is stopped" do
     name = "telemetry_test.up_down"
-    attach([[:hermetic, :connection, :up], [:hermetic, :connection, :down]], name)
+    attach([[:tether, :connection, :up], [:tether, :connection, :down]], name)
 
     listener = listen(name, handler: Handler)
     client = dial(listener, name, hello: %{id: "c"})
-    assert_receive {:event, [:hermetic, :connection, :up], _, %{role: :client}}, 1_000
+    assert_receive {:event, [:tether, :connection, :up], _, %{role: :client}}, 1_000
 
-    Hermetic.stop(client)
-    assert_receive {:event, [:hermetic, :connection, :down], _, %{role: :client}}, 1_000
+    Tether.stop(client)
+    assert_receive {:event, [:tether, :connection, :down], _, %{role: :client}}, 1_000
   end
 
   test "each connection says how it is at every heartbeat, and :telemetry hears a :busy" do
     # A protocol of this test's own: :telemetry hears every connection
     # in the suite, and the name it gives is the protocol's.
     mine = "greeting-stats"
-    attach([[:hermetic, :connection, :stats], [:hermetic, :busy]], mine)
+    attach([[:tether, :connection, :stats], [:tether, :busy]], mine)
 
     test = self()
 
@@ -280,8 +279,7 @@ defmodule Hermetic.TelemetryTest do
     client = connect(listener, mine, hello: %{id: "a"}, heartbeat_ms: 50, dead_after_ms: 2_000)
 
     # The next heartbeat's, however long a loaded machine takes to beat.
-    assert_receive {:event, [:hermetic, :connection, :stats], stats,
-                    %{role: :client, name: ^mine}},
+    assert_receive {:event, [:tether, :connection, :stats], stats, %{role: :client, name: ^mine}},
                    5_000
 
     assert %{pending: 0, send_queue: _, quiet_ms: _, bytes_in: _} = stats
@@ -289,10 +287,10 @@ defmodule Hermetic.TelemetryTest do
 
     # The server holds one cast at a time and the first is slow: the
     # second is turned away here, and said so.
-    assert :ok = Hermetic.cast(client, {:shout, "slow"})
-    assert {:error, :busy} = Hermetic.cast(client, {:shout, "again"})
+    assert :ok = Tether.cast(client, {:shout, "slow"})
+    assert {:error, :busy} = Tether.cast(client, {:shout, "again"})
 
-    assert_receive {:event, [:hermetic, :busy], %{count: 1},
+    assert_receive {:event, [:tether, :busy], %{count: 1},
                     %{what: :cast, limit: :cast_window, role: :client, name: ^mine}}
   end
 end

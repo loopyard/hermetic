@@ -1,4 +1,4 @@
-defmodule Hermetic.LocalTest do
+defmodule Tether.LocalTest do
   @moduledoc """
   Two programs on one machine talking over a Unix socket (`transport:
   :local`). The socket lives in a folder only its owner can open, so it
@@ -11,10 +11,10 @@ defmodule Hermetic.LocalTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.{Greeter, Listening}
-  alias Hermetic.Transport
+  alias Tether.Test.{Greeter, Listening}
+  alias Tether.Transport
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -42,9 +42,9 @@ defmodule Hermetic.LocalTest do
     )
   end
 
-  defp listen(opts), do: start_supervised({Hermetic.Listener, server(opts)}, id: make_ref())
+  defp listen(opts), do: start_supervised({Tether.Listener, server(opts)}, id: make_ref())
 
-  defp dial(opts), do: start_supervised!({Hermetic.Peer, client(opts)}, id: make_ref())
+  defp dial(opts), do: start_supervised!({Tether.Peer, client(opts)}, id: make_ref())
 
   defp reachable?(path) do
     case :gen_tcp.connect({:local, path}, 0, [], 200) do
@@ -76,17 +76,17 @@ defmodule Hermetic.LocalTest do
 
   describe "a Unix socket" do
     test "carries calls between two programs on one machine" do
-      path = Path.join(private_dir(), "hermetic.sock")
+      path = Path.join(private_dir(), "tether.sock")
       {:ok, listener} = listen(transport: :local, path: path)
-      assert Hermetic.address(listener) == path
+      assert Tether.address(listener) == path
 
       peer = dial(transport: :local, path: path)
       assert eventually(fn -> up?(peer) end, 2_000)
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(peer, :me)
     end
 
     test "is only its owner's, and goes when its listener does" do
-      path = Path.join(private_dir(), "hermetic.sock")
+      path = Path.join(private_dir(), "tether.sock")
       {:ok, listener} = listen(transport: :local, path: path)
       assert {:ok, %{mode: mode}} = File.stat(path)
       assert Bitwise.band(mode, 0o077) == 0
@@ -100,7 +100,7 @@ defmodule Hermetic.LocalTest do
       File.chmod!(dir, 0o755)
 
       assert {:error, {{:not_private, ^dir, _}, _}} =
-               listen(transport: :local, path: Path.join(dir, "hermetic.sock"))
+               listen(transport: :local, path: Path.join(dir, "tether.sock"))
     end
 
     test "ifaddr: in socket: can't move a :local listener out of its private folder" do
@@ -114,7 +114,7 @@ defmodule Hermetic.LocalTest do
       Process.flag(:trap_exit, true)
 
       result =
-        Hermetic.listen(
+        Tether.listen(
           server(
             transport: :local,
             path: Path.join(private, "s"),
@@ -124,7 +124,7 @@ defmodule Hermetic.LocalTest do
 
       case result do
         {:ok, listener} ->
-          path = Hermetic.address(listener)
+          path = Tether.address(listener)
           GenServer.stop(listener)
           assert Path.dirname(path) == private
 
@@ -138,7 +138,7 @@ defmodule Hermetic.LocalTest do
     end
 
     test "left behind by a listener that is gone is replaced; one in use is not" do
-      path = Path.join(private_dir(), "hermetic.sock")
+      path = Path.join(private_dir(), "tether.sock")
       {:ok, stale} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, path}])
       :gen_tcp.close(stale)
       assert File.exists?(path)
@@ -148,7 +148,7 @@ defmodule Hermetic.LocalTest do
     end
 
     test "still proves a secret when there is one" do
-      path = Path.join(private_dir(), "hermetic.sock")
+      path = Path.join(private_dir(), "tether.sock")
       {:ok, _} = listen(transport: :local, path: path, secret: @secret)
       right = dial(transport: :local, path: path, secret: @secret)
       wrong = dial(transport: :local, path: path, secret: :crypto.strong_rand_bytes(32))
@@ -169,7 +169,7 @@ defmodule Hermetic.LocalTest do
 
       c = dial(transport: :local, path: path)
       assert {:error, :timeout} = :gen_tcp.accept(ls, 1_000)
-      assert Hermetic.Test.Peers.info(c).status == :down
+      assert Tether.Test.Peers.info(c).status == :down
       :gen_tcp.close(ls)
     end
   end
@@ -253,13 +253,13 @@ defmodule Hermetic.LocalTest do
     # lists them.
     test "a folder that doesn't exist yet: refused, nothing held; once made, the path is free" do
       dir =
-        Path.join(System.tmp_dir!(), "hermetic-later-#{System.unique_integer([:positive])}")
+        Path.join(System.tmp_dir!(), "tether-later-#{System.unique_integer([:positive])}")
 
       on_exit(fn -> File.rm_rf(dir) end)
       path = Path.join(dir, "s.sock")
 
       assert {:error, {:enoent, _}} = Transport.listen(:local, 0, path: path)
-      assert Registry.keys(Hermetic.Local, self()) == []
+      assert Registry.keys(Tether.Local, self()) == []
 
       File.mkdir_p!(dir)
       File.chmod!(dir, 0o700)
@@ -280,7 +280,7 @@ defmodule Hermetic.LocalTest do
 
       :ok = Transport.unlisten(ta)
       kept = File.exists?(b) and reachable?(b)
-      held = Registry.keys(Hermetic.Local, self()) != []
+      held = Registry.keys(Tether.Local, self()) != []
       Transport.unlisten(tb)
 
       assert kept and held,
@@ -417,7 +417,7 @@ defmodule Hermetic.LocalTest do
       assert Enum.sum(Enum.map(rs, & &1.unreachable)) == 0
       assert Enum.flat_map(rs, & &1.other) == []
       refute File.exists?(path)
-      assert Registry.lookup(Hermetic.Local, path) == []
+      assert Registry.lookup(Tether.Local, path) == []
     end
 
     # A live listener whose backlog is full refuses connects with the same
@@ -532,7 +532,7 @@ defmodule Hermetic.LocalTest do
           path = Path.join(private_dir(), "k.sock")
 
           {:ok, sup} =
-            Supervisor.start_link([{Hermetic.Listener, server(transport: :local, path: path)}],
+            Supervisor.start_link([{Tether.Listener, server(transport: :local, path: path)}],
               strategy: :one_for_one
             )
 
@@ -566,7 +566,7 @@ defmodule Hermetic.LocalTest do
 
       {:ok, sup} =
         Supervisor.start_link(
-          [{Hermetic.Listener, server(transport: :local, path: path, secret: @secret)}],
+          [{Tether.Listener, server(transport: :local, path: path, secret: @secret)}],
           strategy: :one_for_one,
           max_restarts: 3,
           max_seconds: 5
@@ -591,7 +591,7 @@ defmodule Hermetic.LocalTest do
       end)
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :local, path: path, secret: @secret))
+        Tether.Peer.start_link(client(transport: :local, path: path, secret: @secret))
 
       assert eventually(fn -> up?(c) end, 3_000)
       Supervisor.stop(sup)
@@ -599,7 +599,7 @@ defmodule Hermetic.LocalTest do
   end
 
   describe "the lock a :local listener takes" do
-    alias Hermetic.Transport.Lock
+    alias Tether.Transport.Lock
 
     # :sys.get_state reads the lock's holders; nothing public lists them.
     test "is held by one at a time, and let go by a holder that dies" do
@@ -662,7 +662,7 @@ defmodule Hermetic.LocalTest do
   # order they were spawned. :sys.get_state reads the lock's queue;
   # nothing public says it.
   defp waiting(key) do
-    case :sys.get_state(Hermetic.Transport.Lock) do
+    case :sys.get_state(Tether.Transport.Lock) do
       %{^key => {_holder, waiting}} -> :queue.len(waiting)
       _ -> 0
     end

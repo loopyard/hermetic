@@ -1,4 +1,4 @@
-defmodule Hermetic.SealTest do
+defmodule Tether.SealTest do
   @moduledoc """
   The seal: only plain data crosses, and nothing from the peer becomes an
   atom. What is not plain data (a function, a process id, a reference, a
@@ -12,12 +12,12 @@ defmodule Hermetic.SealTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Codec
-  alias Hermetic.Test.{Peers, ServerHandler, Wire}
+  alias Tether.Codec
+  alias Tether.Test.{Peers, ServerHandler, Wire}
 
-  @events [[:hermetic, :refused], [:hermetic, :handler, :failed]]
+  @events [[:tether, :refused], [:tether, :handler, :failed]]
 
   # Each test has a name of its own, and hears only the events of
   # connections that speak it.
@@ -41,7 +41,7 @@ defmodule Hermetic.SealTest do
     test = self()
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         opts ++
           [
             protocol: "demo",
@@ -53,31 +53,31 @@ defmodule Hermetic.SealTest do
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(listener) end)
+    on_exit(fn -> Tether.stop(listener) end)
     listener
   end
 
   # A client of `listener`, up.
   defp connect(listener, name) do
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         protocol: name,
         transport: :tcp,
         anyone: true,
         host: "127.0.0.1",
-        port: Hermetic.address(listener),
+        port: Tether.address(listener),
         hello: %{id: "c"},
         backoff_ms: {10, 30}
       )
 
-    on_exit(fn -> Hermetic.stop(client) end)
+    on_exit(fn -> Tether.stop(client) end)
     wait_up(client)
   end
 
-  # A client by hand (see Hermetic.Test.Wire): says "demo", version 1,
+  # A client by hand (see Tether.Test.Wire): says "demo", version 1,
   # unless told otherwise, proves nothing, and gives the socket and what
   # the server said last.
-  defp raw(listener, opts \\ []), do: Wire.handshake(Hermetic.address(listener), opts)
+  defp raw(listener, opts \\ []), do: Wire.handshake(Tether.address(listener), opts)
 
   defp ask(s, term) do
     :ok = Wire.send_term(s, term)
@@ -111,8 +111,8 @@ defmodule Hermetic.SealTest do
             %{self() => 1},
             [[[%{key: {make_ref()}}]]]
           ] do
-        assert {:error, {:invalid, :not_plain}} = Hermetic.call(client, hostile)
-        assert {:error, {:invalid, :not_plain}} = Hermetic.cast(client, hostile)
+        assert {:error, {:invalid, :not_plain}} = Tether.call(client, hostile)
+        assert {:error, {:invalid, :not_plain}} = Tether.cast(client, hostile)
       end
 
       # Nothing went, so nothing is waiting to be acknowledged or refused.
@@ -123,7 +123,7 @@ defmodule Hermetic.SealTest do
       # matches it, which is another thing.
       capture_log(fn ->
         for plain <- [1, 1.5, "text", nil, [], {}, %{"a" => [1, {2, :three}]}, [a: 1]] do
-          assert {:error, :not_understood} = Hermetic.call(client, plain)
+          assert {:error, :not_understood} = Tether.call(client, plain)
         end
       end)
     end
@@ -134,11 +134,11 @@ defmodule Hermetic.SealTest do
       deep = Enum.reduce(1..17, :leaf, fn _, acc -> [acc] end)
 
       for evil <- [self(), make_ref(), fn -> :ok end, %URI{}, deep, [1 | 2], <<1::3>>] do
-        assert {:error, {:invalid, :not_plain}} = Hermetic.call(peer, {:grant, evil})
-        assert {:error, {:invalid, :not_plain}} = Hermetic.cast(peer, {:note, evil})
+        assert {:error, {:invalid, :not_plain}} = Tether.call(peer, {:grant, evil})
+        assert {:error, {:invalid, :not_plain}} = Tether.cast(peer, {:note, evil})
       end
 
-      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+      assert {:ok, {:granted, 1}} = Tether.call(peer, {:grant, "a"})
     end
 
     test "an improper list is refused, not raised on" do
@@ -168,10 +168,10 @@ defmodule Hermetic.SealTest do
         assert {:ok, {:fail, 1, :refused}} = answer(s)
       end)
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :server, what: :call, reason: :not_plain}}
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :server, what: :cast, reason: :not_plain}}
 
       refute_received {:note, _}
@@ -197,13 +197,13 @@ defmodule Hermetic.SealTest do
       client = connect(listen(protocol: name), name)
 
       capture_log(fn ->
-        assert {:error, :bad_reply} = Hermetic.call(client, :lie)
+        assert {:error, :bad_reply} = Tether.call(client, :lie)
       end)
 
-      assert_receive {:event, [:hermetic, :handler, :failed],
+      assert_receive {:event, [:tether, :handler, :failed],
                       %{role: :server, what: :call, message: :lie, reason: :bad_reply}}
 
-      assert {:ok, {:granted, 9}} = Hermetic.call(client, {:grant, "a.example"})
+      assert {:ok, {:granted, 9}} = Tether.call(client, {:grant, "a.example"})
     end
 
     test "a handler that raises, or answers what is not plain data, is an error to the caller",
@@ -211,11 +211,11 @@ defmodule Hermetic.SealTest do
       peer = connect(listen(protocol: name), name)
 
       capture_log(fn ->
-        assert {:error, :raised} = Hermetic.call(peer, :boom)
-        assert {:error, :bad_reply} = Hermetic.call(peer, :lie)
+        assert {:error, :raised} = Tether.call(peer, :boom)
+        assert {:error, :bad_reply} = Tether.call(peer, :lie)
       end)
 
-      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+      assert {:ok, {:granted, 1}} = Tether.call(peer, {:grant, "a"})
     end
   end
 
@@ -236,7 +236,7 @@ defmodule Hermetic.SealTest do
       {s, _} = raw(listen([]))
 
       # Built by hand: term_to_binary of an atom no node has ever seen.
-      name = "hermetic_never_an_atom_#{System.unique_integer([:positive])}"
+      name = "tether_never_an_atom_#{System.unique_integer([:positive])}"
       frame = <<131, 104, 2, 119, 4, "cast", 119, byte_size(name)>> <> name
       :ok = :gen_tcp.send(s, frame)
       assert {:error, :closed} = answer(s)
@@ -262,7 +262,7 @@ defmodule Hermetic.SealTest do
     end
 
     test "a compressed hello is refused and the connection closed, uninflated" do
-      s = Wire.open(Hermetic.address(listen(protocol: "greeting")))
+      s = Wire.open(Tether.address(listen(protocol: "greeting")))
 
       hello =
         {:hello, <<5::32>>, "greeting", :binary.copy(<<0>>, 10_000_000), <<1_048_576::32>>,
@@ -298,7 +298,7 @@ defmodule Hermetic.SealTest do
       end
 
       assert_raise ArgumentError, ~r/hello: must be a map of plain data/, fn ->
-        Hermetic.Options.validate!(
+        Tether.Options.validate!(
           [
             protocol: name,
             transport: :tcp,
@@ -314,7 +314,7 @@ defmodule Hermetic.SealTest do
 
     test "a hello that is not one is never sent, and is refused if it comes" do
       assert_raise ArgumentError, ~r/hello: must be a map of plain data/, fn ->
-        Hermetic.Peer.init(
+        Tether.Peer.init(
           protocol: "greeting",
           transport: :tcp,
           anyone: true,

@@ -1,13 +1,13 @@
-defmodule Hermetic.PeerCoreTest do
+defmodule Tether.PeerCoreTest do
   @moduledoc """
-  `Hermetic.Peer.Core` as plain data: an event in, the connection and its
+  `Tether.Peer.Core` as plain data: an event in, the connection and its
   effects out. No process, no socket, no clock: pids, callers and links
   here are atoms.
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Codec
-  alias Hermetic.Peer.Core
+  alias Tether.Codec
+  alias Tether.Peer.Core
 
   @done %{
     version: 1,
@@ -82,8 +82,8 @@ defmodule Hermetic.PeerCoreTest do
 
   defp data(envelope, now \\ 0), do: {:data, Codec.frame(envelope), now}
 
-  # A message is handed to the core as its bytes, as `Hermetic.call/3`
-  # and `Hermetic.cast/3` hand it.
+  # A message is handed to the core as its bytes, as `Tether.call/3`
+  # and `Tether.cast/3` hand it.
   defp call(who, message, by \\ 1_000, now \\ 0),
     do: {:request, {who, :tag}, {:call, Codec.encode(message), by}, now}
 
@@ -158,7 +158,7 @@ defmodule Hermetic.PeerCoreTest do
       {core, _} = Core.handle(new(:client), :start)
       {core, effects} = Core.handle(core, {:not_connected, :econnrefused})
 
-      assert [{:log, :debug, "hermetic: demo: could not connect: :econnrefused"}, timer] = effects
+      assert [{:log, :debug, "tether: demo: could not connect: :econnrefused"}, timer] = effects
       # Even the first wait is spread, from min to twice it.
       assert {:start_timer, :connect, first} = timer
       assert first in 100..200
@@ -300,7 +300,7 @@ defmodule Hermetic.PeerCoreTest do
                [{:reply, {:a, :tag}, {:error, :timeout}}]
 
       # Whether a message is plain data is its caller's to check, as it
-      # encodes it (`Hermetic.call/3`); a message handed over as anything
+      # encodes it (`Tether.call/3`); a message handed over as anything
       # but bytes is never sent.
       for request <- [{:call, {:grant, "h"}, 1_000}, {:cast, {:grant, "h"}, 1_000}] do
         assert never.(core, {:request, {:a, :tag}, request, 0}) ==
@@ -343,7 +343,7 @@ defmodule Hermetic.PeerCoreTest do
       assert {_, []} = Core.handle(core, {:call_timeout, 0})
     end
 
-    test "is told only the reasons Hermetic gives" do
+    test "is told only the reasons Tether gives" do
       answer = fn frame ->
         {core, _} = go(up(:client), [call(:a, {:grant, "h"})])
         {_, effects} = Core.handle(core, data(frame))
@@ -355,7 +355,7 @@ defmodule Hermetic.PeerCoreTest do
       assert answer.({:fail, 0, :timeout}) == [a: {:error, :timeout}]
       assert answer.({:fail, 0, :disconnected}) == [a: {:error, :failed}]
       assert answer.({:fail, 0, :not_understood}) == [a: {:error, :not_understood}]
-      # A reply is its caller's to check (`Hermetic.call/3`): handed over
+      # A reply is its caller's to check (`Tether.call/3`): handed over
       # as it came.
       assert [a: {:ok, {:nonsense, pid}}] = answer.({:reply, 0, {:nonsense, self()}})
       assert pid == self()
@@ -979,7 +979,7 @@ defmodule Hermetic.PeerCoreTest do
       {core, effects} = Core.handle(core, none)
 
       assert [
-               {:log, :warning, "hermetic: demo: could not connect: " <> ^hint},
+               {:log, :warning, "tether: demo: could not connect: " <> ^hint},
                {:start_timer, :connect, _jittered}
              ] = effects
 
@@ -1033,7 +1033,7 @@ defmodule Hermetic.PeerCoreTest do
     # The bytes of an atom no one has made: what a newer build of the
     # other side says when its code names an atom this side never loaded.
     defp unknown do
-      name = "hermetic_core_never_#{System.unique_integer([:positive])}"
+      name = "tether_core_never_#{System.unique_integer([:positive])}"
       <<131, 119, byte_size(name), name::binary>>
     end
 
@@ -1250,7 +1250,7 @@ defmodule Hermetic.PeerCoreTest do
                {:demonitor, {:call, 1}},
                {:reply, {:b, :tag}, {:error, :interrupted}},
                {:telemetry, :call, _, [:grant, 1, _, {:error, :interrupted}]},
-               {:log, :debug, "hermetic: demo: connection ended: :closed"},
+               {:log, :debug, "tether: demo: connection ended: :closed"},
                {:cancel_timer, {:sync_timeout, 0}},
                {:demonitor, {:sync, 0}},
                {:reply, {:s, :tag}, {:error, :interrupted}},

@@ -1,7 +1,7 @@
-defmodule Hermetic.AuthorityTest do
+defmodule Tether.AuthorityTest do
   use ExUnit.Case, async: true
 
-  alias Hermetic.Authority
+  alias Tether.Authority
 
   defp valid?(root, certificate),
     do: :public_key.pkix_path_validation(root, [certificate], []) |> elem(0) == :ok
