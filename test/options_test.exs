@@ -1,16 +1,16 @@
-defmodule Hermetic.OptionsTest do
+defmodule Tether.OptionsTest do
   @moduledoc """
-  Options are checked against one schema (`Hermetic.Options`) in the
+  Options are checked against one schema (`Tether.Options`) in the
   caller, before anything is started: a misspelled option, one that belongs
   to the other side, a bad limit or a bad timeout raises there, naming what
   was wrong. Every default is resolved in that one place.
   """
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Options
-  alias Hermetic.Test.Greeter
+  alias Tether.Options
+  alias Tether.Test.Greeter
 
   @secret "SUPERSECRET-" <> String.duplicate("x", 30)
 
@@ -59,7 +59,7 @@ defmodule Hermetic.OptionsTest do
       {:links, before} = Process.info(self(), :links)
 
       error =
-        assert_raise ArgumentError, fn -> Hermetic.connect(client(secert: @secret)) end
+        assert_raise ArgumentError, fn -> Tether.connect(client(secert: @secret)) end
 
       assert error.message =~ "secert:"
       assert error.message =~ "did you mean secret:?"
@@ -68,22 +68,22 @@ defmodule Hermetic.OptionsTest do
       assert Process.info(self(), :links) == {:links, before}
 
       assert_raise ArgumentError, ~r/max_peer:.*max_peers:/, fn ->
-        Hermetic.listen(listener(max_peer: 10))
+        Tether.listen(listener(max_peer: 10))
       end
     end
 
-    test "an option of the other side's, and Hermetic's own" do
+    test "an option of the other side's, and Tether's own" do
       assert_raise ArgumentError, "max_peers: is not an option of a client", fn ->
-        Hermetic.connect(client(max_peers: 1))
+        Tether.connect(client(max_peers: 1))
       end
 
       assert_raise ArgumentError, "backoff_ms: is not an option of a listener", fn ->
-        Hermetic.listen(listener(backoff_ms: {1, 2}))
+        Tether.listen(listener(backoff_ms: {1, 2}))
       end
 
       for internal <- [role: :server, listener: self()] do
         assert_raise ArgumentError, ~r/unknown option/, fn ->
-          Hermetic.connect(client([internal]))
+          Tether.connect(client([internal]))
         end
       end
     end
@@ -97,23 +97,23 @@ defmodule Hermetic.OptionsTest do
             {:router, :handler, Greeter}
           ] do
         assert_raise ArgumentError, ~r/#{old}:.*#{new}:/, fn ->
-          Hermetic.connect(client([{old, value}]))
+          Tether.connect(client([{old, value}]))
         end
       end
     end
 
     test "no protocol, or one that is not a name" do
       assert_raise ArgumentError, "missing option protocol:", fn ->
-        Hermetic.connect(Keyword.delete(client([]), :protocol))
+        Tether.connect(Keyword.delete(client([]), :protocol))
       end
 
       assert_raise ArgumentError, "missing option protocol:", fn ->
-        Hermetic.listen(Keyword.delete(listener([]), :protocol))
+        Tether.listen(Keyword.delete(listener([]), :protocol))
       end
 
       for bad <- ["", String.duplicate("x", 256), 7, true, {:a, :b}] do
         assert_raise ArgumentError, ~r/^protocol: must be a string of 1 to 255 bytes/, fn ->
-          Hermetic.connect(client(protocol: bad))
+          Tether.connect(client(protocol: bad))
         end
       end
     end
@@ -123,7 +123,7 @@ defmodule Hermetic.OptionsTest do
 
       for bad <- [[], 1, [0], [-1], [1, 1], ["1"], [1.0], [2_147_483_648], [1 | 2], too_many] do
         error =
-          assert_raise ArgumentError, fn -> Hermetic.listen(listener(versions: bad)) end
+          assert_raise ArgumentError, fn -> Tether.listen(listener(versions: bad)) end
 
         assert error.message =~ "versions: must be a list of 1 to 32 different positive integers"
       end
@@ -131,27 +131,27 @@ defmodule Hermetic.OptionsTest do
 
     test "a handler that is no module, or has neither callback" do
       assert_raise ArgumentError, ~r/^handler: must be a module/, fn ->
-        Hermetic.listen(listener(handler: Hermetic.No.Such.Module))
+        Tether.listen(listener(handler: Tether.No.Such.Module))
       end
 
       assert_raise ArgumentError, ~r/^handler: must be a module/, fn ->
-        Hermetic.listen(listener(handler: "Greeter"))
+        Tether.listen(listener(handler: "Greeter"))
       end
 
-      error = assert_raise ArgumentError, fn -> Hermetic.listen(listener(handler: Enum)) end
+      error = assert_raise ArgumentError, fn -> Tether.listen(listener(handler: Enum)) end
       assert error.message =~ "Enum has neither handle_call/2 nor handle_cast/2"
-      assert error.message =~ "Hermetic.Handler"
+      assert error.message =~ "Tether.Handler"
     end
 
     test "a hello that is not a map of plain data" do
       for bad <- [%{pid: self()}, %URI{}, %{f: fn -> :ok end}] do
         assert_raise ArgumentError, ~r/^hello: must be a map of plain data/, fn ->
-          Hermetic.connect(client(hello: bad))
+          Tether.connect(client(hello: bad))
         end
       end
 
       assert_raise ArgumentError, ~r/^hello: must be a map/, fn ->
-        Hermetic.connect(client(hello: [id: "x"]))
+        Tether.connect(client(hello: [id: "x"]))
       end
     end
 
@@ -160,8 +160,8 @@ defmodule Hermetic.OptionsTest do
           match?({:ms, _}, Options.spec(key).check) do
         start =
           if key in Options.keys(:client),
-            do: fn -> Hermetic.connect(client([{key, :infinity}])) end,
-            else: fn -> Hermetic.listen(listener([{key, :infinity}])) end
+            do: fn -> Tether.connect(client([{key, :infinity}])) end,
+            else: fn -> Tether.listen(listener([{key, :infinity}])) end
 
         assert_raise ArgumentError, ~r/#{key}:.*:infinity/, start
       end
@@ -169,12 +169,12 @@ defmodule Hermetic.OptionsTest do
 
     test "a misspelled option is named, with what was meant" do
       assert {:argument, message} =
-               start_error(fn -> Hermetic.listen(listener(secert: @secret)) end)
+               start_error(fn -> Tether.listen(listener(secert: @secret)) end)
 
       assert message =~ "secert" and message =~ "secret"
 
       assert {:argument, message} =
-               start_error(fn -> Hermetic.connect(client(max_call: 5)) end)
+               start_error(fn -> Tether.connect(client(max_call: 5)) end)
 
       assert message =~ "max_call" and message =~ "max_calls"
       refute message =~ "SUPERSECRET"
@@ -194,13 +194,13 @@ defmodule Hermetic.OptionsTest do
             hibernate_after: -1
           ] do
         assert {:argument, message} =
-                 start_error(fn -> Hermetic.listen(listener([{key, bad}])) end),
+                 start_error(fn -> Tether.listen(listener([{key, bad}])) end),
                "listen #{key}: #{inspect(bad)}"
 
         assert message =~ to_string(key)
 
         assert {:argument, _} =
-                 start_error(fn -> Hermetic.connect(client([{key, bad}])) end),
+                 start_error(fn -> Tether.connect(client([{key, bad}])) end),
                "connect #{key}: #{inspect(bad)}"
       end
     end
@@ -211,7 +211,7 @@ defmodule Hermetic.OptionsTest do
 
       assert %ArgumentError{message: "max_peers: is not an option of a client"} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.connect(
+                 Tether.connect(
                    protocol: "greeting",
                    host: "127.0.0.1",
                    port: 1,
@@ -223,7 +223,7 @@ defmodule Hermetic.OptionsTest do
 
       assert %ArgumentError{message: "backoff_ms: is not an option of a listener"} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.listen(
+                 Tether.listen(
                    protocol: "greeting",
                    handler: Greeter,
                    port: 0,
@@ -239,7 +239,7 @@ defmodule Hermetic.OptionsTest do
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.Peer.start_link(
+                 Tether.Peer.start_link(
                    protocol: "demo",
                    transport: :tcp,
                    anyone: true,
@@ -253,10 +253,10 @@ defmodule Hermetic.OptionsTest do
     end
 
     test "a bad timeout raises in the caller, and never reaches the peer" do
-      listener = start_supervised!({Hermetic.Listener, listener([])}, id: make_ref())
+      listener = start_supervised!({Tether.Listener, listener([])}, id: make_ref())
 
       client =
-        start_supervised!({Hermetic.Peer, client(port: Hermetic.address(listener))},
+        start_supervised!({Tether.Peer, client(port: Tether.address(listener))},
           id: make_ref()
         )
 
@@ -264,9 +264,9 @@ defmodule Hermetic.OptionsTest do
       ref = Process.monitor(client)
 
       for bad <- [-1, 1.5, :forever] do
-        assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.call(client, :x, bad) end
-        assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.cast(client, :x, bad) end
-        assert_raise ArgumentError, ~r/timeout must be/, fn -> Hermetic.sync(client, bad) end
+        assert_raise ArgumentError, ~r/timeout must be/, fn -> Tether.call(client, :x, bad) end
+        assert_raise ArgumentError, ~r/timeout must be/, fn -> Tether.cast(client, :x, bad) end
+        assert_raise ArgumentError, ~r/timeout must be/, fn -> Tether.sync(client, bad) end
       end
 
       refute_receive {:DOWN, ^ref, _, _, _}, 300
@@ -313,13 +313,13 @@ defmodule Hermetic.OptionsTest do
 
   describe "a default is said in one place" do
     # A default is said in one place: the schema (and, for a link used on
-    # its own, Hermetic.Transport.Options, which the schema takes it from).
+    # its own, Tether.Transport.Options, which the schema takes it from).
     test "no module but the schema reads an option with a default of its own" do
       lib = Path.expand("../lib", __DIR__)
 
       exempt =
         ~w(options.ex transport/options.ex)
-        |> Enum.map(&Path.join([lib, "hermetic", &1]))
+        |> Enum.map(&Path.join([lib, "tether", &1]))
 
       keys =
         Enum.map_join(

@@ -1,6 +1,6 @@
 -------------------------------- MODULE Peer --------------------------------
 (***************************************************************************)
-(* The call lifecycle of Hermetic.Peer (lib/hermetic/peer.ex) across     *)
+(* The call lifecycle of Tether.Peer (lib/tether/peer.ex) across     *)
 (* reconnects.                                                             *)
 (*                                                                         *)
 (* One client peer (process 0, lives across connections) and one server   *)
@@ -18,10 +18,10 @@
 (*                                                                         *)
 (* Each peer process's calls waiting for an answer (nextRef, pending) are *)
 (* touched only through the Calls* operators below, one per function of   *)
-(* Hermetic.Calls (lib/hermetic/calls.ex); test/conformance_calls_test.exs *)
+(* Tether.Calls (lib/tether/calls.ex); test/conformance_calls_test.exs *)
 (* replays traces of this module through that module. What each peer      *)
 (* decides (up, down, stop, requests, frames, handlers, timers) is        *)
-(* Hermetic.Peer.Core (lib/hermetic/peer/core.ex), a pure function, and   *)
+(* Tether.Peer.Core (lib/tether/peer/core.ex), a pure function, and   *)
 (* test/conformance_core_test.exs replays the same traces through it: see *)
 (* formal/tla/README.md.                                                   *)
 (*                                                                         *)
@@ -94,7 +94,7 @@ VARIABLES
   cEp,      \* the client's current connection (0 before the first)
   alive,    \* alive[e]: the transport of connection e still carries bytes
   net,      \* net[e][dir]: frames written on connection e not yet read
-  nextRef,  \* per peer process, its Hermetic.Calls table: `next`
+  nextRef,  \* per peer process, its Tether.Calls table: `next`
   pending,  \*   and `waiting`, as a set of [ref, call] (who and kept are the call)
   running,  \* state.running per peer process, as the set of calls whose handler it holds
   hphase,   \* per call, its handler: "none" | "run" | "ans" (answer + DOWN in mailbox)
@@ -133,7 +133,7 @@ Answer(c, v, g) ==
   /\ cs' = [cs EXCEPT ![c] = "done"]
 
 -----------------------------------------------------------------------------
-(* Hermetic.Calls: the calls peer process p waits on. Nothing else in this *)
+(* Tether.Calls: the calls peer process p waits on. Nothing else in this *)
 (* module reads or writes nextRef or pending.                              *)
 
 \* Calls.next/1: <<"ok", the number the next call takes>>, or
@@ -231,7 +231,7 @@ Abandon ==
                  cs, target, expired, sentEp, started, peerAns, outcome, dead>>
   /\ UNCHANGED reg
 
-\* The server's handshake is done (Hermetic.Handshake.server/5): it says
+\* The server's handshake is done (Tether.Handshake.server/5): it says
 \* :ready and is arriving. With HereFirst it has only asked whether its
 \* client's run may come in (Registry.check/3), and registered nothing.
 \* It does this whether or not its client still waits.
@@ -376,9 +376,9 @@ Stop(p) ==
   /\ UNCHANGED reg
 
 -----------------------------------------------------------------------------
-(* Callers (Hermetic.call/3 and safely/1 in lib/hermetic.ex) *)
+(* Callers (Tether.call/3 and safely/1 in lib/tether.ex) *)
 
-\* Hermetic.call/3: GenServer.call(peer, {:call, msg, by}). A server peer
+\* Tether.call/3: GenServer.call(peer, {:call, msg, by}). A server peer
 \* that has exited is :noproc, which safely/1 makes :disconnected at once.
 Issue(c, p) ==
   /\ cs[c] = "idle"
@@ -767,7 +767,7 @@ MaxCallsInv ==
     /\ Cardinality(running[q]) <= MaxCalls
     /\ Cardinality({c \in Calls : hOwner[c] = q /\ hphase[c] = "run"}) <= MaxCalls
 
-\* The call table's own laws (Hermetic.Calls), as the peer uses it: no
+\* The call table's own laws (Tether.Calls), as the peer uses it: no
 \* more than MaxWaiting wait, each under its own number, below next.
 CallsInv ==
   \A p \in Procs :

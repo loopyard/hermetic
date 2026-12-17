@@ -1,6 +1,6 @@
-defmodule Hermetic.WriterTest do
+defmodule Tether.WriterTest do
   @moduledoc """
-  A connection's writer (`Hermetic.Peer.Writer`) over a link that streams:
+  A connection's writer (`Tether.Peer.Writer`) over a link that streams:
   small frames waiting behind one another go out in one write (#69), in
   the order they were handed over, and a big frame or a flush behind them
   is done in its turn. A message in parts goes a part at a time, and
@@ -9,8 +9,8 @@ defmodule Hermetic.WriterTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Peer.Writer
-  alias Hermetic.Transport
+  alias Tether.Peer.Writer
+  alias Tether.Transport
 
   # A link that streams, and tells the test each write it is given.
   defmodule Recorder do
@@ -170,7 +170,7 @@ defmodule Hermetic.WriterTest do
 
   test "past the messages that may be in parts at once, the next waits, and what comes after it",
        %{writer: w} do
-    most = Hermetic.Peer.Core.most_in_parts()
+    most = Tether.Peer.Core.most_in_parts()
     body = :binary.copy(<<7>>, 70_000)
 
     :ok = :sys.suspend(w)

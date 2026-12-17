@@ -1,18 +1,18 @@
-defmodule Hermetic.HandlerTest.CastsOnly do
+defmodule Tether.HandlerTest.CastsOnly do
   @moduledoc false
   # A handler that takes casts and has no handle_call/2 at all.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:note, text}, peer) when is_binary(text),
     do: send(peer.assigns.test, {:note, text})
 end
 
-defmodule Hermetic.HandlerTest.Prices do
+defmodule Tether.HandlerTest.Prices do
   @moduledoc false
   # The README's "A call can overtake a cast sent before it": a cast
   # that waits for the test to let it finish, and a call that reads.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:set_price, item, cents}, peer) do
@@ -27,10 +27,10 @@ defmodule Hermetic.HandlerTest.Prices do
   def handle_call({:price, item}, peer), do: Agent.get(peer.assigns.prices, & &1[item])
 end
 
-defmodule Hermetic.HandlerTest.Crashing do
+defmodule Tether.HandlerTest.Crashing do
   @moduledoc false
   # A server's handler that ends its own process in ways no try/catch sees.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   # A handler that uses a linked helper which crashes (Task.async, a
   # linked GenServer, ...). The exit signal kills the handler process.
@@ -52,10 +52,10 @@ defmodule Hermetic.HandlerTest.Crashing do
     do: if(pid = peer.assigns[:test], do: send(pid, {:noted, text}))
 end
 
-defmodule Hermetic.HandlerTest.Asked do
+defmodule Tether.HandlerTest.Asked do
   @moduledoc false
   # A client's handler the server calls: tells the test, takes `ms`, echoes.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:ask, n, ms}, peer) when is_integer(n) and ms in 0..10_000 do
@@ -66,10 +66,10 @@ defmodule Hermetic.HandlerTest.Asked do
   end
 end
 
-defmodule Hermetic.HandlerTest.Holder do
+defmodule Tether.HandlerTest.Holder do
   @moduledoc false
   # A server's handler that holds a call until it is told to answer.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   # Tells the test it is running, then waits to be told to answer. With
   # `trap: true` in the assigns it traps exits first, as a handler that
@@ -96,10 +96,10 @@ defmodule Hermetic.HandlerTest.Holder do
     do: send(peer.assigns.test, {:note, text})
 end
 
-defmodule Hermetic.HandlerTest.Hanger do
+defmodule Tether.HandlerTest.Hanger do
   @moduledoc false
   # A server's handlers that take long, or for good, and say where they run.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:hang, peer), do: hang(:infinity, peer)
@@ -130,7 +130,7 @@ defmodule Hermetic.HandlerTest.Hanger do
   end
 end
 
-defmodule Hermetic.HandlerTest do
+defmodule Tether.HandlerTest do
   @moduledoc """
   What a side's handler does with what the other side sends, and how its
   handlers live and end: a message no clause matches is refused and
@@ -144,14 +144,14 @@ defmodule Hermetic.HandlerTest do
   use ExUnit.Case, async: false
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.HandlerTest.{Asked, CastsOnly, Crashing, Hanger, Holder}
-  alias Hermetic.Test.{ClientHandler, Listening, Proxy, ServerHandler, Wire}
+  alias Tether.HandlerTest.{Asked, CastsOnly, Crashing, Hanger, Holder}
+  alias Tether.Test.{ClientHandler, Listening, Proxy, ServerHandler, Wire}
 
   @moduletag :capture_log
 
-  @events [[:hermetic, :refused], [:hermetic, :handler, :failed]]
+  @events [[:tether, :refused], [:tether, :handler, :failed]]
 
   # Each test speaks a protocol of its own name, so the events it hears
   # are its own connections' and no other test's.
@@ -180,7 +180,7 @@ defmodule Hermetic.HandlerTest do
     test = self()
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         opts ++
           [
             protocol: name,
@@ -192,26 +192,26 @@ defmodule Hermetic.HandlerTest do
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(listener) end)
+    on_exit(fn -> Tether.stop(listener) end)
     listener
   end
 
   defp connect(listener, name, opts \\ []) do
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         opts ++
           [
             protocol: name,
             transport: :tcp,
             anyone: true,
             host: "127.0.0.1",
-            port: Hermetic.address(listener),
+            port: Tether.address(listener),
             hello: %{id: "c"},
             backoff_ms: {10, 30}
           ]
       )
 
-    on_exit(fn -> Hermetic.stop(client) end)
+    on_exit(fn -> Tether.stop(client) end)
     wait_up(client)
   end
 
@@ -280,23 +280,23 @@ defmodule Hermetic.HandlerTest do
 
       log =
         capture_log(fn ->
-          assert {:error, :not_understood} = Hermetic.call(client, {:nothing_like_it, 1})
-          assert {:error, :not_understood} = Hermetic.call(client, :unheard_of)
+          assert {:error, :not_understood} = Tether.call(client, {:nothing_like_it, 1})
+          assert {:error, :not_understood} = Tether.call(client, :unheard_of)
           # A grant with a field too many for version 1.
-          assert {:error, :not_understood} = Hermetic.call(client, {:grant, "a.example", "eu"})
+          assert {:error, :not_understood} = Tether.call(client, {:grant, "a.example", "eu"})
           # Still up, and what it understands is answered: by the same
           # process that logged, after it did.
-          assert {:ok, {:granted, 9}} = Hermetic.call(client, {:grant, "a.example"})
+          assert {:ok, {:granted, 9}} = Tether.call(client, {:grant, "a.example"})
         end)
 
       for _ <- 1..3 do
-        assert_receive {:event, [:hermetic, :refused],
+        assert_receive {:event, [:tether, :refused],
                         %{role: :server, what: :call, reason: :not_understood}}
       end
 
-      refute_received {:event, [:hermetic, :handler, :failed], _}
+      refute_received {:event, [:tether, :handler, :failed], _}
       assert length(String.split(log, "refused a call: :not_understood")) == 2
-      assert Hermetic.Test.Peers.info(client).status == :up
+      assert Tether.Test.Peers.info(client).status == :up
     end
 
     test "as a cast is dropped, acknowledged in its turn, and said to :telemetry", %{name: name} do
@@ -304,20 +304,20 @@ defmodule Hermetic.HandlerTest do
       client = connect(listener, name)
 
       capture_log(fn ->
-        assert :ok = Hermetic.cast(client, {:note, "before"})
-        assert :ok = Hermetic.cast(client, {:scribble, 1})
-        assert :ok = Hermetic.cast(client, {:note, "after"})
-        assert :ok = Hermetic.sync(client)
+        assert :ok = Tether.cast(client, {:note, "before"})
+        assert :ok = Tether.cast(client, {:scribble, 1})
+        assert :ok = Tether.cast(client, {:note, "after"})
+        assert :ok = Tether.sync(client)
       end)
 
       assert_received {:note, "before"}
       assert_received {:note, "after"}
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :server, what: :cast, reason: :not_understood}}
 
-      refute_received {:event, [:hermetic, :handler, :failed], _}
-      assert Hermetic.Test.Peers.info(client).unacknowledged == 0
+      refute_received {:event, [:tether, :handler, :failed], _}
+      assert Tether.Test.Peers.info(client).unacknowledged == 0
     end
 
     test "is not a FunctionClauseError of a function the callback calls: that one is :raised",
@@ -326,14 +326,14 @@ defmodule Hermetic.HandlerTest do
       client = connect(listener, name)
 
       capture_log(fn ->
-        assert {:ok, :ok} = Hermetic.call(client, {:deeper, :something})
-        assert {:error, :raised} = Hermetic.call(client, {:deeper, :nothing})
+        assert {:ok, :ok} = Tether.call(client, {:deeper, :something})
+        assert {:error, :raised} = Tether.call(client, {:deeper, :nothing})
       end)
 
-      assert_receive {:event, [:hermetic, :handler, :failed],
+      assert_receive {:event, [:tether, :handler, :failed],
                       %{role: :server, what: :call, message: :deeper, reason: :raised}}
 
-      refute_received {:event, [:hermetic, :refused], _}
+      refute_received {:event, [:tether, :refused], _}
     end
 
     test "a message no clause of the handler matches is not understood, and nothing crashes",
@@ -343,7 +343,7 @@ defmodule Hermetic.HandlerTest do
 
       :telemetry.attach(
         id,
-        [:hermetic, :refused],
+        [:tether, :refused],
         fn _, _, meta, _ ->
           if meta.name == name, do: send(test, {:refused, meta.what, meta.reason})
         end,
@@ -356,33 +356,33 @@ defmodule Hermetic.HandlerTest do
       peer = connect(listener, name, handler: ClientHandler, assigns: %{test: self()})
 
       capture_log(fn ->
-        assert {:error, :not_understood} = Hermetic.call(peer, {:launch, 1})
+        assert {:error, :not_understood} = Tether.call(peer, {:launch, 1})
         assert_receive {:refused, :call, :not_understood}
-        assert {:error, :not_understood} = Hermetic.call(peer, {:grant, 42})
+        assert {:error, :not_understood} = Tether.call(peer, {:grant, 42})
 
         assert {:error, :not_understood} =
-                 Hermetic.call(peer, {:grant, String.duplicate("x", 65)})
+                 Tether.call(peer, {:grant, String.duplicate("x", 65)})
 
         # A cast no clause matches is dropped, and still acknowledged.
-        assert :ok = Hermetic.cast(peer, {:revoke, "a.example"})
-        assert :ok = Hermetic.sync(peer)
+        assert :ok = Tether.cast(peer, {:revoke, "a.example"})
+        assert :ok = Tether.sync(peer)
         assert_receive {:refused, :cast, :not_understood}
 
         # The client's handler has no handle_call/2 at all.
         [{_, server}] = Listening.peers(listener)
-        assert {:error, :not_understood} = Hermetic.call(server, :anything)
+        assert {:error, :not_understood} = Tether.call(server, :anything)
 
         # A FunctionClauseError of a function the handler calls is a failure.
-        assert {:error, :raised} = Hermetic.call(peer, {:deeper, :nothing})
-        assert {:ok, :ok} = Hermetic.call(peer, {:deeper, :something})
+        assert {:error, :raised} = Tether.call(peer, {:deeper, :nothing})
+        assert {:ok, :ok} = Tether.call(peer, {:deeper, :something})
       end)
 
-      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+      assert {:ok, {:granted, 1}} = Tether.call(peer, {:grant, "a"})
     end
 
     test "a call no clause matches is not understood, and the connection stays", %{name: name} do
       listener = listen(name)
-      {s, {:ready, 1}} = Wire.handshake(Hermetic.address(listener), protocol: name)
+      {s, {:ready, 1}} = Wire.handshake(Tether.address(listener), protocol: name)
 
       capture_log(fn ->
         assert {:fail, 0, :not_understood} = ask(s, {:call, 0, {:launch, :missiles}, nil})
@@ -401,7 +401,7 @@ defmodule Hermetic.HandlerTest do
     test "a message the handler doesn't understand is refused, and the connection stays",
          %{name: name} do
       listener = listen(name)
-      {s, {:ready, 1}} = Wire.handshake(Hermetic.address(listener), protocol: name)
+      {s, {:ready, 1}} = Wire.handshake(Tether.address(listener), protocol: name)
 
       capture_log(fn ->
         :ok = Wire.send_term(s, {:call, 0, {:launch, :missiles}, nil})
@@ -425,14 +425,14 @@ defmodule Hermetic.HandlerTest do
       client = connect(listener, name)
 
       capture_log(fn ->
-        assert {:error, :not_understood} = Hermetic.call(client, {:grant, "a.example"})
-        assert :ok = Hermetic.cast(client, {:note, "kept"})
-        assert :ok = Hermetic.sync(client)
+        assert {:error, :not_understood} = Tether.call(client, {:grant, "a.example"})
+        assert :ok = Tether.cast(client, {:note, "kept"})
+        assert :ok = Tether.sync(client)
       end)
 
       assert_received {:note, "kept"}
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :server, what: :call, reason: :not_understood}}
     end
 
@@ -444,14 +444,14 @@ defmodule Hermetic.HandlerTest do
       capture_log(fn ->
         # The client's handler has handle_cast/2 only: the server's call
         # to it is not understood.
-        assert {:error, :not_understood} = Hermetic.call(server, :anything)
-        assert :ok = Hermetic.cast(server, {:revoke, "a.example"})
-        assert :ok = Hermetic.sync(server)
+        assert {:error, :not_understood} = Tether.call(server, :anything)
+        assert :ok = Tether.cast(server, {:revoke, "a.example"})
+        assert :ok = Tether.sync(server)
       end)
 
       assert_received {:revoked, "a.example"}
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :client, what: :call, reason: :not_understood}}
     end
 
@@ -462,15 +462,15 @@ defmodule Hermetic.HandlerTest do
       client = connect(listener, name)
 
       capture_log(fn ->
-        assert {:error, :not_understood} = Hermetic.call(client, {:grant, "a.example"})
-        assert :ok = Hermetic.cast(client, {:note, "lost"})
-        assert :ok = Hermetic.sync(client)
+        assert {:error, :not_understood} = Tether.call(client, {:grant, "a.example"})
+        assert :ok = Tether.cast(client, {:note, "lost"})
+        assert :ok = Tether.sync(client)
       end)
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :server, what: :call, reason: :no_handler}}
 
-      assert_receive {:event, [:hermetic, :refused],
+      assert_receive {:event, [:tether, :refused],
                       %{role: :server, what: :cast, reason: :no_handler}}
 
       refute_received {:note, _}
@@ -481,9 +481,9 @@ defmodule Hermetic.HandlerTest do
       peer = connect(listener, name)
 
       capture_log(fn ->
-        assert {:error, :not_understood} = Hermetic.call(peer, {:grant, "a"})
-        assert :ok = Hermetic.cast(peer, {:note, "a"})
-        assert :ok = Hermetic.sync(peer)
+        assert {:error, :not_understood} = Tether.call(peer, {:grant, "a"})
+        assert :ok = Tether.cast(peer, {:note, "a"})
+        assert :ok = Tether.sync(peer)
       end)
     end
   end
@@ -492,7 +492,7 @@ defmodule Hermetic.HandlerTest do
     test "a handler gets the peer it is answering when it asks for it", %{name: name} do
       listener = listen(name)
       peer = connect(listener, name, hello: %{region: "sjc"})
-      assert {:ok, {:you, "sjc"}} = Hermetic.call(peer, :whoami)
+      assert {:ok, {:you, "sjc"}} = Tether.call(peer, :whoami)
     end
   end
 
@@ -503,7 +503,7 @@ defmodule Hermetic.HandlerTest do
       client = connect(listener, name)
 
       {micros, result} =
-        :timer.tc(fn -> Hermetic.call(client, :linked_crash, 2_000) end)
+        :timer.tc(fn -> Tether.call(client, :linked_crash, 2_000) end)
 
       assert result == {:error, :raised}
       assert micros < 1_000_000
@@ -514,20 +514,20 @@ defmodule Hermetic.HandlerTest do
       listener = listen(name, handler: Crashing)
       client = connect(listener, name)
       server = Listening.whereis(listener, "c")
-      client_ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^client_ref, :up}
+      client_ref = Tether.watch(client)
+      assert_receive {:tether, ^client_ref, :up}
 
       ref = Process.monitor(server)
-      :ok = Hermetic.cast(client, :die)
+      :ok = Tether.cast(client, :die)
 
       # Without its inbox the connection can't go on: the server peer ends
       # it cleanly (not with a crash), and the client comes back by itself.
       assert_receive {:DOWN, ^ref, :process, ^server, reason}, 1_000
       assert reason in [:normal, :shutdown]
-      assert_receive {:hermetic, ^client_ref, :down}, 1_000
-      assert_receive {:hermetic, ^client_ref, :up}, 2_000
+      assert_receive {:tether, ^client_ref, :down}, 1_000
+      assert_receive {:tether, ^client_ref, :up}, 2_000
 
-      :ok = Hermetic.cast(client, {:note, "after"})
+      :ok = Tether.cast(client, {:note, "after"})
       assert_receive {:noted, "after"}, 500
     end
 
@@ -539,13 +539,13 @@ defmodule Hermetic.HandlerTest do
 
       :telemetry.attach(
         id,
-        [:hermetic, :call, :stop],
+        [:tether, :call, :stop],
         fn _, _, meta, _ -> if meta.name == name, do: send(test, {:call_stop, meta.result}) end,
         nil
       )
 
       try do
-        caller = Task.async(fn -> Hermetic.call(client, :hold, 5_000) end)
+        caller = Task.async(fn -> Tether.call(client, :hold, 5_000) end)
         assert_receive {:holding, handler}, 1_000
 
         # The EXIT this sends the peer must not be taken for its inbox's.
@@ -554,8 +554,8 @@ defmodule Hermetic.HandlerTest do
         assert_receive {:call_stop, :raised}, 1_000
 
         assert Process.alive?(server)
-        assert Hermetic.Test.Peers.info(client).status == :up
-        assert :ok = Hermetic.cast(client, {:note, "still here"})
+        assert Tether.Test.Peers.info(client).status == :up
+        assert :ok = Tether.cast(client, {:note, "still here"})
         assert_receive {:note, "still here"}, 1_000
       after
         :telemetry.detach(id)
@@ -568,7 +568,7 @@ defmodule Hermetic.HandlerTest do
          %{name: name} do
       {_listener, client, _server} = hold_pair(name)
       started = System.monotonic_time(:millisecond)
-      result = Hermetic.call(client, :vanish, 3_000)
+      result = Tether.call(client, :vanish, 3_000)
       elapsed = System.monotonic_time(:millisecond) - started
       assert_received {:vanishing, _}
       assert {:error, :raised} = result
@@ -580,7 +580,7 @@ defmodule Hermetic.HandlerTest do
     test "a connection that ends leaves no handler process behind", %{name: name} do
       {_listener, client, server} = hold_pair(name)
 
-      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      spawn(fn -> Tether.call(client, :hold, 10_000) end)
       assert_receive {:holding, handler}, 1_000
 
       ref = Process.monitor(server)
@@ -597,10 +597,10 @@ defmodule Hermetic.HandlerTest do
       listener = listen(name, handler: Hanger, max_calls: 5)
       client = connect(listener, name, hello: %{id: "h"})
 
-      for _ <- 1..5, do: spawn(fn -> Hermetic.call(client, :hang, 60_000) end)
+      for _ <- 1..5, do: spawn(fn -> Tether.call(client, :hang, 60_000) end)
       handlers = hanging(5)
 
-      Hermetic.stop(client)
+      Tether.stop(client)
       eventually(fn -> not Enum.any?(handlers, &Process.alive?/1) end)
 
       alive = Enum.count(handlers, &Process.alive?/1)
@@ -609,7 +609,7 @@ defmodule Hermetic.HandlerTest do
 
     test "a handler that doesn't trap exits goes with a peer killed outright", %{name: name} do
       {_listener, client, server} = hold_pair(name)
-      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      spawn(fn -> Tether.call(client, :hold, 10_000) end)
       assert_receive {:holding, handler}, 1_000
 
       Process.exit(server, :kill)
@@ -620,7 +620,7 @@ defmodule Hermetic.HandlerTest do
     # of a peer killed outright: the peer's own supervisor kills it.
     test "a handler that traps exits goes with a peer killed outright", %{name: name} do
       {_listener, client, server} = hold_pair(name, %{trap: true})
-      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      spawn(fn -> Tether.call(client, :hold, 10_000) end)
       assert_receive {:holding, handler}, 1_000
       on_exit(fn -> Process.exit(handler, :kill) end)
 
@@ -630,7 +630,7 @@ defmodule Hermetic.HandlerTest do
 
     test "a handler that traps exits is still stopped when its connection ends", %{name: name} do
       {_listener, client, server} = hold_pair(name, %{trap: true})
-      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      spawn(fn -> Tether.call(client, :hold, 10_000) end)
       assert_receive {:holding, handler}, 1_000
 
       # The connection ends the ordinary way: down/2 kills, which no trap stops.
@@ -649,9 +649,9 @@ defmodule Hermetic.HandlerTest do
         )
 
       c = connect(listener, name)
-      caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, :infinity) end)
+      caller = Task.async(fn -> Tether.call(c, {:hang, 60_000}, :infinity) end)
       handler = hanging()
-      :ok = Hermetic.cast(c, {:blob, "x"})
+      :ok = Tether.cast(c, {:blob, "x"})
       assert_receive {:blob, inbox}, 2_000
       [{_, s}] = Listening.peers(listener)
 
@@ -667,7 +667,7 @@ defmodule Hermetic.HandlerTest do
     test "an answer from a handler started on the old connection is not sent on the new one",
          %{name: name} do
       listener = listen(name)
-      proxy = start_supervised!({Proxy, to: Hermetic.address(listener)})
+      proxy = start_supervised!({Proxy, to: Tether.address(listener)})
 
       _client =
         connect(listener, name,
@@ -677,7 +677,7 @@ defmodule Hermetic.HandlerTest do
         )
 
       old = Listening.whereis(listener, "c")
-      first = Task.async(fn -> Hermetic.call(old, {:ask, 1, 600}, 3_000) end)
+      first = Task.async(fn -> Tether.call(old, {:ask, 1, 600}, 3_000) end)
       assert_receive {:asked, 1}, 1_000
 
       # The connection drops while the client's handler for ref 0 is still running.
@@ -685,19 +685,19 @@ defmodule Hermetic.HandlerTest do
       assert {:error, :interrupted} = Task.await(first)
 
       assert eventually(fn ->
-               new = Hermetic.whereis(listener, "c")
+               new = Tether.whereis(listener, "c")
                is_pid(new) and new != old
              end)
 
       new = Listening.whereis(listener, "c")
       # The new server peer numbers its calls from 0 again.
-      assert {:ok, {:echo, 2}} = Hermetic.call(new, {:ask, 2, 1_500}, 3_000)
+      assert {:ok, {:echo, 2}} = Tether.call(new, {:ask, 2, 1_500}, 3_000)
     end
 
     test "an answer in flight when its connection ends is dropped, not sent, and frees its slot",
          %{name: name} do
       {listener, client, server} = hold_pair(name)
-      caller = Task.async(fn -> Hermetic.call(client, :hold, 5_000) end)
+      caller = Task.async(fn -> Tether.call(client, :hold, 5_000) end)
       assert_receive {:holding, handler}, 1_000
 
       # The answer is queued behind :replaced: the connection ends first.
@@ -709,7 +709,7 @@ defmodule Hermetic.HandlerTest do
 
       assert {:error, :interrupted} = Task.await(caller)
       gone(server)
-      assert eventually(fn -> Hermetic.peers(listener) == [] end)
+      assert eventually(fn -> Tether.peers(listener) == [] end)
     end
   end
 
@@ -723,12 +723,12 @@ defmodule Hermetic.HandlerTest do
         for round <- 1..6, reduce: [] do
           acc ->
             client = connect(listener, name, hello: %{id: "r#{round}"})
-            for _ <- 1..5, do: spawn(fn -> Hermetic.call(client, :hang, 60_000) end)
+            for _ <- 1..5, do: spawn(fn -> Tether.call(client, :hang, 60_000) end)
             got = hanging(5)
             # The connection is cut, as a misbehaving client would.
             server = Listening.whereis(listener, "r#{round}")
             Process.exit(server, :kill)
-            Hermetic.stop(client)
+            Tether.stop(client)
             acc ++ got
         end
 
@@ -748,21 +748,21 @@ defmodule Hermetic.HandlerTest do
         )
 
       client = connect(listener, name)
-      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      spawn(fn -> Tether.call(client, :hold, 10_000) end)
       assert_receive {:holding, first}, 1_000
-      assert {:error, {:remote, :busy}} = Hermetic.call(client, :hold, 1_000)
+      assert {:error, {:remote, :busy}} = Tether.call(client, :hold, 1_000)
 
       # The connection ends; its handler goes, and the next one has the slot.
       [{_, server}] = Listening.peers(listener)
-      ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^ref, :up}
+      ref = Tether.watch(client)
+      assert_receive {:tether, ^ref, :up}
       Process.exit(server, :kill)
       gone(first)
       # Up again on a new connection, not still up on the old one.
-      assert_receive {:hermetic, ^ref, :down}, 4_000
-      assert_receive {:hermetic, ^ref, :up}, 4_000
+      assert_receive {:tether, ^ref, :down}, 4_000
+      assert_receive {:tether, ^ref, :up}, 4_000
 
-      spawn(fn -> Hermetic.call(client, :hold, 10_000) end)
+      spawn(fn -> Tether.call(client, :hold, 10_000) end)
       assert_receive {:holding, second}, 2_000
       send(second, :answer)
     end
@@ -778,7 +778,7 @@ defmodule Hermetic.HandlerTest do
       # internal processes no public function names.
       %{supervisor: supervisor, tasks: tasks} = :sys.get_state(s)
 
-      for _ <- 1..3_000, do: {:ok, :done} = Hermetic.call(c, :quick)
+      for _ <- 1..3_000, do: {:ok, :done} = Tether.call(c, :quick)
 
       assert eventually(fn -> Task.Supervisor.children(tasks) == [] end)
 
@@ -808,7 +808,7 @@ defmodule Hermetic.HandlerTest do
          %{name: name} do
       listener = listen(name, handler: Hanger)
       c = connect(listener, name)
-      caller = Task.async(fn -> Hermetic.call(c, {:hang, 300}, 5_000) end)
+      caller = Task.async(fn -> Tether.call(c, {:hang, 300}, 5_000) end)
       handler = hanging()
       [{_, s}] = Listening.peers(listener)
 
@@ -822,7 +822,7 @@ defmodule Hermetic.HandlerTest do
          %{name: name} do
       listener = listen(name, handler: Hanger, shutdown_grace_ms: 100)
       c = connect(listener, name)
-      caller = Task.async(fn -> Hermetic.call(c, {:hang, 60_000}, 5_000) end)
+      caller = Task.async(fn -> Tether.call(c, {:hang, 60_000}, 5_000) end)
       handler = hanging()
       [{_, s}] = Listening.peers(listener)
 
@@ -841,7 +841,7 @@ defmodule Hermetic.HandlerTest do
 
       listener =
         listen(name,
-          handler: Hermetic.HandlerTest.Prices,
+          handler: Tether.HandlerTest.Prices,
           authenticate: fn _hello -> {:ok, "c", %{test: test, prices: prices}} end
         )
 
@@ -849,13 +849,13 @@ defmodule Hermetic.HandlerTest do
 
       # As the README has it: the cast is being handled, and the call
       # that followed it reads the price from before.
-      :ok = Hermetic.cast(client, {:set_price, :latte, 450})
+      :ok = Tether.cast(client, {:set_price, :latte, 450})
       assert_receive {:setting, handler}, 5_000
-      assert {:ok, 400} = Hermetic.call(client, {:price, :latte})
+      assert {:ok, 400} = Tether.call(client, {:price, :latte})
 
       send(handler, :go)
-      :ok = Hermetic.sync(client)
-      assert {:ok, 450} = Hermetic.call(client, {:price, :latte})
+      :ok = Tether.sync(client)
+      assert {:ok, 450} = Tether.call(client, {:price, :latte})
     end
   end
 end

@@ -1,4 +1,4 @@
-defmodule Hermetic.Test.Whole.Handlers do
+defmodule Tether.Test.Whole.Handlers do
   @moduledoc false
   # What the whole-connection tests speak, the protocol "whole": calls
   # and casts both ways, each numbered by the test so its handler can say
@@ -39,14 +39,14 @@ defmodule Hermetic.Test.Whole.Handlers do
   end
 end
 
-defmodule Hermetic.Test.Whole.Server do
+defmodule Tether.Test.Whole.Server do
   @moduledoc false
   # The listener's side of "whole". It understands :extra and
   # :extra_note with one field, as version 1 of the protocol has them; a
   # client that says them with a tag as well (as `ClientB`'s tests do) is
   # told :not_understood.
-  @behaviour Hermetic.Handler
-  import Hermetic.Test.Whole.Handlers
+  @behaviour Tether.Handler
+  import Tether.Test.Whole.Handlers
 
   @impl true
   def handle_call({:ask, n, how, ms}, peer) when ask?(n, how, ms), do: run(n, how, ms, peer)
@@ -59,11 +59,11 @@ defmodule Hermetic.Test.Whole.Server do
   def handle_cast({:extra_note, n}, peer) when is_integer(n), do: handle(n, 0, peer)
 end
 
-defmodule Hermetic.Test.Whole.Client do
+defmodule Tether.Test.Whole.Client do
   @moduledoc false
   # The dialing side of "whole".
-  @behaviour Hermetic.Handler
-  import Hermetic.Test.Whole.Handlers
+  @behaviour Tether.Handler
+  import Tether.Test.Whole.Handlers
 
   @impl true
   def handle_call({:ask_back, n, how, ms}, peer) when ask?(n, how, ms),
@@ -74,7 +74,7 @@ defmodule Hermetic.Test.Whole.Client do
     do: handle(n, ms, peer)
 end
 
-defmodule Hermetic.Test.Whole.Ledger do
+defmodule Tether.Test.Whole.Ledger do
   @moduledoc """
   What a test asked of the library, what came back, and what the handlers
   say ran; and the library's guarantees (docs/spec.md C1-C5, L1, L4, L5,
@@ -83,7 +83,7 @@ defmodule Hermetic.Test.Whole.Ledger do
   A ledger is a map: `calls` by number, `casts` in the order sent, and
   the peers killed outright (whose unacknowledged casts nothing can hand
   back: F2). Events are everything the test process received, in order:
-  `{:hermetic, pid, event}` from watching, and `{:whole_synced, sender,
+  `{:tether, pid, event}` from watching, and `{:whole_synced, sender,
   upto, handled}` it put there itself when a `sync/2` said `:ok`, and
   `{:whole_listener_restarted}` before it stopped or killed the listener.
   """
@@ -231,7 +231,7 @@ defmodule Hermetic.Test.Whole.Ledger do
       Map.new(ok_by_sender, fn {pid, ns} -> {pid, ns |> Enum.with_index() |> Map.new()} end)
 
     handed =
-      for {:hermetic, pid, {:unacknowledged, list}} <- events,
+      for {:tether, pid, {:unacknowledged, list}} <- events,
           do: {pid, Enum.map(list, &cast_n/1)}
 
     handed_by_sender =
@@ -344,7 +344,7 @@ defmodule Hermetic.Test.Whole.Ledger do
 
     events
     |> Enum.reduce(start, fn
-      {:hermetic, pid, {:unacknowledged, list}}, acc ->
+      {:tether, pid, {:unacknowledged, list}}, acc ->
         ns = Enum.map(list, &cast_n/1)
         mark = Map.get(acc.marks, pid, 0)
 
@@ -413,7 +413,7 @@ defmodule Hermetic.Test.Whole.Ledger do
   defp watchers(events) do
     {seen, _} =
       Enum.reduce(events, {[], %{}}, fn
-        {:hermetic, pid, event}, {seen, freed} ->
+        {:tether, pid, event}, {seen, freed} ->
           seen = [{pid, {event, Map.get(freed, pid, false)}} | seen]
 
           case event do
@@ -489,14 +489,14 @@ defmodule Hermetic.Test.Whole.Ledger do
   end
 end
 
-defmodule Hermetic.Test.Whole.Leaks do
+defmodule Tether.Test.Whole.Leaks do
   @moduledoc """
   What a test holds of the BEAM, before and after: processes, ports,
   ETS tables, registered names, its own links and monitors, and what the
-  three Registries Hermetic starts hold.
+  three Registries Tether starts hold.
   """
 
-  @registries [Hermetic.Memory, Hermetic.Local, Hermetic.Listening]
+  @registries [Tether.Memory, Tether.Local, Tether.Listening]
 
   def snapshot do
     me = Process.info(self(), [:links, :monitors, :monitored_by])
@@ -574,11 +574,11 @@ defmodule Hermetic.Test.Whole.Leaks do
      ]}
   end
 
-  @doc "Polls `fun` until it is truthy or `ms` pass: the value, or nil (see `Hermetic.Test.Helpers.eventually/2`)."
-  def until(ms, fun), do: Hermetic.Test.Helpers.eventually(fun, ms) || nil
+  @doc "Polls `fun` until it is truthy or `ms` pass: the value, or nil (see `Tether.Test.Helpers.eventually/2`)."
+  def until(ms, fun), do: Tether.Test.Helpers.eventually(fun, ms) || nil
 end
 
-defmodule Hermetic.Test.Whole.Crashes do
+defmodule Tether.Test.Whole.Crashes do
   @moduledoc """
   A `:logger` handler for a long run: it keeps no log, only the crash
   reports in it (a process that terminated, a crash report), the first

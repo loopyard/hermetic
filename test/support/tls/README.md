@@ -1,7 +1,7 @@
 A test certificate authority and a certificate it signed for `localhost` and `127.0.0.1`, for the tests only. Never use them anywhere else: their keys are public.
 
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
-      -keyout ca-key.pem -out ca.pem -days 36500 -subj "/CN=Hermetic test CA" \
+      -keyout ca-key.pem -out ca.pem -days 36500 -subj "/CN=Tether test CA" \
       -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
     openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
       -keyout key.pem -out server.csr -subj "/CN=localhost"

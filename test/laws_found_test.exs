@@ -1,4 +1,4 @@
-defmodule Hermetic.LawsFoundTest do
+defmodule Tether.LawsFoundTest do
   @moduledoc """
   Four bugs the Lean laws (laws/) found: each law could not be proved
   because it was false. All four are fixed, and the laws now state the
@@ -7,8 +7,8 @@ defmodule Hermetic.LawsFoundTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.{Backoff, Outbox, Running}
-  alias Hermetic.Listener.Registry
+  alias Tether.{Backoff, Outbox, Running}
+  alias Tether.Listener.Registry
 
   # Past 2^53, cap - min was rounded to a float, sometimes up, and the
   # wait went past max. Fixed by never adding more than cap - min.

@@ -1,7 +1,7 @@
-defmodule Hermetic.Test.ServerHandler do
+defmodule Tether.Test.ServerHandler do
   @moduledoc false
   # What the tests' listeners answer with: the protocol "demo".
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:grant, "nope.example"}, _peer), do: :refused
@@ -15,7 +15,7 @@ defmodule Hermetic.Test.ServerHandler do
       do: {:granted, byte_size(host) * 10}
 
   # The test that set this connection up, from the assigns its
-  # authenticate gave (see `Hermetic.listen/1`).
+  # authenticate gave (see `Tether.listen/1`).
   def handle_call({:slow, ms}, peer) when is_integer(ms) and ms in 0..5_000 do
     tell(peer, {:slow_started, ms})
     # A handler that takes `ms` to answer: the work, not a wait.
@@ -40,21 +40,21 @@ defmodule Hermetic.Test.ServerHandler do
   defp tell(peer, message), do: if(pid = peer.assigns[:test], do: send(pid, message))
 end
 
-defmodule Hermetic.Test.ClientHandler do
+defmodule Tether.Test.ClientHandler do
   @moduledoc false
   # The test that dialed, from the assigns it connected with.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:revoke, host}, peer) when is_binary(host) and byte_size(host) <= 64,
     do: if(pid = peer.assigns[:test], do: send(pid, {:revoked, host}))
 end
 
-defmodule Hermetic.Test.Greeter do
+defmodule Tether.Test.Greeter do
   @moduledoc false
   # The protocol "greeting": a listener whose `authenticate:` names the
   # client and gives it a tier.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:me, peer), do: {:you, peer.id, peer.assigns.tier}

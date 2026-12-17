@@ -7,12 +7,12 @@ Things you meet after the first deploy: changing certificates and secrets, takin
 Make the root once, where its key will stay. Issue one identity for the server and one for each machine.
 
 ```elixir
-authority = Hermetic.Authority.new("coffee")
-File.write!("authority.pem", Hermetic.Authority.to_pem(authority))   # keep this safe
+authority = Tether.Authority.new("coffee")
+File.write!("authority.pem", Tether.Authority.to_pem(authority))   # keep this safe
 
-hq = Hermetic.Authority.issue(authority, "hq", :server)
-shop = Hermetic.Authority.issue(authority, "main-street")
-File.write!("main-street.pem", Hermetic.Authority.to_pem(shop))       # goes to that machine
+hq = Tether.Authority.issue(authority, "hq", :server)
+shop = Tether.Authority.issue(authority, "main-street")
+File.write!("main-street.pem", Tether.Authority.to_pem(shop))       # goes to that machine
 ```
 
 On each machine, read it back and pass it as `identity:`. A function
@@ -22,15 +22,15 @@ so the private key never sits in the supervisor's child spec:
 ```elixir
 defmodule Shop.Keys do
   def identity do
-    {:ok, identity} = Hermetic.Authority.from_pem(File.read!("main-street.pem"))
+    {:ok, identity} = Tether.Authority.from_pem(File.read!("main-street.pem"))
     identity
   end
 end
 
-{Hermetic.Client, name: Coffee.HQ, identity: {Shop.Keys, :identity, []}, server: "hq", ...}
+{Tether.Client, name: Coffee.HQ, identity: {Shop.Keys, :identity, []}, server: "hq", ...}
 ```
 
-`server:` is the name in the certificate of the server this machine means. A server certificate the same root issued to any other name is refused, and the dial fails as `:wrong_server` (`Hermetic.info/1`'s `dial_error`). A client with `identity:` has to say it; `server: :any` takes every server the root issued one to.
+`server:` is the name in the certificate of the server this machine means. A server certificate the same root issued to any other name is refused, and the dial fails as `:wrong_server` (`Tether.info/1`'s `dial_error`). A client with `identity:` has to say it; `server: :any` takes every server the root issued one to.
 
 An identity file holds that machine's private key. Move it the way you would move a password. The root's key can sign an identity for any name, so it should exist in one place.
 
@@ -45,12 +45,12 @@ end
 ```
 
 ```elixir
-if peer = Hermetic.whereis(listener, "main-street"), do: Hermetic.stop(peer)
+if peer = Tether.whereis(listener, "main-street"), do: Tether.stop(peer)
 ```
 
 There is no revocation list to publish. The server decides on every connection.
 
-A name covers every certificate that machine has ever been issued. To refuse one certificate and keep the machine (its key leaked, and you have since renewed it), refuse by fingerprint. `authenticate:` is given `fingerprint` beside `name`, and `Hermetic.Authority.fingerprint/1` gives the same value for a certificate you hold.
+A name covers every certificate that machine has ever been issued. To refuse one certificate and keep the machine (its key leaked, and you have since renewed it), refuse by fingerprint. `authenticate:` is given `fingerprint` beside `name`, and `Tether.Authority.fingerprint/1` gives the same value for a certificate you hold.
 
 ## The server's certificate lasts 30 days: renew it where the listener reads it
 
@@ -61,23 +61,23 @@ Give the listener its identity as a function. It is called for each connection's
 ```elixir
 defmodule HQ.Keys do
   def identity do
-    {:ok, hq} = Hermetic.Authority.from_pem(File.read!("hq.pem"))
+    {:ok, hq} = Tether.Authority.from_pem(File.read!("hq.pem"))
     hq
   end
 
   # Daily, from whatever runs your scheduled jobs.
   def renew do
-    left = DateTime.diff(Hermetic.Authority.expires(identity().certificate), DateTime.utc_now(), :day)
+    left = DateTime.diff(Tether.Authority.expires(identity().certificate), DateTime.utc_now(), :day)
 
     if left < 10 do
-      {:ok, authority} = Hermetic.Authority.from_pem(File.read!("authority.pem"))
-      File.write!("hq.pem.new", Hermetic.Authority.to_pem(Hermetic.Authority.issue(authority, "hq", :server)))
+      {:ok, authority} = Tether.Authority.from_pem(File.read!("authority.pem"))
+      File.write!("hq.pem.new", Tether.Authority.to_pem(Tether.Authority.issue(authority, "hq", :server)))
       File.rename!("hq.pem.new", "hq.pem")
     end
   end
 end
 
-{Hermetic.Listener, identity: {HQ.Keys, :identity, []}, ...}
+{Tether.Listener, identity: {HQ.Keys, :identity, []}, ...}
 ```
 
 The new certificate has the same name, so clients that name `server: "hq"` take it. If renewal stops, clients refuse the server once the last certificate's 30 days are up, so watch for that job failing.
@@ -88,16 +88,16 @@ The private key never leaves the machine. Add a clause to the server's handler:
 
 ```elixir
 def handle_call({:renew, public}, peer) when is_binary(public) and byte_size(public) <= 65 do
-  {:issued, Hermetic.Authority.certify(authority(), peer.id, public)}
+  {:issued, Tether.Authority.certify(authority(), peer.id, public)}
 end
 ```
 
 The machine makes a new key and sends the public half. The certificate that comes back is plain data like any reply, so the machine checks it is a binary before it keeps it.
 
 ```elixir
-%{key: key, public: public} = Hermetic.Authority.key()
-{:ok, {:issued, certificate}} = Hermetic.call(Coffee.HQ, {:renew, public})
-identity = Hermetic.Authority.identity(certificate, key, Shop.Keys.identity().authority)
+%{key: key, public: public} = Tether.Authority.key()
+{:ok, {:issued, certificate}} = Tether.call(Coffee.HQ, {:renew, public})
+identity = Tether.Authority.identity(certificate, key, Shop.Keys.identity().authority)
 # store it where Shop.Keys.identity/0 reads it, then restart the client
 ```
 
@@ -109,7 +109,7 @@ The old certificate keeps working until you refuse its fingerprint, so there is 
 
 Every end can trust more than one root. Use that to overlap the old and the new.
 
-1. Make the new root. Give every machine and the server both roots with `Hermetic.Authority.trust(identity, new_root.certificate)`. Nothing else changes yet.
+1. Make the new root. Give every machine and the server both roots with `Tether.Authority.trust(identity, new_root.certificate)`. Nothing else changes yet.
 2. Issue new identities from the new root, each still trusting the old one, and move machines over one at a time (renewal above does this without a visit).
 3. Move the server to an identity from the new root. Machines on either root still reach it.
 4. When nothing is left on the old root, drop it from every identity.
@@ -134,51 +134,51 @@ A secret must be random bytes, such as `:crypto.strong_rand_bytes(32)`, not a pa
 
 ## See every connection, and what it holds
 
-`Hermetic.connections/2` asks every peer of a listener at once and gives what each says of itself. `Hermetic.listener_info/1` says what the listener holds. Both read what the processes keep already, so a page can poll them every second or two:
+`Tether.connections/2` asks every peer of a listener at once and gives what each says of itself. `Tether.listener_info/1` says what the listener holds. Both read what the processes keep already, so a page can poll them every second or two:
 
 ```elixir
-{:ok, listener} = Hermetic.listener_info(Coffee.Shops)
+{:ok, listener} = Tether.listener_info(Coffee.Shops)
 # %{address: 4100, link: :tls, protocol: "coffee", peers: 212, handshakes: 3,
 #   max_peers: 1_000, max_handshakes: 100, max_peers_per_address: 1_000,
 #   held_bytes: 18_432_120, max_listener_bytes: 1_073_741_824,
 #   accepted: 1_845, turned_away: 0}
 
-for {pid, {:ok, c}} <- Hermetic.connections(Coffee.Shops) do
+for {pid, {:ok, c}} <- Tether.connections(Coffee.Shops) do
   [c.id, c.phase, c.version, c.pending, c.running, c.unacknowledged,
    c.send_queue, c.quiet_ms, c.rtt_ms, c.up_ms, c.last_down]
 end
 ```
 
-A peer too busy to answer within the timeout (a second) is `{pid, {:error, :timeout}}` instead, and is the one to look at. A client is the same `Hermetic.info/1` on its own side. Every field is described under `t:Hermetic.info/0`; each heartbeat of each connection also sends the numbers among them as a `[:hermetic, :connection, :stats]` event, for charts.
+A peer too busy to answer within the timeout (a second) is `{pid, {:error, :timeout}}` instead, and is the one to look at. A client is the same `Tether.info/1` on its own side. Every field is described under `t:Tether.info/0`; each heartbeat of each connection also sends the numbers among them as a `[:tether, :connection, :stats]` event, for charts.
 
 ## Close one connection
 
-`Hermetic.kick/1` closes a connection as if the network had dropped it. A listener's peer is named by its id:
+`Tether.kick/1` closes a connection as if the network had dropped it. A listener's peer is named by its id:
 
 ```elixir
-Hermetic.kick({:via, Hermetic.Listener, {Coffee.Shops, "main-street"}})
+Tether.kick({:via, Tether.Listener, {Coffee.Shops, "main-street"}})
 ```
 
-Its client dials again after its backoff, so this is for a connection that is stuck or holding something it should not, not for keeping a machine out. To keep it out, refuse it in `authenticate:` first (above), then kick it. `Hermetic.stop/1` on a client stops it for good.
+Its client dials again after its backoff, so this is for a connection that is stuck or holding something it should not, not for keeping a machine out. To keep it out, refuse it in `authenticate:` first (above), then kick it. `Tether.stop/1` on a client stops it for good.
 
 ## When something is wrong, where to look
 
 | What you see | Look at |
 |---|---|
-| `cast/3` returns `:busy` | `[:hermetic, :busy]` says which limit. At `:cast_window`, this side's `unacknowledged` is at `cast_window`, and the other side's `unhandled` says its cast handler is behind. At `:max_send_queue_bytes`, see `send_queue` below |
+| `cast/3` returns `:busy` | `[:tether, :busy]` says which limit. At `:cast_window`, this side's `unacknowledged` is at `cast_window`, and the other side's `unhandled` says its cast handler is behind. At `:max_send_queue_bytes`, see `send_queue` below |
 | `call/3` returns `{:remote, :busy}` | The other side's `running` and `running_bytes`, against its `max_calls` and `max_call_bytes`: its handlers are slow, or the calls are big. On a listener, also its `held_bytes` against `max_listener_bytes`: all its connections together hold that much |
 | `call/3` returns `:busy` | `pending` against `max_waiting` (answers are slow to come), or `send_queue` |
 | `send_queue` stays up | The other side reads slowly, or the link is slow: `rtt_ms` and `quiet_ms`. Past twice `max_send_queue_bytes` the connection is closed as `:overloaded` |
-| Calls time out | `rtt_ms` (it counts the time queued behind other frames), the other side's `running`, and `[:hermetic, :handler, :stop]` durations there |
+| Calls time out | `rtt_ms` (it counts the time queued behind other frames), the other side's `running`, and `[:tether, :handler, :stop]` durations there |
 | Connections end as `:silent` | `quiet_ms` was past `dead_after_ms`: the other side, or the path to it, stopped. `rtt_ms` before it says whether it was slowing down |
-| Connections end as `:stuck` | A cast handler ran past `cast_handler_timeout`: `[:hermetic, :handler, :timeout]` with `what: :cast` names the message |
+| Connections end as `:stuck` | A cast handler ran past `cast_handler_timeout`: `[:tether, :handler, :timeout]` with `what: :cast` names the message |
 | A client does not connect | Its `dial_error` and `failed_dials`. On the listener, `turned_away` rising, and `handshakes` near `max_handshakes` |
-| A client keeps reconnecting | Its `connections` and `last_down`, and `[:hermetic, :connection, :down]` with its `:duration` |
+| A client keeps reconnecting | Its `connections` and `last_down`, and `[:tether, :connection, :down]` with its `:duration` |
 | Memory grows | `peers` on the listener, and across `connections/2` the sum of `running_bytes`, `unacknowledged_bytes` and `send_queue`. The next section says how far each can go |
 
 ## What gets logged
 
-Hermetic logs through Elixir's `Logger`, which writes to the console unless your application sends it elsewhere. It never opens a file of its own.
+Tether logs through Elixir's `Logger`, which writes to the console unless your application sends it elsewhere. It never opens a file of its own.
 
 A peer can't make it log without limit. The first message a connection has refused is logged, and so is the first of your handlers on it to raise or give a reply that is not plain data; after that they are counted. Every refusal is also a `:telemetry` event, which is the place to watch for a peer that keeps trying.
 
@@ -202,14 +202,14 @@ Every table and queue has a limit, so nothing a peer does can make a connection 
 | `send_timeout` | `dead_after_ms` (45 s) | A write the other side doesn't take is given up, and the connection ends. Over TCP, TLS and `:local`, a frame is written 64 KB at a time, so this is a limit on each 64 KB and not on a whole frame |
 | `call_handler_timeout` | 60 s | A handler of the other side's call is stopped, and its caller told `:timeout`; sooner if the caller's own time runs out, then without a word |
 | `cast_handler_timeout` | 60 s | A cast handler still running ends the connection as `:stuck`; the sender gets its unacknowledged casts back |
-| `max_frame_bytes` | 1 MB | The connection is closed. Each side tells the other its limit in the handshake, so a peer running Hermetic doesn't get there: its `call/3` or `cast/3` of more than this side reads returns `{:invalid, :too_big}`, and its reply of more is `:bad_reply` to the caller here |
+| `max_frame_bytes` | 1 MB | The connection is closed. Each side tells the other its limit in the handshake, so a peer running Tether doesn't get there: its `call/3` or `cast/3` of more than this side reads returns `{:invalid, :too_big}`, and its reply of more is `:bad_reply` to the caller here |
 | `shutdown_grace_ms` | 5 s | Handlers still running at a stop are killed |
 
 Both sides announce `max_casts` and `max_cast_bytes` in the handshake, under its proof, and each keeps to the smaller of the two sides' limits, so a cast window is never more than either side allows. Writes are a writer process's, one per connection: a peer is never blocked in a write, and a side that stops reading costs the other at most its send queue, then `send_timeout`.
 
 A big message does not hold up the small ones behind it. A call's message, a cast's message or a reply of more than 64 KB goes in parts of 64 KB, and the writer sends frames handed to it meanwhile between two parts, so a ping, an acknowledgement, a cancel or a small call waits for one part of a big message, not all of it (docs/wire.md, "A big message comes in parts"). A call whose caller stops waiting before its turn to be written is dropped, never sent.
 
-A big frame on a slow link is not a dead connection. Over TCP, TLS and `:local` the writer writes a frame 64 KB at a time, so `send_timeout` is spent on each 64 KB: no write, the frame's own or a heartbeat's after it, waits on more than one slice to drain. The reader counts bytes of a frame still on its way as heard, so `dead_after_ms` is how long nothing at all arrives, not how long a frame takes. A 96 MB frame on a 1 Mbit/s uplink takes over twelve minutes and stays up; a reader that stops reading is still cut off within `send_timeout`, and a link that goes silent within `dead_after_ms`. A handler stopped at its time is a `[:hermetic, :handler, :timeout]` event.
+A big frame on a slow link is not a dead connection. Over TCP, TLS and `:local` the writer writes a frame 64 KB at a time, so `send_timeout` is spent on each 64 KB: no write, the frame's own or a heartbeat's after it, waits on more than one slice to drain. The reader counts bytes of a frame still on its way as heard, so `dead_after_ms` is how long nothing at all arrives, not how long a frame takes. A 96 MB frame on a 1 Mbit/s uplink takes over twelve minutes and stays up; a reader that stops reading is still cut off within `send_timeout`, and a link that goes silent within `dead_after_ms`. A handler stopped at its time is a `[:tether, :handler, :timeout]` event.
 
 When a listener or a connection stops, every process it started stops with it. A test starts a busy listener, stops it, and checks that nothing is left running.
 
@@ -226,7 +226,7 @@ Each limit above bounds one thing a connection holds. Added up, with the default
 | The frame being read, a reply coming in parts, and the socket's buffer | 3 MB | times `max_peers` |
 | In all | about 67 MB | |
 
-The first two rows are what clients make a listener hold, and a thousand connections each within its own limits could together hold a thousand times them. So a listener holds them all to one number, `max_listener_bytes`. A call that would go past it is answered `:busy`, as at a connection's own limits, and its caller is given `{:remote, :busy}`. A cast can't be turned away (the window it came in was already given), so the connection it came on is closed as `:overloaded`, and its client is given back the casts that were not acknowledged. `held_bytes` in `Hermetic.listener_info/1` says how much is held now. The other rows are per connection: the casts this side sent and the replies its handlers gave are this side's own doing, and the frame being read is bounded by `max_frame_bytes`.
+The first two rows are what clients make a listener hold, and a thousand connections each within its own limits could together hold a thousand times them. So a listener holds them all to one number, `max_listener_bytes`. A call that would go past it is answered `:busy`, as at a connection's own limits, and its caller is given `{:remote, :busy}`. A cast can't be turned away (the window it came in was already given), so the connection it came on is closed as `:overloaded`, and its client is given back the casts that were not acknowledged. `held_bytes` in `Tether.listener_info/1` says how much is held now. The other rows are per connection: the casts this side sent and the replies its handlers gave are this side's own doing, and the frame being read is bounded by `max_frame_bytes`.
 
 ### A frame decodes to at most 16 times its bytes
 

@@ -1,6 +1,6 @@
-# Why Hermetic, and what came before
+# Why Tether, and what came before
 
-Hermetic is a library for two Elixir applications that need to talk when one doesn't trust the other. This page is the case for it: what else could do the job, and the older systems it borrows from.
+Tether is a library for two Elixir applications that need to talk when one doesn't trust the other. This page is the case for it: what else could do the job, and the older systems it borrows from.
 
 ## What else could do this
 
@@ -26,7 +26,7 @@ Remote calls over their own TCP connections, not over the cluster's.
 
 ### UBF
 
-Joe Armstrong's design from 2002. Two sides agree on a contract of message types, and a checker on the connection rejects everything else. Hermetic started from this idea.
+Joe Armstrong's design from 2002. Two sides agree on a contract of message types, and a checker on the connection rejects everything else. Tether started from this idea.
 
 **Why not:** it isn't maintained, it has its own data format, and its contract tracks a conversation's state, which doesn't survive a connection that drops and comes back.
 
@@ -38,7 +38,7 @@ What Loopyard used first, and what most people would reach for. It works and it 
 
 ### gRPC
 
-Typed service definitions with good rules for changing them. Hermetic borrowed one: a message never changes its meaning within a version.
+Typed service definitions with good rules for changing them. Tether borrowed one: a message never changes its meaning within a version.
 
 **Why not:** a code generator, an HTTP/2 stack and a second type system, between two applications that already share a language.
 
@@ -50,9 +50,9 @@ Message brokers built for devices on bad connections.
 
 ### ZeroMQ and NNG
 
-Messaging sockets with no broker. They sit one level above TCP and do the framing, the reconnecting and patterns like request and reply, so you send messages and not bytes. This is the nearest family to Hermetic.
+Messaging sockets with no broker. They sit one level above TCP and do the framing, the reconnecting and patterns like request and reply, so you send messages and not bytes. This is the nearest family to Tether.
 
-**Why not:** they hide the connection on purpose. A peer going away is not reported, and messages queued for it wait or are dropped without the sender being told, which is the one thing Hermetic exists to report. A message is bytes, with nothing checked. From Elixir it is also a C library behind a NIF, or a partial rewrite.
+**Why not:** they hide the connection on purpose. A peer going away is not reported, and messages queued for it wait or are dropped without the sender being told, which is the one thing Tether exists to report. A message is bytes, with nothing checked. From Elixir it is also a C library behind a NIF, or a partial rewrite.
 
 ### Phoenix Channels
 
@@ -82,7 +82,7 @@ In occam, every channel declared a protocol: the exact structure of every messag
 
 ### MIT, 1984 and 1988
 
-Saltzer, Reed and Clark's "End-to-End Arguments in System Design" showed that only the two ends can know a thing was done: no acknowledgement lower down can say so. Liskov and Shrira's "Promises" then gave Argus call-streams: calls and one-way sends over a stream, delivered in order exactly once, or the stream *breaks* and every call without a reply is told. That is Hermetic's link, nearly word for word, and where its acknowledged casts come from.
+Saltzer, Reed and Clark's "End-to-End Arguments in System Design" showed that only the two ends can know a thing was done: no acknowledgement lower down can say so. Liskov and Shrira's "Promises" then gave Argus call-streams: calls and one-way sends over a stream, delivered in order exactly once, or the stream *breaks* and every call without a reply is told. That is Tether's link, nearly word for word, and where its acknowledged casts come from.
 
 ### Sun, 1994
 
@@ -94,7 +94,7 @@ Brown and Sahlin extended Erlang so remotely sourced code could run under a poli
 
 ### UBF, 2002
 
-Joe Armstrong's contract checker, placed between client and server, checking every interaction is legal. Erlang's own co-creator, solving this exact problem. A UBF contract is also a state machine: which messages are legal depends on what was said before. Hermetic has no contract language at all, only function clauses, and keeps no state per connection for them: a state would have to survive a reconnect, and a connection that drops is the ordinary case here. It stayed a niche format while the world went to HTTP and JSON.
+Joe Armstrong's contract checker, placed between client and server, checking every interaction is legal. Erlang's own co-creator, solving this exact problem. A UBF contract is also a state machine: which messages are legal depends on what was said before. Tether has no contract language at all, only function clauses, and keeps no state per connection for them: a state would have to survive a reconnect, and a connection that drops is the ordinary case here. It stayed a niche format while the world went to HTTP and JSON.
 
 ### Why they didn't last
 
@@ -103,7 +103,7 @@ They were tied to platforms that died (SNA, the transputer). They hid the networ
 ### Why now
 
 - Both ends speak Elixir, so a message needs no translation between languages, which is where most of IDL's pain lived. A function clause with guards already says what a message must look like.
-- The BEAM already has the right semantics. Processes, monitors and timeouts assume failure, so Hermetic doesn't hide the network: every call says ok, error, timeout, interrupted or disconnected. That's Waldo's lesson, taken.
+- The BEAM already has the right semantics. Processes, monitors and timeouts assume failure, so Tether doesn't hide the network: every call says ok, error, timeout, interrupted or disconnected. That's Waldo's lesson, taken.
 - It's a library, not a runtime change.
 - TLS is free, and dialing out over it goes through almost any network.
 - Running pieces of one application on machines you don't control (edge nodes, agents, relays) is now ordinary.

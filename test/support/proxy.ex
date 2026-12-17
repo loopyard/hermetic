@@ -1,8 +1,8 @@
-defmodule Hermetic.Test.Proxy do
+defmodule Tether.Test.Proxy do
   @moduledoc """
   A proxy between two peers that misbehaves on command, frame by frame.
 
-      proxy = start_supervised!({Hermetic.Test.Proxy, to: server_port})
+      proxy = start_supervised!({Tether.Test.Proxy, to: server_port})
       client connects to Proxy.port(proxy)
 
       Proxy.cut(proxy)              # close every connection through it now
@@ -11,7 +11,7 @@ defmodule Hermetic.Test.Proxy do
       Proxy.mode(proxy, :pass)      # back to normal; stalled frames go on
       Proxy.delay(proxy, 100)       # add 100 ms to every frame
 
-  It speaks Hermetic's framing (`packet: 4`), so it holds or drops whole
+  It speaks Tether's framing (`packet: 4`), so it holds or drops whole
   frames, the way a real network fails a connection: a stall, a half-open
   link that says nothing, a cut.
   """

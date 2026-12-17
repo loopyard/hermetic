@@ -1,14 +1,14 @@
-defmodule Hermetic.ConformanceCastsTest do
+defmodule Tether.ConformanceCastsTest do
   @moduledoc """
-  formal/tla/Casts.tla, tied to lib/hermetic/casts.ex: every trace in
+  formal/tla/Casts.tla, tied to lib/tether/casts.ex: every trace in
   formal/tla/traces/CastsTrace*.json (TLC's simulation of the model,
-  formal/tla/traces.sh) is replayed through `Hermetic.Casts`, and the
+  formal/tla/traces.sh) is replayed through `Tether.Casts`, and the
   code must do at each step what the model did. See
-  `Hermetic.Conformance.Casts` for the mapping and the abstraction.
+  `Tether.Conformance.Casts` for the mapping and the abstraction.
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Conformance
+  alias Tether.Conformance
 
   # Every action of the model, each seen in some trace. SAckBad is not:
   # the model's receiver never says a number it could not have, so no
@@ -30,8 +30,8 @@ defmodule Hermetic.ConformanceCastsTest do
     end
   end
 
-  test "Hermetic.Casts does what Casts.tla does, at every step of every trace" do
-    result = Conformance.replay_all(@files, Conformance.Casts, Hermetic.Casts)
+  test "Tether.Casts does what Casts.tla does, at every step of every trace" do
+    result = Conformance.replay_all(@files, Conformance.Casts, Tether.Casts)
 
     assert result.failures == [],
            Enum.map_join(result.failures, "\n", &Conformance.describe/1)

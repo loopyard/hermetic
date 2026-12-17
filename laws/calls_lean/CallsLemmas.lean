@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.CallsLawsTest
+public import Elixir.Tether.CallsLawsTest
 public import Erlang.program
 public import MapLemmas
 
@@ -13,7 +13,7 @@ map of entries `ws`, whose keys are distinct and each `Good`. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CallsLawsTest
+namespace Elixir.Tether.CallsLawsTest
 open Lynx
 
 def Good (n : Int) (e : Term × Term) : Prop :=
@@ -139,7 +139,7 @@ theorem t_next_busy (c : Term) (cc : Term.Canonical c)
     (requires : «next_busy:requires/1» c = .ok Term.true) :
     «next_busy:ensures/1» c = .ok Term.true := by
   obtain ⟨es, n, l, ws, rfl, ln, ll, lw, d, -⟩ := calls_shape c cc requires
-  simp [«next_busy:ensures/1», Elixir.Hermetic.Calls.«next/1», Term.getMapKeys_map, ln, ll, lw, size_dist d]
+  simp [«next_busy:ensures/1», Elixir.Tether.Calls.«next/1», Term.getMapKeys_map, ln, ll, lw, size_dist d]
   by_cases h : (ws.length : Int) < l <;> simp [h, «next_ok?/2», Term.getMapKeys_map, ln, ll, lw, size_dist d,
     Term.true] <;> omega
 
@@ -191,7 +191,7 @@ theorem t_answered_once (c ref : Term) (cc : Term.Canonical c)
   obtain ⟨ln, ll, lw, d, hg, g1, g2, g3⟩ := T0
   cases hk : Term.mapLookup ws ref with
   | none =>
-    simp [«answered_once:ensures/2», Elixir.Hermetic.Calls.«answered/2», Term.getMapKeys_map, lw,
+    simp [«answered_once:ensures/2», Elixir.Tether.Calls.«answered/2», Term.getMapKeys_map, lw,
       Term.getMapKeys_single, hk, «answered_ok?/3», Erlang.erlang.«is_map_key/2», Erlang.erlang.«not/1», Term.true, Term.false]
   | some v =>
     obtain ⟨e, m, k, rfl⟩ := lookup_mem hk
@@ -201,7 +201,7 @@ theorem t_answered_once (c ref : Term) (cc : Term.Canonical c)
     have T' := tab_waiting T _ d' (fun x mx => (List.mem_filter.mp mx).1) (by omega)
     have ct := calls_true T'
     obtain ⟨ln', -, lw', -⟩ := T'
-    simp [«answered_once:ensures/2», Elixir.Hermetic.Calls.«answered/2», Term.getMapKeys_map, lw,
+    simp [«answered_once:ensures/2», Elixir.Tether.Calls.«answered/2», Term.getMapKeys_map, lw,
       Term.getMapKeys_single, hk, remove_eq, upd _ lw, «answered_ok?/3», Erlang.erlang.«is_map_key/2»,
       get_of_lookup hk, ct, ln, ln', lw', size_dist d, size_dist d', filter_none, Term.true, Term.false,
       Erlang.erlang.«map_get/2», Erlang.erlang.«element/2»]
@@ -231,7 +231,7 @@ theorem t_asked_one (c who kept : Term) (cc : Term.Canonical c)
   obtain ⟨ln, ll, lw, d, hg, g1, g2, g3⟩ := T
   have room : (ws.length : Int) < l := by
     refine Classical.byContradiction fun h => ?_
-    simp [Elixir.Hermetic.Calls.«next/1», Term.getMapKeys_map, ln, ll, lw, size_dist d, h, «ok?/1»] at hok
+    simp [Elixir.Tether.Calls.«next/1», Term.getMapKeys_map, ln, ll, lw, size_dist d, h, «ok?/1»] at hok
   have fr := fresh_next hg
   have pf := put_fresh (v := .tuple #[who, kept]) ws fr
   obtain ⟨ws2, hw2⟩ : ∃ ws2, ws2 = ws ++ [(Term.integer n, Term.tuple #[who, kept])] := ⟨_, rfl⟩
@@ -271,9 +271,9 @@ theorem t_asked_one (c who kept : Term) (cc : Term.Canonical c)
   have upd2 : Erlang.maps.«update/3» (.atom "waiting") (.map ws2) (.map (Term.mapPut (.atom "next") (.integer (n + 1)) es)) =
       .ok (.map (Term.mapPut (.atom "waiting") (.map ws2) (Term.mapPut (.atom "next") (.integer (n + 1)) es))) :=
     upd (v := .map ws) _ (by simp [lw])
-  simp [«asked_one:ensures/3», Elixir.Hermetic.Calls.«asked/4», Term.getMapKeys_map, ln, ll, lw, room, Erlang.erlang.«and/2», Erlang.maps.«put/3»,
-    pf, upd1, upd2, «asked_ok?/4», ct, ln2, lw2, size_dist d, size_dist d2, Elixir.Hermetic.Calls.«answered/2»,
+  simp [«asked_one:ensures/3», Elixir.Tether.Calls.«asked/4», Term.getMapKeys_map, ln, ll, lw, room, Erlang.erlang.«and/2», Erlang.maps.«put/3»,
+    pf, upd1, upd2, «asked_ok?/4», ct, ln2, lw2, size_dist d, size_dist d2, Elixir.Tether.Calls.«answered/2»,
     Term.getMapKeys_single, look, remove_eq, back, «taken_back?/4», Term.true, upd (.map ws) lw2]
   simp [hw2]
 
-end Elixir.Hermetic.CallsLawsTest
+end Elixir.Tether.CallsLawsTest

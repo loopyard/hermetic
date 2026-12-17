@@ -1,7 +1,7 @@
-defmodule Hermetic.CallTest.ServerHandler do
+defmodule Tether.CallTest.ServerHandler do
   @moduledoc false
   # The listener's side of the protocol "call".
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:grant, "nope.example"}, _peer), do: :refused
@@ -37,7 +37,7 @@ defmodule Hermetic.CallTest.ServerHandler do
   def handle_call({:give, n}, _peer) when n in 0..1_000_000, do: :binary.copy("z", n)
 end
 
-defmodule Hermetic.CallTest do
+defmodule Tether.CallTest do
   @moduledoc """
   A call over a real connection: it is answered with what its handler
   returns, or its caller is told which of three it was. `:disconnected`
@@ -48,11 +48,11 @@ defmodule Hermetic.CallTest do
   """
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.CallTest.ServerHandler
-  alias Hermetic.Test.{ClientHandler, Wire}
-  alias Hermetic.Transport
+  alias Tether.CallTest.ServerHandler
+  alias Tether.Test.{ClientHandler, Wire}
+  alias Tether.Transport
 
   @moduletag :capture_log
 
@@ -90,15 +90,15 @@ defmodule Hermetic.CallTest do
   end
 
   defp listen(opts \\ []) do
-    {:ok, l} = Hermetic.listen(server(opts))
-    on_exit(fn -> Hermetic.stop(l) end)
-    {l, Hermetic.address(l)}
+    {:ok, l} = Tether.listen(server(opts))
+    on_exit(fn -> Tether.stop(l) end)
+    {l, Tether.address(l)}
   end
 
   # Connected and up.
   defp connect(port, opts \\ []) do
-    {:ok, c} = Hermetic.connect(client(port, opts))
-    on_exit(fn -> Hermetic.stop(c) end)
+    {:ok, c} = Tether.connect(client(port, opts))
+    on_exit(fn -> Tether.stop(c) end)
     wait_up(c)
   end
 
@@ -128,8 +128,8 @@ defmodule Hermetic.CallTest do
   end
 
   defp running(l) do
-    case Hermetic.peers(l) do
-      [{_, s}] -> Hermetic.Test.Peers.info(s).running
+    case Tether.peers(l) do
+      [{_, s}] -> Tether.Test.Peers.info(s).running
       _ -> :none
     end
   end
@@ -171,7 +171,7 @@ defmodule Hermetic.CallTest do
 
   defp drain(s, acc) do
     case :gen_tcp.recv(s, 0, 500) do
-      {:ok, frame} -> drain(s, [Hermetic.Test.Wire.term(frame) | acc])
+      {:ok, frame} -> drain(s, [Tether.Test.Wire.term(frame) | acc])
       {:error, _} -> Enum.reverse(acc)
     end
   end
@@ -188,7 +188,7 @@ defmodule Hermetic.CallTest do
   defp fake(s, reasons) do
     receive do
       {:tcp, ^s, frame} ->
-        case Hermetic.Test.Wire.term(frame) do
+        case Tether.Test.Wire.term(frame) do
           {:call, ref, _, _left} ->
             [reason | rest] = reasons
             :ok = Wire.send_term(s, {:fail, ref, reason})
@@ -250,25 +250,25 @@ defmodule Hermetic.CallTest do
       {_l, port} = listen()
       peer = connect(port)
 
-      assert {:ok, {:granted, 9}} = Hermetic.call(peer, {:grant, "a.example"})
-      assert {:ok, :refused} = Hermetic.call(peer, {:grant, "nope.example"})
+      assert {:ok, {:granted, 9}} = Tether.call(peer, {:grant, "a.example"})
+      assert {:ok, :refused} = Tether.call(peer, {:grant, "nope.example"})
     end
 
     test "call with timeout :infinity answers rather than raising" do
       {_l, port} = listen()
       client = connect(port)
-      assert {:ok, {:granted, 1}} = Hermetic.call(client, {:grant, "a"}, :infinity)
+      assert {:ok, {:granted, 1}} = Tether.call(client, {:grant, "a"}, :infinity)
     end
 
     test "a call not answered in time is a timeout, and its late answer is ignored" do
       {_l, port} = listen()
       peer = connect(port)
 
-      assert {:error, :timeout} = Hermetic.call(peer, {:slow, 300}, 50)
+      assert {:error, :timeout} = Tether.call(peer, {:slow, 300}, 50)
       # Its handler has ended, stopped or answered, before the next call.
       assert_receive {:slow, handler}
       gone(handler)
-      assert {:ok, :done} = Hermetic.call(peer, {:slow, 0})
+      assert {:ok, :done} = Tether.call(peer, {:slow, 0})
     end
 
     test "answers reach only their own caller, and never more than max_calls handlers run" do
@@ -277,7 +277,7 @@ defmodule Hermetic.CallTest do
       at = {:call_test, make_ref()}
 
       {:ok, listener} =
-        Hermetic.Listener.start_link(
+        Tether.Listener.start_link(
           transport: :memory,
           address: at,
           max_calls: 5,
@@ -289,7 +289,7 @@ defmodule Hermetic.CallTest do
         )
 
       {:ok, c} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           transport: :memory,
           address: at,
           hello: %{id: "x"},
@@ -313,8 +313,8 @@ defmodule Hermetic.CallTest do
 
               r =
                 if rem(i, 5) == 0,
-                  do: Hermetic.call(c, :hang, 50),
-                  else: Hermetic.call(c, {:slow, Enum.random(0..20), n}, 100)
+                  do: Tether.call(c, :hang, 50),
+                  else: Tether.call(c, {:slow, Enum.random(0..20), n}, 100)
 
               wrong =
                 case r do
@@ -336,7 +336,7 @@ defmodule Hermetic.CallTest do
         # Paces the churn: a cut every 15 ms is the scenario.
         Process.sleep(15)
 
-        case Hermetic.peers(listener) do
+        case Tether.peers(listener) do
           [{_, s}] ->
             if rem(j, 2) == 0 do
               Process.exit(s, :kill)
@@ -373,8 +373,8 @@ defmodule Hermetic.CallTest do
       assert wrong == [], "answers to other calls: #{inspect(Enum.take(wrong, 3))}"
       assert peak <= 5, "#{peak} handlers ran at once on one connection for max_calls: 5"
 
-      Hermetic.stop(c)
-      Hermetic.stop(listener)
+      Tether.stop(c)
+      Tether.stop(listener)
     end
   end
 
@@ -407,15 +407,15 @@ defmodule Hermetic.CallTest do
       for size <- [60_000, 1_000, 0] do
         note = String.duplicate("x", size)
 
-        assert Stream.repeatedly(fn -> Hermetic.cast(peer, {:note, note}) end)
+        assert Stream.repeatedly(fn -> Tether.cast(peer, {:note, note}) end)
                |> Stream.take(200)
                |> Enum.find(&(&1 != :ok)) == {:error, :busy}
 
         if size == 60_000, do: :erlang.suspend_process(writer)
       end
 
-      assert Hermetic.Test.Peers.info(peer).status == :up
-      assert {:error, :busy} = Hermetic.call(peer, {:grant, "late.example"}, 100)
+      assert Tether.Test.Peers.info(peer).status == :up
+      assert {:error, :busy} = Tether.call(peer, {:grant, "late.example"}, 100)
       :erlang.resume_process(writer)
 
       send(server, :read)
@@ -453,11 +453,11 @@ defmodule Hermetic.CallTest do
         )
 
       # Sent, and then the connection ended: it may have run.
-      assert {:error, :interrupted} = Hermetic.call(peer, {:grant, "a.example"}, 5_000)
+      assert {:error, :interrupted} = Tether.call(peer, {:grant, "a.example"}, 5_000)
       assert_receive :cut
 
       # Down when asked: it never left.
-      assert {:error, :disconnected} = Hermetic.call(peer, {:grant, "a.example"}, 5_000)
+      assert {:error, :disconnected} = Tether.call(peer, {:grant, "a.example"}, 5_000)
 
       GenServer.stop(peer)
     end
@@ -469,11 +469,11 @@ defmodule Hermetic.CallTest do
       GenServer.stop(peer)
       assert_receive {:DOWN, ^ref, _, _, _}
 
-      assert {:error, :disconnected} = Hermetic.call(peer, :me)
-      assert {:error, :disconnected} = Hermetic.cast(peer, {:shout, "hi"})
-      assert {:error, :disconnected} = Hermetic.info(peer)
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, :down}
+      assert {:error, :disconnected} = Tether.call(peer, :me)
+      assert {:error, :disconnected} = Tether.cast(peer, {:shout, "hi"})
+      assert {:error, :disconnected} = Tether.info(peer)
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, :down}
     end
 
     # A server may say :timeout (its handler ran past its call_timeout and
@@ -494,7 +494,7 @@ defmodule Hermetic.CallTest do
 
       client = connect(port, protocol: "demo", backoff_ms: {5_000, 5_000})
 
-      results = for _ <- 1..5, do: Hermetic.call(client, {:grant, "a"}, 2_000)
+      results = for _ <- 1..5, do: Tether.call(client, {:grant, "a"}, 2_000)
 
       assert results == [
                {:error, :timeout},
@@ -506,16 +506,16 @@ defmodule Hermetic.CallTest do
     end
 
     test "stopped in order, a peer tells every call still waiting :interrupted, with its telemetry, and one not yet taken :disconnected" do
-      telemetry([[:hermetic, :call, :stop]])
+      telemetry([[:tether, :call, :stop]])
       {_l, port} = listen()
       c = connect(port)
 
-      waiting = Task.async(fn -> Hermetic.call(c, {:slow, 60_000}, 30_000) end)
+      waiting = Task.async(fn -> Tether.call(c, {:slow, 60_000}, 30_000) end)
       assert_receive {:slow, _handler}, 2_000
 
       # Held, so the next call is still in its mailbox when it stops.
       :ok = :sys.suspend(c)
-      unsent = Task.async(fn -> Hermetic.call(c, :quick, 30_000) end)
+      unsent = Task.async(fn -> Tether.call(c, :quick, 30_000) end)
 
       # It comes as its bytes: the caller encodes it.
       quick = :erlang.term_to_binary(:quick)
@@ -526,15 +526,15 @@ defmodule Hermetic.CallTest do
              end)
 
       # Stopped as it is: a stop is taken ahead of what waits behind it.
-      assert :ok = Hermetic.stop(c)
+      assert :ok = Tether.stop(c)
 
       assert Task.await(waiting) == {:error, :interrupted}
       assert Task.await(unsent) == {:error, :disconnected}
 
-      assert_receive {:telemetry, [:hermetic, :call, :stop], _,
+      assert_receive {:telemetry, [:tether, :call, :stop], _,
                       %{role: :client, message: :slow, result: :interrupted}}
 
-      refute_received {:telemetry, [:hermetic, :call, :stop], _, %{message: :quick}}
+      refute_received {:telemetry, [:tether, :call, :stop], _, %{message: :quick}}
     end
   end
 
@@ -542,17 +542,17 @@ defmodule Hermetic.CallTest do
     test "a caller that dies while waiting forever is forgotten" do
       {l, port} = listen(shutdown_grace_ms: 0)
       c = connect(port)
-      caller = spawn(fn -> Hermetic.call(c, {:slow, 60_000}, :infinity) end)
+      caller = spawn(fn -> Tether.call(c, {:slow, 60_000}, :infinity) end)
       assert_receive {:slow, _handler}, 2_000
-      assert Hermetic.Test.Peers.info(c).pending == 1
+      assert Tether.Test.Peers.info(c).pending == 1
 
       Process.exit(caller, :kill)
 
-      assert eventually(fn -> Hermetic.Test.Peers.info(c).pending == 0 end),
-             "still pending: #{inspect(Hermetic.Test.Peers.info(c).pending)}"
+      assert eventually(fn -> Tether.Test.Peers.info(c).pending == 0 end),
+             "still pending: #{inspect(Tether.Test.Peers.info(c).pending)}"
 
       # The connection carries on.
-      assert {:ok, :done} = Hermetic.call(c, :quick)
+      assert {:ok, :done} = Tether.call(c, :quick)
       GenServer.stop(c)
       GenServer.stop(l)
     end
@@ -561,43 +561,43 @@ defmodule Hermetic.CallTest do
       {l, port} = listen()
       c = connect(port)
 
-      results = for _ <- 1..120, do: Hermetic.call(c, {:slow, 60_000}, 10)
+      results = for _ <- 1..120, do: Tether.call(c, {:slow, 60_000}, 10)
       assert Enum.uniq(results) -- [{:error, :timeout}, {:error, :busy}] == []
 
       # Before, all 100 slots stayed taken for the handlers' whole minute,
       # and every later call was :busy.
       assert eventually(fn -> running(l) == 0 end), "still running: #{running(l)}"
-      assert {:ok, :done} = Hermetic.call(c, :quick)
-      assert {:ok, %{pending: 0}} = Hermetic.info(c)
+      assert {:ok, :done} = Tether.call(c, :quick)
+      assert {:ok, %{pending: 0}} = Tether.info(c)
     end
 
     test "a caller that dies while its call waits cancels it: the handler is stopped and its slot freed" do
       {l, port} = listen()
       c = connect(port)
 
-      caller = spawn(fn -> Hermetic.call(c, {:slow, 60_000}, :infinity) end)
+      caller = spawn(fn -> Tether.call(c, {:slow, 60_000}, :infinity) end)
       assert_receive {:slow, handler}, 2_000
       ref = Process.monitor(handler)
       Process.exit(caller, :kill)
 
       assert_receive {:DOWN, ^ref, :process, ^handler, :killed}, 2_000
       assert eventually(fn -> running(l) == 0 end)
-      assert {:ok, :done} = Hermetic.call(c, :quick)
+      assert {:ok, :done} = Tether.call(c, :quick)
     end
 
     test "a handler past call_timeout is stopped, its caller told :timeout at once, and it is a telemetry event" do
-      telemetry([[:hermetic, :handler, :timeout]])
+      telemetry([[:tether, :handler, :timeout]])
       {l, port} = listen(call_handler_timeout: 200)
       c = connect(port)
 
-      {ms, answer} = timed(fn -> Hermetic.call(c, {:slow, 60_000}, :infinity) end)
+      {ms, answer} = timed(fn -> Tether.call(c, {:slow, 60_000}, :infinity) end)
       assert answer == {:error, :timeout}
       assert ms < 2_000
       assert_receive {:slow, handler}
       refute Process.alive?(handler)
       assert running(l) == 0
 
-      assert_receive {:telemetry, [:hermetic, :handler, :timeout], %{count: 1},
+      assert_receive {:telemetry, [:tether, :handler, :timeout], %{count: 1},
                       %{what: :call, message: :slow, role: :server}}
     end
   end
@@ -686,9 +686,9 @@ defmodule Hermetic.CallTest do
     test "a call asked with nothing left of its time is never sent" do
       {_l, port} = listen()
       c = connect(port)
-      assert {:error, :timeout} = Hermetic.call(c, {:slow, 0}, 0)
+      assert {:error, :timeout} = Tether.call(c, {:slow, 0}, 0)
       # A call sent with any time left tells the test it ran.
-      assert {:ok, :done} = Hermetic.call(c, :quick)
+      assert {:ok, :done} = Tether.call(c, :quick)
       refute_received {:slow, _}
     end
   end

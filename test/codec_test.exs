@@ -1,4 +1,4 @@
-defmodule Hermetic.CodecTest do
+defmodule Tether.CodecTest do
   @moduledoc """
   What may be said: plain data, and nothing else. Anything plain passes;
   anything else is refused; nothing crashes it.
@@ -9,8 +9,8 @@ defmodule Hermetic.CodecTest do
 
   import Bitwise
 
-  alias Hermetic.Codec
-  alias Hermetic.Test.Generators
+  alias Tether.Codec
+  alias Tether.Test.Generators
 
   describe "message/1" do
     property "plain data passes, as a message or a reply, with its name" do
@@ -199,7 +199,7 @@ defmodule Hermetic.CodecTest do
       assert {:error, :not_an_envelope} = Codec.envelope(nested)
     end
 
-    property "every big envelope Hermetic makes decodes as decode/1 decodes it" do
+    property "every big envelope Tether makes decodes as decode/1 decodes it" do
       check all(
               message <- Generators.plain(),
               ref <- StreamData.integer(0..(1 <<< 70)),
@@ -275,7 +275,7 @@ defmodule Hermetic.CodecTest do
     end
 
     test "an atom this side never loaded is not understood, and is not made" do
-      name = "hermetic_codec_never_#{System.unique_integer([:positive])}"
+      name = "tether_codec_never_#{System.unique_integer([:positive])}"
       bytes = <<131, 104, 2, 119, byte_size(name), name::binary, 97, 1>>
       assert {:error, :not_understood} = Codec.payload(bytes)
       # Bytes that are no term at all are the same to a receiver.
@@ -327,7 +327,7 @@ defmodule Hermetic.CodecTest do
         assert Codec.named(:erlang.term_to_binary(message)) == nil
       end
 
-      name = "hermetic_named_never_#{System.unique_integer([:positive])}"
+      name = "tether_named_never_#{System.unique_integer([:positive])}"
       assert Codec.named(<<131, 104, 2, 119, byte_size(name), name::binary, 97, 1>>) == nil
       assert Codec.named(<<131, 119, byte_size(name), name::binary>>) == nil
       assert_raise ArgumentError, fn -> String.to_existing_atom(name) end

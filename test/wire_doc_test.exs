@@ -1,9 +1,9 @@
-defmodule Hermetic.WireDocTest.Link do
+defmodule Tether.WireDocTest.Link do
   @moduledoc false
   # A link with no socket: each frame sent goes to `to` as {:wire, side,
   # bytes}, and to `tap` too when there is one. recv takes the other
   # side's.
-  @behaviour Hermetic.Transport
+  @behaviour Tether.Transport
 
   @impl true
   def connect(_host, _port, _opts, _timeout), do: {:error, :scripted}
@@ -51,11 +51,11 @@ defmodule Hermetic.WireDocTest.Link do
   def private!(_where, _opts, _role), do: :ok
 end
 
-defmodule Hermetic.WireDocTest do
+defmodule Tether.WireDocTest do
   @moduledoc """
   docs/wire.md against the code. Every ```vector block on the page is
   computed here from the real code, every frame in its tables is made or
-  taken by the real handshake and `Hermetic.Peer.Core`, and the reasons
+  taken by the real handshake and `Tether.Peer.Core`, and the reasons
   it lists are the ones the code gives. When the wire changes, this fails
   until the page does too.
   """
@@ -63,13 +63,13 @@ defmodule Hermetic.WireDocTest do
 
   @moduletag :capture_log
 
-  alias Hermetic.{Canonical, Codec, Handshake, Transport}
-  alias Hermetic.Peer.Core
-  alias Hermetic.WireDocTest.Link
+  alias Tether.{Canonical, Codec, Handshake, Transport}
+  alias Tether.Peer.Core
+  alias Tether.WireDocTest.Link
 
   @root Path.expand("..", __DIR__)
   @page Path.join(@root, "docs/wire.md")
-  @core Path.join(@root, "lib/hermetic/peer/core.ex")
+  @core Path.join(@root, "lib/tether/peer/core.ex")
   @json Path.join(@root, "formal/handshake/vectors.json")
   @external_resource @page
 
@@ -699,7 +699,7 @@ defmodule Hermetic.WireDocTest do
     {client, effects} =
       Core.handle(client, {:request, caller(), {:call, Codec.encode({:echo, "hi"}), 5_000}, 0})
 
-    # The message is handed over as its bytes (`Hermetic.call/3` encodes
+    # The message is handed over as its bytes (`Tether.call/3` encodes
     # it), and goes in the frame as they are.
     assert [{{:call, 0, message, 5_000}, call}] = sent(effects)
     assert message == Codec.encode({:echo, "hi"})
@@ -741,7 +741,7 @@ defmodule Hermetic.WireDocTest do
     assert client.sending.used == byte_size(frame) + 100_000
 
     part = <<1, 2, 3>>
-    assert hex(Hermetic.Peer.Writer.part_head(3) <> part) == on_page["frame.part"]
+    assert hex(Tether.Peer.Writer.part_head(3) <> part) == on_page["frame.part"]
     assert Codec.encode({:part, part}) == unhex(on_page["frame.part"])
 
     # A server takes the frame, then the two parts the page says.
@@ -905,7 +905,7 @@ defmodule Hermetic.WireDocTest do
   # ------------------------------------------------------------------ TLS
 
   # OTP gives the exporter once per session, so the server exports by the
-  # page's label and length, and the client by Hermetic's own binding/1.
+  # page's label and length, and the client by Tether's own binding/1.
   test "the TLS exporter is the page's label and length, over TLS 1.3" do
     on_page = vectors()
     label = on_page["tls.exporter.label"]

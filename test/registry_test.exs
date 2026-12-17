@@ -1,4 +1,4 @@
-defmodule Hermetic.RegistryTest do
+defmodule Tether.RegistryTest do
   @moduledoc """
   The listener's rules, as data: direct cases, and properties over random
   runs of register, down and forget.
@@ -6,7 +6,7 @@ defmodule Hermetic.RegistryTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.Listener.Registry
+  alias Tether.Listener.Registry
 
   # Pids that need no process: the registry only keeps and compares them.
   defp pid(n), do: :erlang.list_to_pid(~c"<0.#{100_000 + n}.0>")

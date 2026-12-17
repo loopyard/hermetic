@@ -7,13 +7,13 @@ is required; it is what has worked.
 ## What two sides agree on when they connect
 
 ```elixir
-{Hermetic.Listener, protocol: "payments", versions: [1, 2], handler: Payments.Server, ...}
-{Hermetic.Client, protocol: "payments", versions: [1], handler: Payments.Shop, ...}
+{Tether.Listener, protocol: "payments", versions: [1, 2], handler: Payments.Server, ...}
+{Tether.Client, protocol: "payments", versions: [1], handler: Payments.Shop, ...}
 ```
 
 The client's hello carries the name and its versions. The listener picks
 the highest version both list, here 1, and says so with its own list.
-Both handlers are told the pick as `peer.version`, and `Hermetic.info/1`
+Both handlers are told the pick as `peer.version`, and `Tether.info/1`
 gives it as `:version`. With no `versions:` a side speaks `[1]`.
 
 | the two sides | what happens |
@@ -21,11 +21,11 @@ gives it as `:version`. With no `versions:` a side speaks `[1]`.
 | list a version in common | they connect, at the highest one in common |
 | list none in common | the listener refuses the client, `:no_common_version`, and says its own list; the client's log says, once and as a warning, which end is the older |
 | give different names | the listener refuses the client: `:wrong_protocol` |
-| speak no handshake revision of Hermetic itself in common | refused: `:handshake`, and the client's log says, once and as a warning, which end is the older and has to be upgraded. Each side says the revisions it speaks and the two use the highest in common, so this happens only between builds too far apart to share one |
+| speak no handshake revision of Tether itself in common | refused: `:handshake`, and the client's log says, once and as a warning, which end is the older and has to be upgraded. Each side says the revisions it speaks and the two use the highest in common, so this happens only between builds too far apart to share one |
 
 A refused client's watch stays `:down` and it keeps dialing at its
-backoff. The reason is in the listener's `[:hermetic, :refused]`
-telemetry event, and in `Hermetic.info/1`'s `dial_error:` on the
+backoff. The reason is in the listener's `[:tether, :refused]`
+telemetry event, and in `Tether.info/1`'s `dial_error:` on the
 client. A refusal no redial will fix (every row of the table but the
 first) is a warning in the client's log, once, until it has been up
 again.
@@ -36,9 +36,9 @@ would not have chosen, makes the proofs fail and the connection is
 refused. That holds wherever the proofs do: with a `secret:`, or over
 TLS with certificates that are checked.
 
-## What Hermetic no longer checks for you
+## What Tether no longer checks for you
 
-There is no contract. Hermetic lets through plain data within the frame
+There is no contract. Tether lets through plain data within the frame
 size, 16 deep at most, and that is all it knows about a message. Not
 checked: a field's type or size, the shape of a reply, the fields of a
 hello, or which side may send what. The guards in each handler clause
@@ -60,7 +60,7 @@ own, and only that one fails. So new code can try the new message and
 fall back:
 
 ```elixir
-case Hermetic.call(Payments.HQ, {:refund, card, cents}) do
+case Tether.call(Payments.HQ, {:refund, card, cents}) do
   {:ok, reply} -> reply
   {:error, :not_understood} -> refund_by_hand(card, cents)
   {:error, _} -> try_later(card, cents)
@@ -92,7 +92,7 @@ pair. Make that version 2, and have the side that deploys first speak
 both:
 
 ```elixir
-{Hermetic.Listener, protocol: "payments", versions: [1, 2], handler: Payments.Server, ...}
+{Tether.Listener, protocol: "payments", versions: [1, 2], handler: Payments.Server, ...}
 
 def handle_call({:charge, card, cents}, %{version: 1}) when is_integer(cents),
   do: Payments.Cards.charge(card, {:usd, cents})
@@ -106,9 +106,9 @@ Then deploy clients that list `versions: [1, 2]` and send by the version
 they got:
 
 ```elixir
-case Hermetic.info(Payments.HQ) do
-  {:ok, %{version: 2}} -> Hermetic.call(Payments.HQ, {:charge, card, {:usd, cents}})
-  {:ok, %{version: 1}} -> Hermetic.call(Payments.HQ, {:charge, card, cents})
+case Tether.info(Payments.HQ) do
+  {:ok, %{version: 2}} -> Tether.call(Payments.HQ, {:charge, card, {:usd, cents}})
+  {:ok, %{version: 1}} -> Tether.call(Payments.HQ, {:charge, card, cents})
   # Not connected: there is no version, and nothing to send to.
   _ -> {:error, :disconnected}
 end
@@ -126,7 +126,7 @@ clauses. A peer still on `[1]` is then refused with
 cast, no message of the application's saying it is out of date. Its
 log says, once and as a warning, which versions each end speaks and
 that it is the older. Decide how else such a machine finds out before
-you drop the version. The listener's `[:hermetic,
+you drop the version. The listener's `[:tether,
 :refused]` events say who is still trying.
 
 A side may list at most 32 versions.
@@ -148,7 +148,7 @@ and sends each message that version has.
 ```elixir
 test "version 1 still charges in cents" do
   client = start_client(versions: [1])
-  assert {:ok, %{version: 1}} = Hermetic.info(client)
-  assert {:ok, {:approved, _}} = Hermetic.call(client, {:charge, "6012", 450})
+  assert {:ok, %{version: 1}} = Tether.info(client)
+  assert {:ok, {:approved, _}} = Tether.call(client, {:charge, "6012", 450})
 end
 ```

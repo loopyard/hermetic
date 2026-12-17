@@ -1,7 +1,7 @@
-defmodule Hermetic.MemoryTest.ServerHandler do
+defmodule Tether.MemoryTest.ServerHandler do
   @moduledoc false
   # The listener's side: names the client and its tier, and takes notes.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:me, peer), do: {:you, peer.id, peer.assigns.tier}
@@ -10,16 +10,16 @@ defmodule Hermetic.MemoryTest.ServerHandler do
   def handle_cast({:note, data}, _peer) when is_binary(data), do: :ok
 end
 
-defmodule Hermetic.MemoryTest.ClientHandler do
+defmodule Tether.MemoryTest.ClientHandler do
   @moduledoc false
   # The client's side: takes blobs.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:blob, data}, _peer) when is_binary(data), do: :ok
 end
 
-defmodule Hermetic.MemoryTest do
+defmodule Tether.MemoryTest do
   @moduledoc """
   Two peers in one BEAM, over a socket made of processes (`transport:
   :memory`). Everything above the socket (handshake, codec, handler) runs
@@ -35,11 +35,11 @@ defmodule Hermetic.MemoryTest do
   use ExUnitProperties
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.MemoryTest.{ClientHandler, ServerHandler}
-  alias Hermetic.Test.Listening
-  alias Hermetic.Transport
+  alias Tether.MemoryTest.{ClientHandler, ServerHandler}
+  alias Tether.Test.Listening
+  alias Tether.Transport
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -70,9 +70,9 @@ defmodule Hermetic.MemoryTest do
     )
   end
 
-  defp listen(opts), do: start_supervised({Hermetic.Listener, server(opts)}, id: make_ref())
+  defp listen(opts), do: start_supervised({Tether.Listener, server(opts)}, id: make_ref())
 
-  defp dial(opts), do: start_supervised!({Hermetic.Peer, client(opts)}, id: make_ref())
+  defp dial(opts), do: start_supervised!({Tether.Peer, client(opts)}, id: make_ref())
 
   # A connected pair of sockets, both ends owned by the test.
   defp pair(opts \\ []) do
@@ -114,15 +114,15 @@ defmodule Hermetic.MemoryTest do
     test "talk through the whole stack, and say what carries them" do
       at = address()
       {:ok, listener} = listen(address: at)
-      assert Hermetic.address(listener) == at
+      assert Tether.address(listener) == at
 
       peer = dial(address: at)
       assert eventually(fn -> up?(peer) end, 2_000)
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(peer, :me)
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(peer, :me)
 
-      assert {:ok, %{link: :memory, role: :client}} = Hermetic.info(peer)
+      assert {:ok, %{link: :memory, role: :client}} = Tether.info(peer)
       [{"runner", server}] = Listening.peers(listener)
-      assert {:ok, %{link: :memory, role: :server, id: "runner"}} = Hermetic.info(server)
+      assert {:ok, %{link: :memory, role: :server, id: "runner"}} = Tether.info(server)
     end
 
     test "still prove a secret when there is one" do
@@ -139,19 +139,19 @@ defmodule Hermetic.MemoryTest do
       {:ok, listener} = listen(address: at)
       peer = dial(address: at)
       assert eventually(fn -> up?(peer) end, 2_000)
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, :up}
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, :up}
 
       [{_, server}] = Listening.peers(listener)
       Process.exit(server, :kill)
-      assert_receive {:hermetic, ^peer_ref, :down}, 1_000
-      assert_receive {:hermetic, ^peer_ref, :up}, 1_000
+      assert_receive {:tether, ^peer_ref, :down}, 1_000
+      assert_receive {:tether, ^peer_ref, :up}, 1_000
     end
 
     test "dialing an address nobody listens at stays down" do
       peer = dial(address: address())
       assert never(fn -> up?(peer) end, 100)
-      assert Hermetic.Test.Peers.info(peer).status == :down
+      assert Tether.Test.Peers.info(peer).status == :down
     end
   end
 
@@ -249,7 +249,7 @@ defmodule Hermetic.MemoryTest do
     # The acceptor is suspended, standing in for one busy under a burst,
     # while one client takes the accept already queued and a second dials
     # and is killed while queued.
-    test "does not leave Hermetic.Listener a zombie that accepts nothing" do
+    test "does not leave Tether.Listener a zombie that accepts nothing" do
       at = address()
       {:ok, listener} = listen(address: at)
       acceptor = Listening.acceptor(listener)
@@ -419,7 +419,7 @@ defmodule Hermetic.MemoryTest do
                fn ->
                  Process.info(self(), :messages)
                  |> elem(1)
-                 |> Enum.any?(&match?({:hermetic_memory, ^spid, _}, &1))
+                 |> Enum.any?(&match?({:tether_memory, ^spid, _}, &1))
                end,
                2_000
              )
@@ -431,7 +431,7 @@ defmodule Hermetic.MemoryTest do
           receive do
             :go ->
               receive do
-                {:hermetic_memory, ^spid, frame} -> send(me, {:heir_got, frame})
+                {:tether_memory, ^spid, frame} -> send(me, {:heir_got, frame})
               after
                 500 -> send(me, :heir_got_nothing)
               end
@@ -527,7 +527,7 @@ defmodule Hermetic.MemoryTest do
 
           eventually(fn -> held?(writer) end)
           # Now the cap is lowered under the frames waiting, and one read.
-          :ok = Hermetic.Transport.Memory.setopts(s.socket, packet_size: 1_000)
+          :ok = Tether.Transport.Memory.setopts(s.socket, packet_size: 1_000)
           read = Transport.recv(s, 500)
           after_read = Transport.send(c, "more")
 
@@ -568,7 +568,7 @@ defmodule Hermetic.MemoryTest do
 
           {:ok, c} =
             GenServer.start(
-              Hermetic.Peer,
+              Tether.Peer,
               client(
                 address: at,
                 transport: :memory,
@@ -586,7 +586,7 @@ defmodule Hermetic.MemoryTest do
 
           flood = fn peer, m ->
             fn ->
-              Stream.repeatedly(fn -> Hermetic.cast(peer, m) end)
+              Stream.repeatedly(fn -> Tether.cast(peer, m) end)
               |> Stream.take(100)
               |> Enum.take_while(&(&1 == :ok))
             end
@@ -700,7 +700,7 @@ defmodule Hermetic.MemoryTest do
       end
 
       {:ok, l} = Listening.start(server(transport: :memory, address: at))
-      {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
+      {:ok, c} = Tether.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end, 2_000)
       GenServer.stop(c)
       GenServer.stop(l)
@@ -710,13 +710,13 @@ defmodule Hermetic.MemoryTest do
       at = address()
 
       {:ok, l} =
-        Hermetic.Listener.start_link(server(transport: :memory, address: at, secret: @secret))
+        Tether.Listener.start_link(server(transport: :memory, address: at, secret: @secret))
 
       Process.flag(:trap_exit, true)
 
       {took, result} =
         :timer.tc(fn ->
-          Hermetic.Listener.start_link(server(transport: :memory, address: at, secret: @secret))
+          Tether.Listener.start_link(server(transport: :memory, address: at, secret: @secret))
         end)
 
       assert {:error, _} = result
@@ -724,7 +724,7 @@ defmodule Hermetic.MemoryTest do
       assert Process.alive?(l)
 
       {:ok, c} =
-        Hermetic.Peer.start_link(client(transport: :memory, address: at, secret: @secret))
+        Tether.Peer.start_link(client(transport: :memory, address: at, secret: @secret))
 
       assert eventually(fn -> up?(c) end, 3_000)
     end
@@ -732,8 +732,8 @@ defmodule Hermetic.MemoryTest do
     test "its Listen process killed: the listener stops as :shutdown, and its peers go" do
       Process.flag(:trap_exit, true)
       at = address()
-      {:ok, l} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
-      {:ok, c} = Hermetic.Peer.start_link(client(transport: :memory, address: at))
+      {:ok, l} = Tether.Listener.start_link(server(transport: :memory, address: at))
+      {:ok, c} = Tether.Peer.start_link(client(transport: :memory, address: at))
       assert eventually(fn -> up?(c) end, 2_000)
       [{_, s}] = Listening.peers(l)
       %Transport{socket: {listen, _}} = Listening.socket(l)
@@ -746,7 +746,7 @@ defmodule Hermetic.MemoryTest do
 
       assert log =~ "listening socket closed"
       assert eventually(fn -> not Process.alive?(s) end, 2_000)
-      assert eventually(fn -> Hermetic.Test.Peers.info(c).status == :down end, 2_000)
+      assert eventually(fn -> Tether.Test.Peers.info(c).status == :down end, 2_000)
     end
 
     # Each kill logs its listener's parts going.
@@ -759,7 +759,7 @@ defmodule Hermetic.MemoryTest do
           at = address()
 
           {:ok, sup} =
-            Supervisor.start_link([{Hermetic.Listener, server(transport: :memory, address: at)}],
+            Supervisor.start_link([{Tether.Listener, server(transport: :memory, address: at)}],
               strategy: :one_for_one
             )
 

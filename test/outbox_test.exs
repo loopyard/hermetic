@@ -1,12 +1,12 @@
-defmodule Hermetic.OutboxTest do
+defmodule Tether.OutboxTest do
   @moduledoc """
-  `Hermetic.Outbox`: what a connection has handed its writer and not yet
+  `Tether.Outbox`: what a connection has handed its writer and not yet
   seen written, counted against `max_send_queue_bytes:`.
   """
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.Outbox
+  alias Tether.Outbox
 
   test "counts what is handed over, and lets go what is written" do
     o = Outbox.new(100)

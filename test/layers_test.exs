@@ -1,4 +1,4 @@
-defmodule Hermetic.LayersTest do
+defmodule Tether.LayersTest do
   @moduledoc """
   The library is layers that could be packages. This holds the code to
   it, by what each compiled module calls:
@@ -22,63 +22,63 @@ defmodule Hermetic.LayersTest do
   """
   use ExUnit.Case, async: true
 
-  @said [Hermetic.Codec, Hermetic.Canonical, Hermetic.Handler]
+  @said [Tether.Codec, Tether.Canonical, Tether.Handler]
 
   @rules [
-    Hermetic.Backoff,
-    Hermetic.Calls,
-    Hermetic.Casts,
-    Hermetic.Frame,
-    Hermetic.Listener.Admission,
-    Hermetic.Listener.Addresses,
-    Hermetic.Listener.Registry,
-    Hermetic.Outbox,
-    Hermetic.Running
+    Tether.Backoff,
+    Tether.Calls,
+    Tether.Casts,
+    Tether.Frame,
+    Tether.Listener.Admission,
+    Tether.Listener.Addresses,
+    Tether.Listener.Registry,
+    Tether.Outbox,
+    Tether.Running
   ]
 
-  @core [Hermetic.Peer.Core]
+  @core [Tether.Peer.Core]
   # What the core may call of ours: the rules, and the codec's checks.
   @core_calls [
-    Hermetic.Backoff,
-    Hermetic.Calls,
-    Hermetic.Casts,
-    Hermetic.Outbox,
-    Hermetic.Running,
-    Hermetic.Codec
+    Tether.Backoff,
+    Tether.Calls,
+    Tether.Casts,
+    Tether.Outbox,
+    Tether.Running,
+    Tether.Codec
   ]
 
   @link [
-    Hermetic.Authority,
-    Hermetic.Transport,
-    Hermetic.Transport.InMemory,
-    Hermetic.Transport.Local,
-    Hermetic.Transport.Lock,
-    Hermetic.Transport.Memory,
-    Hermetic.Transport.Memory.Listen,
-    Hermetic.Transport.Frames,
-    Hermetic.Transport.Options,
-    Hermetic.Transport.TCP,
-    Hermetic.Transport.TLS
+    Tether.Authority,
+    Tether.Transport,
+    Tether.Transport.InMemory,
+    Tether.Transport.Local,
+    Tether.Transport.Lock,
+    Tether.Transport.Memory,
+    Tether.Transport.Memory.Listen,
+    Tether.Transport.Frames,
+    Tether.Transport.Options,
+    Tether.Transport.TCP,
+    Tether.Transport.TLS
   ]
 
   @connection [
-    Hermetic,
-    Hermetic.Application,
-    Hermetic.Callback,
-    Hermetic.Handshake,
-    Hermetic.Listener,
-    Hermetic.Listener.Acceptor,
-    Hermetic.Listener.Budget,
-    Hermetic.Listener.Registrar,
-    Hermetic.Client,
-    Hermetic.Options,
-    Inspect.Hermetic.Options,
-    Hermetic.Peer,
-    Hermetic.Peer.Inbox,
-    Hermetic.Peer.Supervisor,
-    Hermetic.Peer.Writer,
-    Hermetic.Telemetry,
-    Hermetic.Watch
+    Tether,
+    Tether.Application,
+    Tether.Callback,
+    Tether.Handshake,
+    Tether.Listener,
+    Tether.Listener.Acceptor,
+    Tether.Listener.Budget,
+    Tether.Listener.Registrar,
+    Tether.Client,
+    Tether.Options,
+    Inspect.Tether.Options,
+    Tether.Peer,
+    Tether.Peer.Inbox,
+    Tether.Peer.Supervisor,
+    Tether.Peer.Writer,
+    Tether.Telemetry,
+    Tether.Watch
   ]
 
   @layers [
@@ -122,7 +122,7 @@ defmodule Hermetic.LayersTest do
   # The library's modules: those of lib/, not what the tests add
   # (test/support/ is compiled into the application under test).
   defp ours do
-    {:ok, modules} = :application.get_key(:hermetic, :modules)
+    {:ok, modules} = :application.get_key(:tether, :modules)
     lib = Path.expand("../lib", __DIR__) <> "/"
 
     for module <- modules,
@@ -174,7 +174,7 @@ defmodule Hermetic.LayersTest do
   end
 
   test "the handler behaviour calls nothing of ours at all" do
-    assert calls(Hermetic.Handler) == []
+    assert calls(Tether.Handler) == []
   end
 
   test "the link calls nothing of what may be said, the connection, the rules or the core" do
@@ -188,7 +188,7 @@ defmodule Hermetic.LayersTest do
   test "the core calls the rules and the codec's checks, and nothing else of ours" do
     assert for(m <- @core, c <- calls(m), c not in @core_calls, do: {m, c}) == []
     # It is made of them: each of the rules a connection lives by is used.
-    assert @core_calls -- calls(Hermetic.Peer.Core) == []
+    assert @core_calls -- calls(Tether.Peer.Core) == []
   end
 
   test "the rules and the core are pure: no process, clock, socket, log or dice" do
@@ -196,18 +196,18 @@ defmodule Hermetic.LayersTest do
   end
 
   test "the purity check has teeth: the peer's process is not pure" do
-    found = for {m, _f, _a} <- impure(Hermetic.Peer), uniq: true, do: m
+    found = for {m, _f, _a} <- impure(Tether.Peer), uniq: true, do: m
 
     for module <- [Process, GenServer, Logger, System, :crypto],
-        do: assert(module in found, "#{inspect(module)} was not seen in Hermetic.Peer")
+        do: assert(module in found, "#{inspect(module)} was not seen in Tether.Peer")
 
-    erlang = for {:erlang, f, _a} <- impure(Hermetic.Peer), uniq: true, do: f
+    erlang = for {:erlang, f, _a} <- impure(Tether.Peer), uniq: true, do: f
     for f <- [:send, :monitor, :demonitor], do: assert(f in erlang, "#{f} was not seen")
   end
 
-  # Hermetic is two nodes talking, never distributed Erlang: no module
+  # Tether is two nodes talking, never distributed Erlang: no module
   # of ours calls what belongs to it (not even `:global.trans/3` as a
-  # local lock: `Hermetic.Transport.Lock` is that).
+  # local lock: `Tether.Transport.Lock` is that).
   test "no module calls distributed Erlang's :global, :rpc, :erpc or :net_kernel" do
     calls =
       for module <- ours(),
@@ -219,9 +219,9 @@ defmodule Hermetic.LayersTest do
   end
 
   test "the connection is what joins them" do
-    assert calls([Hermetic.Peer, Hermetic.Handshake], @said) != []
-    assert Hermetic.Handler in calls(Hermetic.Peer)
-    assert calls([Hermetic.Peer, Hermetic.Handshake], @link) != []
-    assert calls([Hermetic.Peer], @core) != []
+    assert calls([Tether.Peer, Tether.Handshake], @said) != []
+    assert Tether.Handler in calls(Tether.Peer)
+    assert calls([Tether.Peer, Tether.Handshake], @link) != []
+    assert calls([Tether.Peer], @core) != []
   end
 end

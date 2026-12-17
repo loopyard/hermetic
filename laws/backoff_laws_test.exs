@@ -1,14 +1,14 @@
-defmodule Hermetic.BackoffLawsTest do
+defmodule Tether.BackoffLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Backoff
+  alias Tether.Backoff
 
   @moduletag timeout: :infinity
 
   @two_1023 Integer.pow(2, 1023)
 
-  # Hermetic.Backoff. reset?/3 for nil or integer up_at and integer now
+  # Tether.Backoff. reset?/3 for nil or integer up_at and integer now
   # and heartbeat: false for nil, otherwise exactly now - up_at >=
   # heartbeat. wait/4 for integer attempt >= 0 and 0 < min <= max: an
   # integer from min to max when rand is the integer 0 or 1, and when

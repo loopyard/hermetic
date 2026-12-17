@@ -5,9 +5,9 @@
 # The shop's back-office computer charges gift cards at headquarters,
 # which keeps the balances. Headquarters changes a price, and every shop
 # hears at once. Then headquarters restarts, and the shop carries on.
-# Each side is plain Elixir; Hermetic is the only thing between them.
+# Each side is plain Elixir; Tether is the only thing between them.
 
-Mix.install([{:hermetic, path: Path.expand("..", __DIR__)}])
+Mix.install([{:tether, path: Path.expand("..", __DIR__)}])
 
 defmodule Coffee.GiftCards do
   use Agent
@@ -36,7 +36,7 @@ defmodule Coffee.Headquarters do
   # What headquarters understands. The guards are the checks: a message
   # no clause matches is answered {:error, :not_understood}, and nothing
   # of headquarters' runs for it.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:charge, card, cents}, peer)
@@ -48,7 +48,7 @@ end
 defmodule Coffee.Shop do
   # What the shop understands from headquarters. Its own assigns say
   # whom to tell.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:price, item, cents}, peer) when is_binary(item) and cents in 0..10_000 do
@@ -65,7 +65,7 @@ System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
   Supervisor.start_link(
     [
       Coffee.GiftCards,
-      {Hermetic.Listener,
+      {Tether.Listener,
        name: Coffee.Shops,
        protocol: "coffee",
        versions: [1],
@@ -87,7 +87,7 @@ System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
 {:ok, _shop} =
   Supervisor.start_link(
     [
-      {Hermetic.Client,
+      {Tether.Client,
        name: Coffee.HQ,
        protocol: "coffee",
        versions: [1],
@@ -103,17 +103,17 @@ System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
 
 # Watched by name: told when it is up or down, and still told if the
 # shop's supervisor ever starts the client again.
-hq = Hermetic.watch(Coffee.HQ)
-receive do: ({:hermetic, ^hq, :up} -> IO.puts("shop: connected to headquarters"))
+hq = Tether.watch(Coffee.HQ)
+receive do: ({:tether, ^hq, :up} -> IO.puts("shop: connected to headquarters"))
 
 card = "6012 0000 0000 0042"
-IO.puts("shop: a latte, $4.50: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 450}))}")
-IO.puts("shop: a bag of beans, $18: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 1_800}))}")
-IO.puts("shop: a card nobody issued: #{inspect(Hermetic.call(Coffee.HQ, {:charge, "1234", 450}))}")
-IO.puts("shop: a refund, which nobody wrote: #{inspect(Hermetic.call(Coffee.HQ, {:refund, card, 450}))}")
+IO.puts("shop: a latte, $4.50: #{inspect(Tether.call(Coffee.HQ, {:charge, card, 450}))}")
+IO.puts("shop: a bag of beans, $18: #{inspect(Tether.call(Coffee.HQ, {:charge, card, 1_800}))}")
+IO.puts("shop: a card nobody issued: #{inspect(Tether.call(Coffee.HQ, {:charge, "1234", 450}))}")
+IO.puts("shop: a refund, which nobody wrote: #{inspect(Tether.call(Coffee.HQ, {:refund, card, 450}))}")
 
 IO.puts("headquarters: lattes are $5.25 from now on")
-{:ok, 1} = Hermetic.broadcast(Coffee.Shops, {:price, "latte", 525})
+{:ok, 1} = Tether.broadcast(Coffee.Shops, {:price, "latte", 525})
 
 receive do
   {:price, item, cents} ->
@@ -121,10 +121,10 @@ receive do
 end
 
 IO.puts("headquarters: restarting")
-:ok = Supervisor.terminate_child(headquarters, Hermetic.Listener)
-receive do: ({:hermetic, ^hq, :down} -> IO.puts("shop: headquarters is gone"))
-IO.puts("shop: a charge meanwhile: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 525}))} (take cash)")
+:ok = Supervisor.terminate_child(headquarters, Tether.Listener)
+receive do: ({:tether, ^hq, :down} -> IO.puts("shop: headquarters is gone"))
+IO.puts("shop: a charge meanwhile: #{inspect(Tether.call(Coffee.HQ, {:charge, card, 525}))} (take cash)")
 
-{:ok, _} = Supervisor.restart_child(headquarters, Hermetic.Listener)
-receive do: ({:hermetic, ^hq, :up} -> IO.puts("shop: headquarters is back, by itself"))
-IO.puts("shop: a latte, $5.25: #{inspect(Hermetic.call(Coffee.HQ, {:charge, card, 525}))}")
+{:ok, _} = Supervisor.restart_child(headquarters, Tether.Listener)
+receive do: ({:tether, ^hq, :up} -> IO.puts("shop: headquarters is back, by itself"))
+IO.puts("shop: a latte, $5.25: #{inspect(Tether.call(Coffee.HQ, {:charge, card, 525}))}")

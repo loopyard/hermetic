@@ -60,7 +60,7 @@ jobs:
       - run: mix test --warnings-as-errors
 
   # The same suite on a Mac. The Unix-socket transport checks permissions
-  # that differ from Linux, and Hermetic is run on Macs. No models, no laws.
+  # that differ from Linux, and Tether is run on Macs. No models, no laws.
   test-macos:
     runs-on: macos-15
     timeout-minutes: 30
@@ -180,7 +180,7 @@ jobs:
 
   # Layer 8: the TLA+ models (formal/tla), every interleaving (TLC), and
   # their tie to the code: traces of each model replayed through the pure
-  # module it describes (Hermetic.Casts, Hermetic.Calls).
+  # module it describes (Tether.Casts, Tether.Calls).
   model-peer:
     runs-on: ubuntu-24.04
     timeout-minutes: 90

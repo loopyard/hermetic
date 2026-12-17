@@ -1,4 +1,4 @@
-# Laws for Hermetic.Listener.Registry: check/3, register/5, down/2,
+# Laws for Tether.Listener.Registry: check/3, register/5, down/2,
 # forget/3 and whereis/2, for any id, pid, reaper, instance and mark term unless a law
 # says otherwise.
 #
@@ -41,11 +41,11 @@
 #   * Retired lists of at most 16 are not stated as a count: the law shows
 #     the exact Enum.take/2 result instead.
 #   * peers/1 and new/0 have no laws.
-defmodule Hermetic.RegistryLawsTest do
+defmodule Tether.RegistryLawsTest do
   use ExUnit.Case, async: false
   use Lynx.Case
 
-  alias Hermetic.Listener.Registry
+  alias Tether.Listener.Registry
 
   @moduletag timeout: :infinity
 

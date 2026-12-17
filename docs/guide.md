@@ -1,4 +1,4 @@
-# Using Hermetic between two applications
+# Using Tether between two applications
 
 This is how we use it between Loopyard's relays and its main server. The
 names are generic; the shape is the one in production.
@@ -16,7 +16,7 @@ messages:
 | a relay, in a call | `{:refresh, keys}` | `{:grants, [%{key: key, expires_at: at}]}` |
 | the mothership, in a cast | `{:revoke, key}` | |
 
-That table is for people. Hermetic reads none of it: it lets plain data
+That table is for people. Tether reads none of it: it lets plain data
 through (binaries, numbers, atoms, and lists, tuples and maps of them, 16
 deep at most, within `max_frame_bytes:`) and hands each message to the
 clause that matches it. What a field must be is said in that clause's
@@ -41,7 +41,7 @@ version. See [evolving.md](evolving.md).
 
 ```elixir
 defmodule Mothership.Handler do
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
   import Relay.Protocol, only: [is_key: 1]
 
   @impl true
@@ -65,7 +65,7 @@ defmodule Mothership.Grants do
 
   # Tell every connected relay at once. One that's down finds out at its
   # next refresh: a cast is never kept for later.
-  def revoke(key), do: Hermetic.broadcast(Mothership.Relays, {:revoke, key})
+  def revoke(key), do: Tether.broadcast(Mothership.Relays, {:revoke, key})
 end
 ```
 
@@ -79,7 +79,7 @@ shows as `:not_understood` the first time a relay sends it, so test each
 message through a real connection (section 4).
 
 The functions that do the work stay ordinary ones, in the modules that
-own it, called and tested without Hermetic. Each call runs in a process
+own it, called and tested without Tether. Each call runs in a process
 of its own and the handler keeps nothing between messages. Its second
 argument is the peer: who is asking (`peer.id`), what it said when it
 connected (`peer.hello`), this side's `peer.assigns`, and the version the
@@ -87,7 +87,7 @@ two agreed on (`peer.version`).
 
 ```elixir
 # In the application's children:
-{Hermetic.Listener,
+{Tether.Listener,
  name: Mothership.Relays,
  protocol: "relay",
  versions: [1],
@@ -107,7 +107,7 @@ when it starts. Given as the secret itself, it would sit in the child spec,
 where `:sys.get_status/1` and a supervisor's report can print it.
 
 `ip:` binds to one address; on Fly, `fly-local-6pn` is the private network
-only. That network encrypts between machines already, and Hermetic encrypts
+only. That network encrypts between machines already, and Tether encrypts
 anyway: with no `transport:` the link is TLS 1.3, proven by the secret, so a
 mistake in the network's setup doesn't put anything on the wire in the clear.
 (`transport: :tcp, network_encrypts: true` turns that off, for a
@@ -120,7 +120,7 @@ receives as `peer.assigns`.
 ## 3. The side that dials
 
 ```elixir
-{Hermetic.Client,
+{Tether.Client,
  name: Relay.Mothership,
  protocol: "relay",
  versions: [1],
@@ -135,7 +135,7 @@ receives as `peer.assigns`.
 
 ```elixir
 defmodule Relay.Handler do
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
   import Relay.Protocol, only: [is_key: 1]
 
   @impl true
@@ -149,7 +149,7 @@ on its way is `{:error, :interrupted}`: the first never left, the second may
 have been granted, which here doesn't matter, since granting twice is harmless:
 
 ```elixir
-case Hermetic.call(Relay.Mothership, {:grant, key}, 3_000) do
+case Tether.call(Relay.Mothership, {:grant, key}, 3_000) do
   {:ok, {:granted, until}} when is_integer(until) -> remember(key, until)
   {:ok, :refused} -> refuse(key)
   _ -> use_what_we_had(key)
@@ -169,20 +169,20 @@ reference `watch/1` gave:
 
 ```elixir
 def init(_) do
-  {:ok, %{mothership: Hermetic.watch(Relay.Mothership)}}
+  {:ok, %{mothership: Tether.watch(Relay.Mothership)}}
 end
 
-def handle_info({:hermetic, ref, :up}, %{mothership: ref} = state),
+def handle_info({:tether, ref, :up}, %{mothership: ref} = state),
   do: {:noreply, refresh_everything(state)}
 
-def handle_info({:hermetic, _ref, _down}, state), do: {:noreply, state}
+def handle_info({:tether, _ref, _down}, state), do: {:noreply, state}
 ```
 
 A watch by name goes on when the client's supervisor starts it again.
 
 ## 4. Testing
 
-Test the real path: start a `Hermetic.Listener` with a handler of your own
+Test the real path: start a `Tether.Listener` with a handler of your own
 in the test, and point the real client at it. Hand the test process to your
 handlers through assigns rather than a global:
 
@@ -193,7 +193,7 @@ test "a revoke closes the server at once" do
 
   listener =
     start_supervised!(
-      {Hermetic.Listener,
+      {Tether.Listener,
        protocol: "relay", handler: FakeMothership.Handler, port: 0, secret: secret,
        authenticate: fn hello -> {:ok, hello.node, %{test: test}} end}
     )
@@ -201,13 +201,13 @@ test "a revoke closes the server at once" do
   # The client as the application starts it, pointed at the test's
   # listener on loopback.
   start_supervised!(
-    {Hermetic.Client,
+    {Tether.Client,
      name: Relay.Mothership, protocol: "relay", handler: Relay.Handler,
-     host: "127.0.0.1", port: Hermetic.address(listener), secret: secret,
+     host: "127.0.0.1", port: Tether.address(listener), secret: secret,
      hello: %{node: "test", region: "sjc"}}
   )
   # ...
-  {:ok, 1} = Hermetic.broadcast(listener, {:revoke, key})
+  {:ok, 1} = Tether.broadcast(listener, {:revoke, key})
 end
 ```
 

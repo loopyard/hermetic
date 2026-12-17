@@ -1,6 +1,6 @@
 ---
 name: proofs
-description: Keep Hermetic's Lean laws, TLA+ models and Tamarin model tied to the code. Use when changing Hermetic.Casts, Hermetic.Calls, Hermetic.Peer.Core, Codec, Canonical, Frame, the handshake, or anything under laws/ or formal/.
+description: Keep Tether's Lean laws, TLA+ models and Tamarin model tied to the code. Use when changing Tether.Casts, Tether.Calls, Tether.Peer.Core, Codec, Canonical, Frame, the handshake, or anything under laws/ or formal/.
 ---
 
 # Proofs that are tied to the code
@@ -14,7 +14,7 @@ is deleted.** Don't add one that isn't.
 | What | Where | Tied to the code by |
 |---|---|---|
 | Lean laws | `laws/*_laws_test.exs`, `laws/*_lean/` | Lynx translates the Elixir function itself; the law is about the real code |
-| TLA+ models | `formal/tla/Casts.tla`, `Peer.tla` | TLC writes traces; `test/conformance_*_test.exs` replays every step through `Hermetic.Casts`, `Hermetic.Calls` and `Hermetic.Peer.Core` |
+| TLA+ models | `formal/tla/Casts.tla`, `Peer.tla` | TLC writes traces; `test/conformance_*_test.exs` replays every step through `Tether.Casts`, `Tether.Calls` and `Tether.Peer.Core` |
 | Mutants | `test/conformance_mutants_test.exs` | Deliberately wrong versions of the rules; the replay must catch each one |
 | Tamarin | `formal/handshake/handshake.spthy` | `test/handshake_model_test.exs`: fixed vectors (`formal/handshake/vectors.json`) for the transcript and every proof, and a test that reads the model and compares its labels, what each proof covers and the revision with the code |
 
@@ -23,7 +23,7 @@ is deleted.** Don't add one that isn't.
 Do all of these in the same change. Skipping one leaves a proof about code
 that no longer exists.
 
-1. Change the pure function in `lib/hermetic/casts.ex`, `calls.ex` or
+1. Change the pure function in `lib/tether/casts.ex`, `calls.ex` or
    `peer/core.ex`. For the core, `test/peer_core_test.exs` says what each
    event does and `test/peer_core_property_test.exs` what holds after any
    of them; there are no Lean laws for it yet.

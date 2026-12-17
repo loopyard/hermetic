@@ -1,9 +1,9 @@
 ---
 name: writing
-description: Write or edit Hermetic's README and docs/ so they respect the reader's time. Use for any change to README.md, docs/*.md, moduledocs or error messages.
+description: Write or edit Tether's README and docs/ so they respect the reader's time. Use for any change to README.md, docs/*.md, moduledocs or error messages.
 ---
 
-# Writing about Hermetic
+# Writing about Tether
 
 Two readers. One is among the best Elixir engineers alive and will stop at
 the first vague sentence. The other knows the field a little and wants to
@@ -12,7 +12,7 @@ know what problem this solves. The same page has to work for both.
 ## Rules
 
 - **The headers alone tell the story.** Someone who reads only the headers
-  should come away knowing what Hermetic is, what it does and what it
+  should come away knowing what Tether is, what it does and what it
   doesn't. "A call tells you whether it left", not "Call semantics".
 - **Show, don't tell.** Code that runs, a diagram, or a table, then one or
   two sentences. A paragraph that describes code should be the code.
@@ -24,7 +24,7 @@ know what problem this solves. The same page has to work for both.
 - **Plain words.** If a sentence needs the reader to already know the
   design, rewrite it. "A cast to a peer that is down is gone" means nothing;
   "If the connection is down when you cast, the message is handed back to
-  you. Hermetic does not send it again later" does.
+  you. Tether does not send it again later" does.
 - **No slogans and no filler.** "A peer is one process." as a paragraph is
   filler. Cut it or say what follows from it.
 - **Comparisons use one format.** Each alternative gets its own header,

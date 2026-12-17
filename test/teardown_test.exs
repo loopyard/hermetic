@@ -1,7 +1,7 @@
-defmodule Hermetic.TeardownTest.ServerHandler do
+defmodule Tether.TeardownTest.ServerHandler do
   @moduledoc false
   # The listener's side of the protocol "teardown".
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   # Tells the test where it runs, then takes `ms`.
   @impl true
@@ -22,15 +22,15 @@ defmodule Hermetic.TeardownTest.ServerHandler do
   end
 end
 
-defmodule Hermetic.TeardownTest.ClientHandler do
+defmodule Tether.TeardownTest.ClientHandler do
   @moduledoc false
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:blob, data}, _peer) when is_binary(data), do: :ok
 end
 
-defmodule Hermetic.TeardownTest do
+defmodule Tether.TeardownTest do
   @moduledoc """
   Nothing outlives its owner. A peer's supervisor, inbox, connector and
   handlers go with the peer, however it ends; a listener and its clients
@@ -41,10 +41,10 @@ defmodule Hermetic.TeardownTest do
   # Counts every process, port and atom in the BEAM: nothing else may run.
   use ExUnit.Case, async: false
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.TeardownTest.{ServerHandler, ClientHandler}
-  alias Hermetic.Test.{Listening, Wire}
+  alias Tether.TeardownTest.{ServerHandler, ClientHandler}
+  alias Tether.Test.{Listening, Wire}
 
   @moduletag :capture_log
 
@@ -86,12 +86,12 @@ defmodule Hermetic.TeardownTest do
     do: client(nil, [transport: :memory, address: at] ++ opts) |> Keyword.drop([:host, :port])
 
   defp listen(opts \\ []) do
-    {:ok, l} = Hermetic.listen(server(opts))
-    {l, Hermetic.address(l)}
+    {:ok, l} = Tether.listen(server(opts))
+    {l, Tether.address(l)}
   end
 
   defp connect(port, opts \\ []) do
-    {:ok, c} = Hermetic.connect(client(port, opts))
+    {:ok, c} = Tether.connect(client(port, opts))
     assert eventually(fn -> up?(c) end, 2_000), "never came up"
     c
   end
@@ -137,7 +137,7 @@ defmodule Hermetic.TeardownTest do
     test "a client killed outright mid-dial takes its connector" do
       {:ok, fake} = :gen_tcp.listen(0, [:binary, packet: 4, active: false, ip: {127, 0, 0, 1}])
       {:ok, port} = :inet.port(fake)
-      {:ok, c} = Hermetic.connect(client(port, connect_timeout: 60_000))
+      {:ok, c} = Tether.connect(client(port, connect_timeout: 60_000))
       Process.unlink(c)
       {:ok, s} = :gen_tcp.accept(fake, 2_000)
       # The process that dials for a client is its own, which no public
@@ -156,11 +156,11 @@ defmodule Hermetic.TeardownTest do
 
     test "goes with its peer, however the peer ends: none left behind" do
       at = {:teardown, make_ref()}
-      {:ok, listener} = Hermetic.Listener.start_link(server(transport: :memory, address: at))
+      {:ok, listener} = Tether.Listener.start_link(server(transport: :memory, address: at))
       before = length(Process.list())
 
       for i <- 1..60 do
-        {:ok, c} = Hermetic.Peer.start_link(memory_client(at, hello: %{id: "r#{i}"}))
+        {:ok, c} = Tether.Peer.start_link(memory_client(at, hello: %{id: "r#{i}"}))
 
         assert eventually(fn -> up?(c) end, 2_000)
         # Its server peer is the listener's once it has read the client's :here.
@@ -187,7 +187,7 @@ defmodule Hermetic.TeardownTest do
                "a client's supervisor lived on"
       end
 
-      assert eventually(fn -> Hermetic.peers(listener) == [] end, 2_000)
+      assert eventually(fn -> Tether.peers(listener) == [] end, 2_000)
       assert eventually(fn -> length(Process.list()) <= before + 2 end, 2_000)
     end
   end
@@ -221,7 +221,7 @@ defmodule Hermetic.TeardownTest do
     end
 
     defp handshakes(l, n),
-      do: eventually(fn -> match?({:ok, %{handshakes: ^n}}, Hermetic.listener_info(l)) end)
+      do: eventually(fn -> match?({:ok, %{handshakes: ^n}}, Tether.listener_info(l)) end)
 
     defp scenario(:tcp, test) do
       {l, port} =
@@ -240,20 +240,20 @@ defmodule Hermetic.TeardownTest do
 
       calls =
         for t <- [:infinity, 30_000],
-            do: Task.async(fn -> Hermetic.call(a, {:hang, 60_000}, t) end)
+            do: Task.async(fn -> Tether.call(a, {:hang, 60_000}, t) end)
 
       for _ <- calls, do: hanging()
 
       # Casts queued behind a slow one.
-      for _ <- 1..5, do: :ok = Hermetic.cast(a, {:blob, :binary.copy("x", 10_000)})
+      for _ <- 1..5, do: :ok = Tether.cast(a, {:blob, :binary.copy("x", 10_000)})
       assert_receive {:blob, _inbox}, 2_000
 
       # A connection replaced by a newer one under the same id.
       r1 = connect(port, hello: %{id: "r"})
-      r1_ref = Hermetic.watch(r1)
-      assert_receive {:hermetic, ^r1_ref, :up}
+      r1_ref = Tether.watch(r1)
+      assert_receive {:tether, ^r1_ref, :up}
       r2 = connect(port, hello: %{id: "r"})
-      assert_receive {:hermetic, ^r1_ref, :replaced}, 2_000
+      assert_receive {:tether, ^r1_ref, :replaced}, 2_000
 
       # A client mid-reconnect: what it dialed took the connection and
       # says nothing, so its handshake waits.
@@ -263,13 +263,13 @@ defmodule Hermetic.TeardownTest do
       {:ok, fake_port} = :inet.port(fake)
 
       {:ok, dialing} =
-        Hermetic.connect(client(fake_port, hello: %{id: "m"}, connect_timeout: 60_000))
+        Tether.connect(client(fake_port, hello: %{id: "m"}, connect_timeout: 60_000))
 
       {:ok, taken} = :gen_tcp.accept(fake, 2_000)
 
       # A client whose own authenticate never returns.
       {:ok, doubting} =
-        Hermetic.connect(
+        Tether.connect(
           client(port,
             hello: %{id: "d"},
             authenticate: fn _ -> Process.sleep(:infinity) end,
@@ -280,7 +280,7 @@ defmodule Hermetic.TeardownTest do
       # Handshakes in progress: one that has said nothing, one whose
       # server-side authenticate never returns.
       raw = Wire.open(port)
-      {:ok, stuck} = Hermetic.connect(client(port, hello: %{id: "hang"}, connect_timeout: 60_000))
+      {:ok, stuck} = Tether.connect(client(port, hello: %{id: "hang"}, connect_timeout: 60_000))
 
       # A connection whose writer waits in a write: the other end shook
       # hands and never reads again.
@@ -303,8 +303,8 @@ defmodule Hermetic.TeardownTest do
 
       writing = connect(deaf_port, hello: %{id: "w"}, socket: [sndbuf: 8_192])
       deaf_socket = Task.await(shaking)
-      for _ <- 1..4, do: Hermetic.cast(writing, {:blob, :binary.copy("x", 900_000)})
-      assert Hermetic.Test.Peers.info(writing).send_queue > 0
+      for _ <- 1..4, do: Tether.cast(writing, {:blob, :binary.copy("x", 900_000)})
+      assert Tether.Test.Peers.info(writing).send_queue > 0
 
       # The three handshakes in progress: raw, doubting's and stuck's.
       assert handshakes(l, 3)
@@ -322,7 +322,7 @@ defmodule Hermetic.TeardownTest do
       opts = [transport: :memory, address: at]
 
       {:ok, l} =
-        Hermetic.listen(
+        Tether.listen(
           server(
             opts ++
               [
@@ -337,26 +337,26 @@ defmodule Hermetic.TeardownTest do
           )
         )
 
-      {:ok, a} = Hermetic.connect(memory_client(at, hello: %{id: "a"}))
+      {:ok, a} = Tether.connect(memory_client(at, hello: %{id: "a"}))
       assert eventually(fn -> up?(a) end, 2_000)
 
       calls =
         for t <- [:infinity, 30_000],
-            do: Task.async(fn -> Hermetic.call(a, {:hang, 60_000}, t) end)
+            do: Task.async(fn -> Tether.call(a, {:hang, 60_000}, t) end)
 
       for _ <- calls, do: hanging()
-      for _ <- 1..5, do: :ok = Hermetic.cast(a, {:blob, "x"})
+      for _ <- 1..5, do: :ok = Tether.cast(a, {:blob, "x"})
       assert_receive {:blob, _inbox}, 2_000
 
-      {:ok, r1} = Hermetic.connect(memory_client(at, hello: %{id: "r"}))
+      {:ok, r1} = Tether.connect(memory_client(at, hello: %{id: "r"}))
       assert eventually(fn -> up?(r1) end, 2_000)
-      r1_ref = Hermetic.watch(r1)
-      assert_receive {:hermetic, ^r1_ref, :up}
-      {:ok, r2} = Hermetic.connect(memory_client(at, hello: %{id: "r"}))
-      assert_receive {:hermetic, ^r1_ref, :replaced}, 2_000
+      r1_ref = Tether.watch(r1)
+      assert_receive {:tether, ^r1_ref, :up}
+      {:ok, r2} = Tether.connect(memory_client(at, hello: %{id: "r"}))
+      assert_receive {:tether, ^r1_ref, :replaced}, 2_000
 
       {:ok, stuck} =
-        Hermetic.connect(memory_client(at, hello: %{id: "hang"}, connect_timeout: 60_000))
+        Tether.connect(memory_client(at, hello: %{id: "hang"}, connect_timeout: 60_000))
 
       # stuck's handshake in progress.
       assert handshakes(l, 1)
@@ -404,16 +404,16 @@ defmodule Hermetic.TeardownTest do
   describe "churn" do
     test "a thousand connect/disconnect cycles leave no process, registration or atom" do
       at = {:teardown, make_ref()}
-      listener = start_supervised!({Hermetic.Listener, server(transport: :memory, address: at)})
+      listener = start_supervised!({Tether.Listener, server(transport: :memory, address: at)})
       # Warm up: first connection loads code, starts what's lazy.
-      start_supervised!({Hermetic.Peer, memory_client(at, hello: %{id: "warm"})}, id: :warm)
+      start_supervised!({Tether.Peer, memory_client(at, hello: %{id: "warm"})}, id: :warm)
       |> wait_up(2_000)
 
       stop_supervised!(:warm)
 
       # And one killed, as half of those below are: the report of its crash
       # loads the code that logs one.
-      {:ok, killed} = Hermetic.Peer.start_link(memory_client(at, hello: %{id: "warm"}))
+      {:ok, killed} = Tether.Peer.start_link(memory_client(at, hello: %{id: "warm"}))
       wait_up(killed, 2_000)
       # A peer's supervisor is its own process, which no public function
       # names: read from its state, to wait for all it holds to go.
@@ -425,25 +425,25 @@ defmodule Hermetic.TeardownTest do
       # And what this test asks last: a module loaded after the count
       # below would add its own atoms to it.
       _ = Listening.rules(listener)
-      assert eventually(fn -> Hermetic.peers(listener) == [] end, 2_000)
+      assert eventually(fn -> Tether.peers(listener) == [] end, 2_000)
 
       procs = length(Process.list())
       atoms = :erlang.system_info(:atom_count)
       ports = length(Port.list())
-      registry = Registry.count(Hermetic.Memory)
+      registry = Registry.count(Tether.Memory)
 
       for i <- 1..1_000 do
         {:ok, peer} =
-          Hermetic.Peer.start_link(
+          Tether.Peer.start_link(
             memory_client(at, hello: %{id: "churn#{rem(i, 7)}"})
             |> Keyword.delete(:assigns)
           )
 
-        peer_ref = Hermetic.watch(peer)
+        peer_ref = Tether.watch(peer)
 
         receive do
-          {:hermetic, ^peer_ref, :down} -> assert_receive {:hermetic, ^peer_ref, :up}, 1_000
-          {:hermetic, ^peer_ref, :up} -> :ok
+          {:tether, ^peer_ref, :down} -> assert_receive {:tether, ^peer_ref, :up}, 1_000
+          {:tether, ^peer_ref, :up} -> :ok
         after
           1_000 -> flunk("no status")
         end
@@ -457,12 +457,12 @@ defmodule Hermetic.TeardownTest do
         end
       end
 
-      assert eventually(fn -> Hermetic.peers(listener) == [] end, 2_000)
+      assert eventually(fn -> Tether.peers(listener) == [] end, 2_000)
 
       assert eventually(fn -> length(Process.list()) - procs <= 5 end, 2_000),
              "#{length(Process.list()) - procs} processes left"
 
-      # The registry's own tables of who is connected: Hermetic.peers/1
+      # The registry's own tables of who is connected: Tether.peers/1
       # says only the ids, not the pids it still keeps.
       state = Listening.rules(listener).registry
       assert state.ids == %{}
@@ -471,18 +471,18 @@ defmodule Hermetic.TeardownTest do
       assert :erlang.system_info(:atom_count) == atoms
       assert length(Port.list()) == ports
       # No more than before: one going as the count was taken is not a leak.
-      assert Registry.count(Hermetic.Memory) <= registry
+      assert Registry.count(Tether.Memory) <= registry
     end
 
     test "clients killed during their handshake leave nothing behind" do
       at = {:teardown, make_ref()}
-      listener = start_supervised!({Hermetic.Listener, server(transport: :memory, address: at)})
+      listener = start_supervised!({Tether.Listener, server(transport: :memory, address: at)})
       procs = length(Process.list())
 
       for _ <- 1..500 do
         {:ok, peer} =
           GenServer.start(
-            Hermetic.Peer,
+            Tether.Peer,
             [transport: :memory, address: at, protocol: "teardown", hello: %{id: "k"}] ++ @fast
           )
 
@@ -491,13 +491,13 @@ defmodule Hermetic.TeardownTest do
         Process.exit(peer, :kill)
       end
 
-      assert eventually(fn -> Hermetic.peers(listener) == [] end, 2_000)
+      assert eventually(fn -> Tether.peers(listener) == [] end, 2_000)
 
       assert eventually(fn -> length(Process.list()) - procs <= 5 end, 2_000),
              "#{length(Process.list()) - procs} processes left"
 
       # And it still serves.
-      client = start_supervised!({Hermetic.Peer, memory_client(at, [])})
+      client = start_supervised!({Tether.Peer, memory_client(at, [])})
       assert eventually(fn -> up?(client) end, 2_000)
     end
   end

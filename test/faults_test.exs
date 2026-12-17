@@ -1,8 +1,8 @@
-defmodule Hermetic.FaultsTest.Streamer do
+defmodule Tether.FaultsTest.Streamer do
   @moduledoc false
   # Either side of a connection that streams big casts both ways: takes
   # every blob at once, and answers :quick.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:blob, data}, _peer) when is_binary(data), do: :ok
@@ -11,7 +11,7 @@ defmodule Hermetic.FaultsTest.Streamer do
   def handle_call(:quick, _peer), do: :done
 end
 
-defmodule Hermetic.FaultsTest do
+defmodule Tether.FaultsTest do
   @moduledoc """
   The network failing a connection that is up: cut, stalled, silent while
   it stays open, slow on every frame, or the other side no longer reading.
@@ -21,10 +21,10 @@ defmodule Hermetic.FaultsTest do
   """
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.{ServerHandler, ClientHandler, Listening, Proxy, Wire}
-  alias Hermetic.FaultsTest.Streamer
+  alias Tether.Test.{ServerHandler, ClientHandler, Listening, Proxy, Wire}
+  alias Tether.FaultsTest.Streamer
 
   @fast [heartbeat_ms: 100, dead_after_ms: 2_000, backoff_ms: {20, 100}]
   @fast_listener Keyword.delete(@fast, :backoff_ms)
@@ -48,8 +48,8 @@ defmodule Hermetic.FaultsTest do
       )
 
     id = make_ref()
-    listener = start_supervised!({Hermetic.Listener, opts}, id: id)
-    {listener, Hermetic.address(listener), id}
+    listener = start_supervised!({Tether.Listener, opts}, id: id)
+    {listener, Tether.address(listener), id}
   end
 
   defp dial(port, opts) do
@@ -67,7 +67,7 @@ defmodule Hermetic.FaultsTest do
         opts
       )
 
-    start_supervised!({Hermetic.Peer, opts}, id: make_ref())
+    start_supervised!({Tether.Peer, opts}, id: make_ref())
   end
 
   defp connect(port, opts \\ []) do
@@ -105,44 +105,44 @@ defmodule Hermetic.FaultsTest do
       {listener, port, _} = listen(timing)
       proxy = start_supervised!({Proxy, to: port})
       peer = connect(Proxy.port(proxy), [hello: %{id: "node"}] ++ timing)
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, :up}
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, :up}
       %{listener: listener, proxy: proxy, peer: peer}
     end
 
     test "a cut in the middle of a call: the caller is told, and the next call works", ctx do
-      task = Task.async(fn -> Hermetic.call(ctx.peer, {:slow, 300}, 2_000) end)
+      task = Task.async(fn -> Tether.call(ctx.peer, {:slow, 300}, 2_000) end)
       assert_receive {:slow_started, 300}, 1_000
       Proxy.cut(ctx.proxy)
 
       assert {:error, :interrupted} = Task.await(task)
-      assert_receive {:hermetic, _, :down}, 1_000
-      assert_receive {:hermetic, _, :up}, 2_000
-      assert {:ok, {:granted, 1}} = Hermetic.call(ctx.peer, {:grant, "a"})
+      assert_receive {:tether, _, :down}, 1_000
+      assert_receive {:tether, _, :up}, 2_000
+      assert {:ok, {:granted, 1}} = Tether.call(ctx.peer, {:grant, "a"})
     end
 
     test "a link that goes silent but stays open is noticed, and recovered from", ctx do
       Proxy.mode(ctx.proxy, :blackhole)
-      assert_receive {:hermetic, _, :down}, 2_000
+      assert_receive {:tether, _, :down}, 2_000
 
       Proxy.mode(ctx.proxy, :pass)
-      assert_receive {:hermetic, _, :up}, 2_000
-      assert {:ok, {:granted, 1}} = Hermetic.call(ctx.peer, {:grant, "a"})
+      assert_receive {:tether, _, :up}, 2_000
+      assert {:ok, {:granted, 1}} = Tether.call(ctx.peer, {:grant, "a"})
     end
 
     test "a stall longer than a call's timeout: a timeout, the late answer ignored, the link kept",
          ctx do
       Proxy.mode(ctx.proxy, :stall)
-      assert {:error, :timeout} = Hermetic.call(ctx.peer, {:grant, "a"}, 100)
+      assert {:error, :timeout} = Tether.call(ctx.peer, {:grant, "a"}, 100)
       Proxy.mode(ctx.proxy, :pass)
 
-      assert {:ok, {:granted, 2}} = Hermetic.call(ctx.peer, {:grant, "ab"})
-      refute_received {:hermetic, _, :down}
+      assert {:ok, {:granted, 2}} = Tether.call(ctx.peer, {:grant, "ab"})
+      refute_received {:tether, _, :down}
     end
 
     test "a stall shorter than dead_after loses nothing and keeps order", ctx do
       Proxy.mode(ctx.proxy, :stall)
-      for n <- 1..20, do: :ok = Hermetic.cast(ctx.peer, {:note, "#{n}"})
+      for n <- 1..20, do: :ok = Tether.cast(ctx.peer, {:note, "#{n}"})
       # The stall itself: frames held for a while, well short of dead_after.
       Process.sleep(200)
       Proxy.mode(ctx.proxy, :pass)
@@ -157,7 +157,7 @@ defmodule Hermetic.FaultsTest do
       answers =
         1..10
         |> Enum.map(fn n ->
-          Task.async(fn -> Hermetic.call(ctx.peer, {:grant, String.duplicate("x", n)}) end)
+          Task.async(fn -> Tether.call(ctx.peer, {:grant, String.duplicate("x", n)}) end)
         end)
         |> Enum.map(&Task.await/1)
 
@@ -167,11 +167,11 @@ defmodule Hermetic.FaultsTest do
     test "the server cut off mid-revoke: the client reconnects and the server can revoke again",
          ctx do
       Proxy.cut(ctx.proxy)
-      assert_receive {:hermetic, _, :up}, 2_000
+      assert_receive {:tether, _, :up}, 2_000
 
       # The old connection's process may still be named for a moment; wait for the new one.
-      assert eventually(fn -> up?(Hermetic.whereis(ctx.listener, "node")) end)
-      assert :ok = Hermetic.cast(Hermetic.whereis(ctx.listener, "node"), {:revoke, "a"})
+      assert eventually(fn -> up?(Tether.whereis(ctx.listener, "node")) end)
+      assert :ok = Tether.cast(Tether.whereis(ctx.listener, "node"), {:revoke, "a"})
       assert_receive {:revoked, "a"}, 1_000
     end
   end
@@ -184,7 +184,7 @@ defmodule Hermetic.FaultsTest do
       {_listener, port, id} = listen(shutdown_grace_ms: 0)
       peer = connect(port)
 
-      task = Task.async(fn -> Hermetic.call(peer, {:slow, 2_000}, 5_000) end)
+      task = Task.async(fn -> Tether.call(peer, {:slow, 2_000}, 5_000) end)
       assert_receive {:slow_started, 2_000}, 1_000
       stop_supervised!(id)
       assert {:error, :interrupted} = Task.await(task, 1_000)
@@ -198,16 +198,16 @@ defmodule Hermetic.FaultsTest do
       # Watched from before it connects, so a busy machine can't hide the
       # short time it is up between two looks.
       peer = dial(port, heartbeat_ms: 50, dead_after_ms: 300)
-      peer_ref = Hermetic.watch(peer)
+      peer_ref = Tether.watch(peer)
 
       # First how it is now: down while it dials, or up if that was quick.
-      assert_receive {:hermetic, ^peer_ref, now}
-      if now == :down, do: assert_receive({:hermetic, ^peer_ref, :up}, 2_000)
-      assert_receive {:hermetic, ^peer_ref, :down}, 1_000
+      assert_receive {:tether, ^peer_ref, now}
+      if now == :down, do: assert_receive({:tether, ^peer_ref, :up}, 2_000)
+      assert_receive {:tether, ^peer_ref, :down}, 1_000
 
       # And while it dials a server that never says welcome, it still answers at once.
-      assert eventually(fn -> Hermetic.Test.Peers.info(peer).status == :down end)
-      {micros, {:error, :disconnected}} = :timer.tc(fn -> Hermetic.call(peer, {:grant, "a"}) end)
+      assert eventually(fn -> Tether.Test.Peers.info(peer).status == :down end)
+      {micros, {:error, :disconnected}} = :timer.tc(fn -> Tether.call(peer, {:grant, "a"}) end)
       assert micros < 100_000
     end
 
@@ -221,12 +221,12 @@ defmodule Hermetic.FaultsTest do
       peer =
         dial(port, heartbeat_ms: 1_000, dead_after_ms: dead_after, backoff_ms: {5_000, 5_000})
 
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, now}
-      if now == :down, do: assert_receive({:hermetic, ^peer_ref, :up}, 2_000)
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, now}
+      if now == :down, do: assert_receive({:tether, ^peer_ref, :up}, 2_000)
       up_at = System.monotonic_time(:millisecond)
 
-      assert_receive {:hermetic, ^peer_ref, :down}, 5_000
+      assert_receive {:tether, ^peer_ref, :down}, 5_000
       silent_for = System.monotonic_time(:millisecond) - up_at
 
       assert silent_for <= dead_after + 1_000 + 250,
@@ -238,19 +238,19 @@ defmodule Hermetic.FaultsTest do
     test "a peer whose writes block on a reader that stopped reading is still declared dead after dead_after" do
       port = silent_server()
       client = connect(port, hello: %{id: "c"}, dead_after_ms: 400, heartbeat_ms: 100)
-      client_ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^client_ref, :up}
+      client_ref = Tether.watch(client)
+      assert_receive {:tether, ^client_ref, :up}
 
       big = String.duplicate("x", 60_000)
 
       spawn_link(fn ->
-        Stream.repeatedly(fn -> Hermetic.cast(client, {:note, big}) end)
+        Stream.repeatedly(fn -> Tether.cast(client, {:note, big}) end)
         |> Enum.take_while(&(&1 == :ok))
       end)
 
       # Silence alone should bring it down by ~500 ms. The peer is stuck in
       # gen_tcp.send (no send_timeout), so the heartbeat never runs.
-      assert_receive {:hermetic, ^client_ref, :down}, 3_000
+      assert_receive {:tether, ^client_ref, :down}, 3_000
     end
 
     test "F1 holds anyway: a peer whose other side stops reading is down within dead_after" do
@@ -259,7 +259,7 @@ defmodule Hermetic.FaultsTest do
 
       listener =
         start_supervised!(
-          {Hermetic.Listener,
+          {Tether.Listener,
            [
              transport: :memory,
              address: at,
@@ -272,7 +272,7 @@ defmodule Hermetic.FaultsTest do
 
       client =
         start_supervised!(
-          {Hermetic.Peer,
+          {Tether.Peer,
            [
              transport: :memory,
              address: at,
@@ -288,19 +288,19 @@ defmodule Hermetic.FaultsTest do
 
       assert eventually(fn -> up?(client) end)
       [{_, server}] = Listening.peers(listener)
-      client_ref = Hermetic.watch(client)
-      assert_receive {:hermetic, ^client_ref, :up}
+      client_ref = Tether.watch(client)
+      assert_receive {:tether, ^client_ref, :up}
 
       :erlang.suspend_process(server)
       big = :binary.copy("x", 10_000)
 
       flooder =
         spawn(fn ->
-          Stream.repeatedly(fn -> Hermetic.cast(client, {:note, big}) end)
+          Stream.repeatedly(fn -> Tether.cast(client, {:note, big}) end)
           |> Enum.take_while(&(&1 == :ok))
         end)
 
-      assert_receive {:hermetic, ^client_ref, :down}, 1_500
+      assert_receive {:tether, ^client_ref, :down}, 1_500
       Process.exit(flooder, :kill)
       :erlang.resume_process(server)
     end
@@ -324,8 +324,8 @@ defmodule Hermetic.FaultsTest do
         )
 
       [{_, s}] = Listening.peers(l)
-      s_ref = Hermetic.watch(s)
-      assert_receive {:hermetic, ^s_ref, :up}
+      s_ref = Tether.watch(s)
+      assert_receive {:tether, ^s_ref, :up}
       blob = {:blob, :binary.copy("x", 1_500_000)}
 
       # Each side casts a stream at the other at once: before, each peer
@@ -333,7 +333,7 @@ defmodule Hermetic.FaultsTest do
       # send_timeout.
       streams =
         for p <- [c, s] do
-          Task.async(fn -> for _ <- 1..10, do: Hermetic.cast(p, blob) end)
+          Task.async(fn -> for _ <- 1..10, do: Tether.cast(p, blob) end)
         end
 
       # While they stream, both peers answer at once, and a small call
@@ -342,9 +342,9 @@ defmodule Hermetic.FaultsTest do
         if running == [] do
           {done, worst}
         else
-          {ms, infos} = timed(fn -> Enum.map([c, s], &Hermetic.Test.Peers.info/1) end)
+          {ms, infos} = timed(fn -> Enum.map([c, s], &Tether.Test.Peers.info/1) end)
           assert Enum.all?(infos, &(&1.status == :up)), inspect(infos)
-          {call_ms, answer} = timed(fn -> Hermetic.call(c, :quick, 2_000) end)
+          {call_ms, answer} = timed(fn -> Tether.call(c, :quick, 2_000) end)
           assert answer == {:ok, :done}
 
           {finished, running} =
@@ -364,11 +364,11 @@ defmodule Hermetic.FaultsTest do
       assert :ok in results
 
       for p <- [c, s] do
-        assert :ok = Hermetic.sync(p, 20_000)
-        assert {:ok, %{status: :up}} = Hermetic.info(p)
+        assert :ok = Tether.sync(p, 20_000)
+        assert {:ok, %{status: :up}} = Tether.info(p)
       end
 
-      refute_received {:hermetic, _, :down}
+      refute_received {:tether, _, :down}
     end
   end
 end

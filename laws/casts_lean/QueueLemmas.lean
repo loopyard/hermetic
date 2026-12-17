@@ -10,7 +10,7 @@ public import Erlang.queue
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CastsLawsTest
+namespace Elixir.Tether.CastsLawsTest
 open Lynx
 
 def Q (q : Term) (L : List Term) : Prop :=
@@ -187,4 +187,4 @@ theorem drop_Q {q x : Term} {L : List Term} (h : Q q (x :: L)) :
     refine ⟨.tuple #[Term.list R, Term.list (g :: F)], ?_, R, g :: F, rfl, by simp⟩
     rcases R with _ | ⟨a, _ | ⟨b, R⟩⟩ <;> simp [Erlang.queue.«drop/1», Term.list, is_list_list]
 
-end Elixir.Hermetic.CastsLawsTest
+end Elixir.Tether.CastsLawsTest

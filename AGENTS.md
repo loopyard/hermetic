@@ -1,6 +1,6 @@
-# Working on Hermetic
+# Working on Tether
 
-Hermetic lets two Elixir applications that don't trust each other call, cast
+Tether lets two Elixir applications that don't trust each other call, cast
 and watch the connection over a bad network, each answering what it wrote
 a clause for. It is two nodes talking. It is not clustering, not distributed
 Erlang, and not RPC: a call ends as *never sent*, *answered*, or *unknown*,
@@ -27,7 +27,7 @@ when a module has no layer: a new module is given one there.
 | Rules: what must happen | `Casts`, `Calls`, `Running`, `Outbox`, `Backoff`, `Listener.Registry`, `Listener.Admission`, `Listener.Addresses`, `Frame` | nothing of ours at all |
 | Core: what a connection decides | `Peer.Core` | the rules, and `Codec` to ask what may be said |
 | Link: what carries frames | `Transport.*`, `Authority` | nothing of the others |
-| Connection: what joins them | `Hermetic`, `Client`, `Peer`, `Listener` (and its `Acceptor`, `Registrar` and `Budget`), `Handshake`, `Callback`, `Options`, `Telemetry`, `Watch`, `Application` | all four |
+| Connection: what joins them | `Tether`, `Client`, `Peer`, `Listener` (and its `Acceptor`, `Registrar` and `Budget`), `Handshake`, `Callback`, `Options`, `Telemetry`, `Watch`, `Application` | all four |
 
 The rules and the core are pure functions: data in, data out, no process,
 no clock, no socket, no log, no dice. The same test holds them to it, by
@@ -35,8 +35,8 @@ the calls in their compiled code. That is what lets Lean prove them and
 TLA+ traces replay through them. A new rule goes there as a pure function
 first; the process that uses it stays a thin shell.
 
-The state machine is the core. `Hermetic.Peer.Core.handle(core, event)`
-gives back the connection and a list of effects; `Hermetic.Peer` turns each
+The state machine is the core. `Tether.Peer.Core.handle(core, event)`
+gives back the connection and a list of effects; `Tether.Peer` turns each
 message into an event and does what the effects say (send, reply, start a
 timer, stop a handler, close, dial, log). Don't put a decision in `Peer`
 that could be a clause in the core: a decision there is one no unit test,
@@ -44,21 +44,21 @@ property or trace can reach without a socket. What stays in `Peer` is what
 needs the socket, the secret or a process: dialing, the handshake and its
 proofs, finding frames in the bytes that come, and starting and stopping
 the inbox, the writer and the handlers under the peer's supervisor
-(`Hermetic.Peer.Supervisor`).
+(`Tether.Peer.Supervisor`).
 
 ## Design rules
 
 These came out of the audit. Each one fixed a real bug or a real surprise.
 
 - **Refuse, don't guess.** Options are checked against one schema
-  (`Hermetic.Options`) in the caller, before anything starts: an unknown
+  (`Tether.Options`) in the caller, before anything starts: an unknown
   option raises with a suggestion, and an option given to the wrong side
   (a client option on a listener) raises. An option that is a timeout
   refuses `:infinity`; only `call/3` and `sync/2` take it, as
   `GenServer.call/3` does, since there only the caller waits. A `nil` in a
   list of secrets raises: it once turned authentication off.
-- **A default lives in one place.** The schema in `Hermetic.Options` (or,
-  for a link used alone, `Hermetic.Transport.Options`). Everything else
+- **A default lives in one place.** The schema in `Tether.Options` (or,
+  for a link used alone, `Tether.Transport.Options`). Everything else
   reads the resolved options; `test/options_test.exs` fails on a
   `Keyword.get(opts, :key, default)` anywhere else.
 - **Everything that can grow has a named limit.** Peers, handshakes in
@@ -81,7 +81,7 @@ These came out of the audit. Each one fixed a real bug or a real surprise.
   Never put one in a log line, an error reason or an exception message.
   `secret:` and `identity:` may be a function or `{m, f, a}`, called in
   `init/1` of the process that needs them, so child specs hold only that.
-  No encrypting options, no `:global`: Hermetic is not distributed Erlang.
+  No encrypting options, no `:global`: Tether is not distributed Erlang.
 - **Nothing from the peer becomes an atom.** Decoding uses existing atoms
   only.
 - **Encrypted unless told otherwise.** TLS 1.3 is the default link. Plain
@@ -102,7 +102,7 @@ threat, not your conclusion, and ask what breaks. Three independent reads of
 this library each found things the other two missed.
 
 No human who reviews protocols for a living has read the handshake or
-`Hermetic.Authority` yet. Don't write a sentence in the README or the docs
+`Tether.Authority` yet. Don't write a sentence in the README or the docs
 that implies one has.
 
 ## Finishing

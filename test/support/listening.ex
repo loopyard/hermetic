@@ -1,7 +1,7 @@
-defmodule Hermetic.Test.Listening do
+defmodule Tether.Test.Listening do
   @moduledoc """
   A listener's insides, for tests that look at them. A listener is a
-  supervisor of three (`Hermetic.Listener`): the registrar, which holds
+  supervisor of three (`Tether.Listener`): the registrar, which holds
   the listening socket and the rules' state, the peers'
   DynamicSupervisor, and the acceptor.
   """
@@ -14,18 +14,18 @@ defmodule Hermetic.Test.Listening do
 
   @doc "The process that accepts connections."
   def acceptor(listener) do
-    for({Hermetic.Listener.Acceptor, pid, _, _} <- Supervisor.which_children(listener), do: pid)
+    for({Tether.Listener.Acceptor, pid, _, _} <- Supervisor.which_children(listener), do: pid)
     |> List.first()
   end
 
-  defp part(listener, part), do: Hermetic.Listener.name(GenServer.whereis(listener), part)
+  defp part(listener, part), do: Tether.Listener.name(GenServer.whereis(listener), part)
 
   @doc "The listening socket."
   def socket(listener), do: GenServer.call(registrar(listener), :listen)
 
   @doc """
-  The rules' state: `Hermetic.Listener.Registry`'s (`registry`) and
-  `Hermetic.Listener.Admission`'s (`admission`).
+  The rules' state: `Tether.Listener.Registry`'s (`registry`) and
+  `Tether.Listener.Admission`'s (`admission`).
   """
   def rules(listener), do: Map.take(:sys.get_state(registrar(listener)), [:registry, :admission])
 
@@ -49,17 +49,17 @@ defmodule Hermetic.Test.Listening do
   here. Raises if they are not there within 5 seconds.
   """
   def peers(listener, count \\ 1) do
-    Hermetic.Test.Helpers.eventually(fn ->
-      peers = Hermetic.peers(listener)
+    Tether.Test.Helpers.eventually(fn ->
+      peers = Tether.peers(listener)
       length(peers) >= count && peers
     end) ||
-      raise "the listener has #{length(Hermetic.peers(listener))} peers, not #{count}: " <>
-              inspect(Hermetic.peers(listener))
+      raise "the listener has #{length(Tether.peers(listener))} peers, not #{count}: " <>
+              inspect(Tether.peers(listener))
   end
 
   @doc "The peer under `id`, once the listener has it (see `peers/2`)."
   def whereis(listener, id) do
-    Hermetic.Test.Helpers.eventually(fn -> Hermetic.whereis(listener, id) end) ||
+    Tether.Test.Helpers.eventually(fn -> Tether.whereis(listener, id) end) ||
       raise "the listener has no peer under #{inspect(id)}"
   end
 
@@ -93,7 +93,7 @@ defmodule Hermetic.Test.Listening do
   end
 
   defp start_or_raised(opts) do
-    Hermetic.Listener.start_link(opts)
+    Tether.Listener.start_link(opts)
   rescue
     error in ArgumentError -> {:error, {error, __STACKTRACE__}}
   end

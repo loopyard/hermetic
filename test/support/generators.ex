@@ -1,4 +1,4 @@
-defmodule Hermetic.Test.Generators do
+defmodule Tether.Test.Generators do
   @moduledoc """
   StreamData generators for what may and may not be said: plain data, and
   the things a hostile peer might send in its place.

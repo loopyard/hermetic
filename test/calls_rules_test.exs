@@ -1,8 +1,8 @@
-defmodule Hermetic.CallsRulesTest do
+defmodule Tether.CallsRulesTest do
   use ExUnit.Case, async: true
   use ExUnitProperties
 
-  alias Hermetic.Calls
+  alias Tether.Calls
 
   defp ask(calls, who, kept \\ nil) do
     {:ok, ref} = Calls.next(calls)

@@ -13,7 +13,7 @@ length, so proofs can work with the entries themselves. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CallsLawsTest
+namespace Elixir.Tether.CallsLawsTest
 open Lynx
 
 abbrev KEq (a b : Term) : Prop := Term.compareExact (Term.fuel a b) a b = .eq
@@ -122,4 +122,4 @@ theorem size_dist {es : List (Term × Term)} (d : Dist es) :
     simp only [Term.equalExact_eq_decide, decide_eq_false_iff_not]
     exact fun e => h (keq_symm e)
 
-end Elixir.Hermetic.CallsLawsTest
+end Elixir.Tether.CallsLawsTest

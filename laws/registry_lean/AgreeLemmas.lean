@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.RegistryLawsTest
+public import Elixir.Tether.RegistryLawsTest
 public import Erlang.program
 public import MapLemmas
 public import RegistryLemmas
@@ -13,7 +13,7 @@ every id in `ids` is the id `pids` stores for its pid. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.RegistryLawsTest
+namespace Elixir.Tether.RegistryLawsTest
 open Lynx
 
 def tup (e : Term × Term) : Term := .tuple #[e.1, e.2]
@@ -228,7 +228,7 @@ theorem t_down_agrees (reg pid : Term) (_cr : Term.Canonical reg)
         !decide (Term.compareExact (Term.fuel pid e.1) pid e.1 = .eq))) →
         «agree?/1» (.map T) = .ok (.atom "true") := fun T h1 h2 => agree_true h1 h2 A'
     cases hb : (Term.mapLookup ret i).isSome <;> cases hl : (Term.mapLookup ids i).isSome <;>
-    simp [«down_agrees:ensures/2», Elixir.Hermetic.Listener.Registry.«down/2», Term.getMapKeys_single, li, lp, lr, la, lm,
+    simp [«down_agrees:ensures/2», Elixir.Tether.Listener.Registry.«down/2», Term.getMapKeys_single, li, lp, lr, la, lm,
       pop, get2, Erlang.erlang.«element/2», Erlang.erlang.«=:=/2», hq, hb, hl, Term.true, Term.false, remove_eq,
       Erlang.erlang.«is_map_key/2», filter_none, upd', Erlang.maps.«put/3», key]
   · have A' := agree_down_keep A hp' hq
@@ -237,8 +237,8 @@ theorem t_down_agrees (reg pid : Term) (_cr : Term.Canonical reg)
         !decide (Term.compareExact (Term.fuel pid e.1) pid e.1 = .eq))) →
         «agree?/1» (.map T) = .ok (.atom "true") := fun T h1 h2 => agree_true h1 h2 A'
     cases hl : (Term.mapLookup ids i).isSome <;>
-    simp [«down_agrees:ensures/2», Elixir.Hermetic.Listener.Registry.«down/2», Term.getMapKeys_single, li, lp, lr, la, lm,
+    simp [«down_agrees:ensures/2», Elixir.Tether.Listener.Registry.«down/2», Term.getMapKeys_single, li, lp, lr, la, lm,
       pop, get2, Erlang.erlang.«element/2», Erlang.erlang.«=:=/2», hq, hl, Term.true, Term.false,
       Erlang.erlang.«is_map_key/2», upd', Erlang.maps.«put/3», key]
 
-end Elixir.Hermetic.RegistryLawsTest
+end Elixir.Tether.RegistryLawsTest

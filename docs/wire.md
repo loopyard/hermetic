@@ -1,7 +1,7 @@
 # The wire, byte by byte
 
-This page is for someone writing a second Hermetic peer, in Elixir or
-in another language, without reading Hermetic's code. It describes
+This page is for someone writing a second Tether peer, in Elixir or
+in another language, without reading Tether's code. It describes
 handshake revision 5, the first whose peers say which revisions they
 speak, so that a later one can be deployed one end at a time. Every byte string
 and every frame shape on it is checked against the code by
@@ -118,7 +118,7 @@ sockets the binding is the empty binary.
 
 ## Every frame is one Erlang term
 
-These are the ETF encodings Hermetic's own encoder produces, which
+These are the ETF encodings Tether's own encoder produces, which
 another peer should produce too. A receiver decodes any valid ETF except
 compressed terms (`0x83 0x50`), which are refused unread.
 
@@ -141,14 +141,14 @@ Erlang encodes a list of small integers as `6b` (2-byte length, bytes);
 a decoder must take that too.
 
 By custom a message is its name, an atom, or a tuple that starts with
-it: `{:echo, "hi"}`, `:refused`. Hermetic itself only asks that it is
+it: `{:echo, "hi"}`, `:refused`. Tether itself only asks that it is
 plain data (see "What may be said").
 
-## The canonical encoding is Hermetic's own
+## The canonical encoding is Tether's own
 
 Proofs hash a term, the transcript, and both sides must get the same
 bytes on any OTP release, so it is hashed in an encoding of
-Hermetic's own (`Hermetic.Canonical`), never in ETF. It is never sent.
+Tether's own (`Tether.Canonical`), never in ETF. It is never sent.
 
 Every value is a one-byte tag, a 4-byte big-endian size where there is
 one, then the contents:
@@ -227,7 +227,7 @@ in common can still tell each other so:
 Everything else on this page belongs to revision 5. No proof covers that
 refusal: with no revision in common there is no transcript to prove it
 over. So a client takes it as a failed dial, like any other, and dials
-again at its backoff. What it is for is whoever runs the client: Hermetic
+again at its backoff. What it is for is whoever runs the client: Tether
 logs once, as a warning, which revisions each end speaks and which end
 is the older and has to be upgraded. That sentence is made on the client
 from the numbers; nothing the other end wrote is shown as text.
@@ -251,8 +251,8 @@ which is what those revisions know.
 
 ## A protocol is a name and the versions each side speaks
 
-Two applications agree on what they say to each other outside Hermetic:
-in their code. What Hermetic carries of that agreement is two things.
+Two applications agree on what they say to each other outside Tether:
+in their code. What Tether carries of that agreement is two things.
 
 The **name** is a string of 1 to 255 bytes, such as `"tiny"`. Both
 sides give the same one; a server refuses a client that names another.
@@ -327,12 +327,12 @@ no secret. The payloads inside `proof` and `ready`:
 <!-- payloads -->
 | Payload | Inside | Fields |
 |---|---|---|
-| `{hello, instance, window}` | `:proof` | `hello` the client's hello map; `instance` 0 to 32 bytes, random for each run of the client (Hermetic sends 16); `window` |
+| `{hello, instance, window}` | `:proof` | `hello` the client's hello map; `instance` 0 to 32 bytes, random for each run of the client (Tether sends 16); `window` |
 | `{max_casts, max_cast_bytes}` | `:ready` | the server's `window`, and nothing else |
 
 A `window` is `{max_casts, max_cast_bytes}`: how many casts, and how
 many bytes of them, the side that sends it will hold unhandled. Both
-are integers, the count 1 to 1,000,000, the bytes 1 to 2^60. Hermetic
+are integers, the count 1 to 1,000,000, the bytes 1 to 2^60. Tether
 sends `{1000, 16777216}` unless configured otherwise. A hello is a map
 of plain data, `%{}` when a side has nothing to say.
 
@@ -411,6 +411,10 @@ as they were sent.
 ```text
 proof = HMAC-SHA256(secret, "hermetic " || label || 0x00 || u32_be(len(T)) || T || bytes)
 ```
+
+The prefix `"hermetic "`, like the exporter label `EXPERIMENTAL-hermetic`,
+is the name the library had before it was Tether. It stays: changing it
+would be a wire change.
 
 <!-- macs -->
 | Frame | Label | `bytes` | Key |
@@ -586,7 +590,7 @@ What holds:
   each way. A sender with 64 under way holds the next, and every frame
   after it, until one is whole.
 - **A part is 1 byte or more, and no more than the message still
-  needs.** Hermetic sends 65,536 bytes a part, and a message of 65,536
+  needs.** Tether sends 65,536 bytes a part, and a message of 65,536
   bytes or less whole; a receiver takes a message whole at any size up
   to its `max_frame`, and parts of any size.
 
@@ -598,13 +602,13 @@ call no one waits on any more is read and dropped once whole.
 ### A call carries its number and its deadline
 
 `ref` is an integer, and the numbers a side sends on one connection
-only grow. Hermetic numbers from 0 for each peer, and the numbering goes
+only grow. Tether numbers from 0 for each peer, and the numbering goes
 on across reconnections, so a connection's first call need not be 0.
 The receiver runs a number at most once: one not above every number it
 has seen on this connection is answered `{:fail, ref, :refused}`.
 
 `left` is what is left of the caller's time, in whole milliseconds,
-when the call is sent. Hermetic never sends a call with nothing left,
+when the call is sent. Tether never sends a call with nothing left,
 nor one whose caller stopped waiting while it waited behind other
 frames to be written: such a call never left.
 The receiver stops the handler at `left` or at its own `call_timeout`
@@ -691,7 +695,7 @@ below one already said, or above the casts sent, closes the connection
 as `:bad_ack`.
 
 When the connection ends, the sender still holds every cast not
-acknowledged; Hermetic hands them back to the application. A new
+acknowledged; Tether hands them back to the application. A new
 connection starts both ways from 1 again.
 
 ### A heartbeat says how many casts were sent
@@ -781,12 +785,12 @@ All byte strings are hex. Each is checked by `test/wire_doc_test.exs`.
 
 | Vector | Where it comes from |
 |---|---|
-| `canonical.example` | `Hermetic.Canonical.encode/1` of the worked example |
+| `canonical.example` | `Tether.Canonical.encode/1` of the worked example |
 | `versions.example` | what the real client sends for `versions: [1, 2]` |
 | `revisions.example` | what this build says it speaks |
-| `frame.hello`, `frame.hello.later`, `frame.refused.handshake`, `frame.call`, `frame.cast`, `frame.cast.parts`, `frame.part` | `:erlang.term_to_binary/1`, and the same bytes made and taken by the real handshake, `Hermetic.Peer.Core` and its writer |
+| `frame.hello`, `frame.hello.later`, `frame.refused.handshake`, `frame.call`, `frame.cast`, `frame.cast.parts`, `frame.part` | `:erlang.term_to_binary/1`, and the same bytes made and taken by the real handshake, `Tether.Peer.Core` and its writer |
 | `hs.*` | case "tcp, one version" of `formal/handshake/vectors.json`, recomputed from the formulas above |
-| `tls.exporter.*` | a real TLS 1.3 connection through `Hermetic.Transport.TLS` |
+| `tls.exporter.*` | a real TLS 1.3 connection through `Tether.Transport.TLS` |
 
 A client calls `{:echo, "hi"}` as its first call, with 5 seconds
 left:
@@ -943,14 +947,14 @@ bytes.
 
 | Part | File |
 |---|---|
-| Framing and caps | `lib/hermetic/transport.ex`, `lib/hermetic/transport/options.ex` |
-| TLS and the exporter | `lib/hermetic/transport/tls.ex` |
-| Canonical encoding | `lib/hermetic/canonical.ex` |
-| Decoding, and what is plain data | `lib/hermetic/codec.ex` |
-| What a side does with a message | `lib/hermetic/handler.ex` |
-| Handshake frames read as bytes | `lib/hermetic/frame.ex` |
-| Handshake and proofs | `lib/hermetic/handshake.ex` |
-| Frames after the handshake | `lib/hermetic/peer/core.ex` |
-| Writing them, a message in parts a part at a time | `lib/hermetic/peer/writer.ex` |
-| Cast numbering, window, acknowledgements | `lib/hermetic/casts.ex` |
+| Framing and caps | `lib/tether/transport.ex`, `lib/tether/transport/options.ex` |
+| TLS and the exporter | `lib/tether/transport/tls.ex` |
+| Canonical encoding | `lib/tether/canonical.ex` |
+| Decoding, and what is plain data | `lib/tether/codec.ex` |
+| What a side does with a message | `lib/tether/handler.ex` |
+| Handshake frames read as bytes | `lib/tether/frame.ex` |
+| Handshake and proofs | `lib/tether/handshake.ex` |
+| Frames after the handshake | `lib/tether/peer/core.ex` |
+| Writing them, a message in parts a part at a time | `lib/tether/peer/writer.ex` |
+| Cast numbering, window, acknowledgements | `lib/tether/casts.ex` |
 | The handshake's model and vectors | `formal/handshake/` |

@@ -1,15 +1,15 @@
-defmodule Hermetic.WatchTest.Echo do
+defmodule Tether.WatchTest.Echo do
   @moduledoc false
   # The listener's side for tests that call through a reconnect.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:echo, n}, _peer) when is_integer(n), do: {:echo, n}
 end
 
-defmodule Hermetic.WatchTest do
+defmodule Tether.WatchTest do
   @moduledoc """
-  Watching a peer with `Hermetic.watch/1`: each watch has its own
+  Watching a peer with `Tether.watch/1`: each watch has its own
   reference and says how the peer is now, then each change, up and down
   in turn; a peer stopped or killed outright is heard as `:down`; a name
   is watched across the processes that take it; `unwatch/1` ends a watch,
@@ -18,10 +18,10 @@ defmodule Hermetic.WatchTest do
   """
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.{Greeter, Wire}
-  alias Hermetic.WatchTest.Echo
+  alias Tether.Test.{Greeter, Wire}
+  alias Tether.WatchTest.Echo
 
   @moduletag :capture_log
 
@@ -39,7 +39,7 @@ defmodule Hermetic.WatchTest do
 
     listener =
       start_supervised!(
-        {Hermetic.Listener,
+        {Tether.Listener,
          [
            transport: :memory,
            address: at,
@@ -61,7 +61,7 @@ defmodule Hermetic.WatchTest do
 
   # A client started under the test's supervisor, once it is up.
   defp up_client(at, opts \\ []) do
-    wait_up(start_supervised!({Hermetic.Client, client(at, opts)}, id: make_ref()))
+    wait_up(start_supervised!({Tether.Client, client(at, opts)}, id: make_ref()))
   end
 
   # A server by hand that completes the handshake, then never reads
@@ -86,71 +86,71 @@ defmodule Hermetic.WatchTest do
     big = String.duplicate("x", 60_000)
 
     spawn_link(fn ->
-      Stream.repeatedly(fn -> Hermetic.cast(peer, {:note, big}) end)
+      Stream.repeatedly(fn -> Tether.cast(peer, {:note, big}) end)
       |> Enum.take_while(&(&1 == :ok))
     end)
   end
 
   test "each watch has its own reference, and says how it is now, then each change" do
     at = listen()
-    peer = start_supervised!({Hermetic.Client, client(at)})
+    peer = start_supervised!({Tether.Client, client(at)})
 
-    one = Hermetic.watch(peer)
-    two = Hermetic.watch(peer)
+    one = Tether.watch(peer)
+    two = Tether.watch(peer)
     assert one != two
 
     for ref <- [one, two] do
       receive do
-        {:hermetic, ^ref, :down} -> assert_receive {:hermetic, ^ref, :up}, 2_000
-        {:hermetic, ^ref, :up} -> :ok
+        {:tether, ^ref, :down} -> assert_receive {:tether, ^ref, :up}, 2_000
+        {:tether, ^ref, :up} -> :ok
       after
         2_000 -> flunk("watch #{inspect(ref)} said nothing")
       end
     end
 
-    refute_receive {:hermetic, _, _}, 200
+    refute_receive {:tether, _, _}, 200
   end
 
   test "watch tells how it is now, as a message, then each change" do
     at = listen()
     peer = up_client(at, hello: %{id: "node-1"})
-    peer_ref = Hermetic.watch(peer)
-    assert_receive {:hermetic, ^peer_ref, :up}
+    peer_ref = Tether.watch(peer)
+    assert_receive {:tether, ^peer_ref, :up}
   end
 
   test "a name no process has is :down, once, and is watched when a process takes it" do
     at = listen()
     name = :"watch_test_#{System.unique_integer([:positive])}"
 
-    ref = Hermetic.watch(name)
-    assert_receive {:hermetic, ^ref, :down}
+    ref = Tether.watch(name)
+    assert_receive {:tether, ^ref, :down}
 
-    start_supervised!({Hermetic.Client, client(at, name: name)})
-    assert_receive {:hermetic, ^ref, :up}, 2_000
-    refute_received {:hermetic, ^ref, :down}
+    start_supervised!({Tether.Client, client(at, name: name)})
+    assert_receive {:tether, ^ref, :up}, 2_000
+    refute_received {:tether, ^ref, :down}
   end
 
   test "watchers are told :down when the peer stops while up" do
     at = listen()
     client = up_client(at)
-    client_ref = Hermetic.watch(client)
-    assert_receive {:hermetic, ^client_ref, :up}
+    client_ref = Tether.watch(client)
+    assert_receive {:tether, ^client_ref, :up}
 
     GenServer.stop(client, :shutdown)
-    assert_receive {:hermetic, ^client_ref, :down}, 500
+    assert_receive {:tether, ^client_ref, :down}, 500
   end
 
   test "a peer killed outright is heard as :down, and a watch by pid then ends" do
     at = listen()
-    {:ok, peer} = Hermetic.connect(client(at))
+    {:ok, peer} = Tether.connect(client(at))
     Process.unlink(peer)
 
-    ref = Hermetic.watch(peer)
-    assert_receive {:hermetic, ^ref, :up}, 2_000
-    [{watch, _}] = Registry.lookup(Hermetic.Watchers, ref)
+    ref = Tether.watch(peer)
+    assert_receive {:tether, ^ref, :up}, 2_000
+    [{watch, _}] = Registry.lookup(Tether.Watchers, ref)
 
     Process.exit(peer, :kill)
-    assert_receive {:hermetic, ^ref, :down}, 2_000
+    assert_receive {:tether, ^ref, :down}, 2_000
     gone(watch, 2_000)
   end
 
@@ -160,46 +160,46 @@ defmodule Hermetic.WatchTest do
   test "a peer killed outright is heard by its watchers" do
     at = listen()
     peer = up_client(at)
-    peer_ref = Hermetic.watch(peer)
-    assert_receive {:hermetic, ^peer_ref, :up}
+    peer_ref = Tether.watch(peer)
+    assert_receive {:tether, ^peer_ref, :up}
 
     Process.exit(peer, :kill)
 
-    assert_receive {:hermetic, ^peer_ref, :down}, 1_000
+    assert_receive {:tether, ^peer_ref, :down}, 1_000
   end
 
   test "a client its supervisor restarts is watched again, by name" do
     at = listen()
     name = :"watch_test_#{System.unique_integer([:positive])}"
-    first = start_supervised!({Hermetic.Client, client(at, name: name)})
+    first = start_supervised!({Tether.Client, client(at, name: name)})
 
-    ref = Hermetic.watch(name)
+    ref = Tether.watch(name)
 
     receive do
-      {:hermetic, ^ref, :down} -> assert_receive {:hermetic, ^ref, :up}, 2_000
-      {:hermetic, ^ref, :up} -> :ok
+      {:tether, ^ref, :down} -> assert_receive {:tether, ^ref, :up}, 2_000
+      {:tether, ^ref, :up} -> :ok
     end
 
     # Killed: the supervisor starts another under the name.
     Process.exit(first, :kill)
-    assert_receive {:hermetic, ^ref, :down}, 2_000
-    assert_receive {:hermetic, ^ref, :up}, 2_000
+    assert_receive {:tether, ^ref, :down}, 2_000
+    assert_receive {:tether, ^ref, :up}, 2_000
     assert GenServer.whereis(name) not in [nil, first]
   end
 
   test "a watcher sees up and down alternate, starting from the state at monitor time" do
     {at, listener} = start_listener(Echo)
     client = up_client(at, hello: %{id: "c"}, backoff_ms: {10, 50})
-    client_ref = Hermetic.watch(client)
-    assert_receive {:hermetic, ^client_ref, :up}
+    client_ref = Tether.watch(client)
+    assert_receive {:tether, ^client_ref, :up}
 
     told = fn ->
       {:messages, messages} = Process.info(self(), :messages)
-      for {:hermetic, ^client_ref, s} <- messages, do: s
+      for {:tether, ^client_ref, s} <- messages, do: s
     end
 
     for _ <- 1..30 do
-      case Hermetic.peers(listener) do
+      case Tether.peers(listener) do
         [{_, server}] ->
           downs = Enum.count(told.(), &(&1 == :down))
           Process.exit(server, :kill)
@@ -235,7 +235,7 @@ defmodule Hermetic.WatchTest do
           if :atomics.get(stop, 1) == 1 do
             :halt
           else
-            {:ok, info} = Hermetic.info(client)
+            {:ok, info} = Tether.info(client)
             info.status == :up == (info.version != nil)
           end
         end)
@@ -249,7 +249,7 @@ defmodule Hermetic.WatchTest do
           Stream.repeatedly(fn ->
             if :atomics.get(stop, 1) == 1,
               do: :halt,
-              else: Hermetic.call(client, {:echo, 1}, 500)
+              else: Tether.call(client, {:echo, 1}, 500)
           end)
           |> Enum.take_while(&(&1 != :halt))
           |> Enum.frequencies()
@@ -257,7 +257,7 @@ defmodule Hermetic.WatchTest do
       end
 
     for _ <- 1..20 do
-      for {_, s} <- Hermetic.peers(listener), do: Process.exit(s, :kill)
+      for {_, s} <- Tether.peers(listener), do: Process.exit(s, :kill)
       # Paces the kills, so calls and info race each reconnect.
       Process.sleep(20)
     end
@@ -284,7 +284,7 @@ defmodule Hermetic.WatchTest do
     port = deaf_server()
 
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         protocol: "review",
         transport: :tcp,
         anyone: true,
@@ -296,48 +296,48 @@ defmodule Hermetic.WatchTest do
         backoff_ms: {10, 30}
       )
 
-    on_exit(fn -> Hermetic.stop(client) end)
+    on_exit(fn -> Tether.stop(client) end)
     wait_up(client)
     flood(client)
 
     # Its writes back up behind a reader that stopped reading.
-    assert eventually(fn -> match?({:ok, %{send_queue: n}} when n > 0, Hermetic.info(client)) end)
+    assert eventually(fn -> match?({:ok, %{send_queue: n}} when n > 0, Tether.info(client)) end)
 
-    assert {:ok, %{}} = Hermetic.info(client)
-    Hermetic.watch(client)
+    assert {:ok, %{}} = Tether.info(client)
+    Tether.watch(client)
   end
 
   test "unwatch ends it, and leaves nothing of it in the mailbox" do
     at = listen()
-    peer = start_supervised!({Hermetic.Client, client(at)})
+    peer = start_supervised!({Tether.Client, client(at)})
 
-    ref = Hermetic.watch(peer)
-    [{watch, _}] = Registry.lookup(Hermetic.Watchers, ref)
-    assert :ok = Hermetic.unwatch(ref)
+    ref = Tether.watch(peer)
+    [{watch, _}] = Registry.lookup(Tether.Watchers, ref)
+    assert :ok = Tether.unwatch(ref)
     refute Process.alive?(watch)
-    refute_received {:hermetic, ^ref, _}
+    refute_received {:tether, ^ref, _}
 
-    stop_supervised!(Hermetic.Client)
-    refute_receive {:hermetic, ^ref, _}, 200
+    stop_supervised!(Tether.Client)
+    refute_receive {:tether, ^ref, _}, 200
 
     # One that has ended already, or never was.
-    assert :ok = Hermetic.unwatch(ref)
-    assert :ok = Hermetic.unwatch(make_ref())
+    assert :ok = Tether.unwatch(ref)
+    assert :ok = Tether.unwatch(make_ref())
   end
 
   test "a watch ends with the process that asked for it" do
     at = listen()
-    peer = start_supervised!({Hermetic.Client, client(at)})
+    peer = start_supervised!({Tether.Client, client(at)})
     test = self()
 
     asker =
       spawn(fn ->
-        send(test, {:watching, Hermetic.watch(peer)})
+        send(test, {:watching, Tether.watch(peer)})
         receive(do: (:never -> :ok))
       end)
 
     assert_receive {:watching, ref}
-    [{watch, _}] = Registry.lookup(Hermetic.Watchers, ref)
+    [{watch, _}] = Registry.lookup(Tether.Watchers, ref)
     Process.exit(asker, :kill)
     gone(watch, 2_000)
   end

@@ -1,13 +1,13 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.CanonicalLawsTest
+public import Elixir.Tether.CanonicalLawsTest
 public import Erlang.program
 
 /-! Lemmas for the laws in the "canonical injective" group of
 `canonical_laws_test.exs`.
 
-`Enc t bs` says `Hermetic.Canonical` writes the bytes `bs` for `t`: a tag, a
+`Enc t bs` says `Tether.Canonical` writes the bytes `bs` for `t`: a tag, a
 32-bit size where there is one, then the contents, with a map's pairs in some
 order of its entries. `enc_unique` shows that no two terms share an encoding,
 nor is one encoding a prefix of another (prefix-freeness, by induction on
@@ -18,7 +18,7 @@ an `Enc` of the term, given call depth three per level of nesting. -/
 
 @[expose] public section
 set_option linter.unusedSimpArgs false
-namespace Elixir.Hermetic.CanonicalLawsTest
+namespace Elixir.Tether.CanonicalLawsTest
 open Lynx Lynx.Term.Bitstring Lynx.Conversions
 
 /-- The `w` bits of `n`, most significant first, as bytes. -/
@@ -324,8 +324,8 @@ theorem lt32 (n : Int) (h : Erlang.erlang.«</2» (.integer n) (.integer 4294967
   omega
 
 theorem size_ok (n : Nat) (h : n < 2 ^ 32) :
-    Elixir.Hermetic.Canonical.«size/1» (.integer (n : Int)) = .ok (.bitstring ⟨(be n 32).toArray⟩ 0 (valid_aligned _)) := by
-  unfold Elixir.Hermetic.Canonical.«size/1»
+    Elixir.Tether.Canonical.«size/1» (.integer (n : Int)) = .ok (.bitstring ⟨(be n 32).toArray⟩ 0 (valid_aligned _)) := by
+  unfold Elixir.Tether.Canonical.«size/1»
   have h' : (n : Int) < 4294967296 := by omega
   simp only [Erlang.erlang.«</2», Lynx.Term.compare_integers, Int.compare_eq_lt.mpr h', Lynx.Except.guard_eq]
   simp [Lynx.Term.true, integerSegment, ofBits, be]
@@ -367,13 +367,13 @@ theorem ioL_list (ys : List Term) (bs : List (List UInt8)) (hl : ys.length = bs.
 def IoOk (io : Term) (bs : List UInt8) : Prop := ioL io = some bs ∧ ∃ h tl, io = .cons h tl
 
 def Out (k : Nat) (t : Term) : Prop :=
-  ∃ io bs, Elixir.Hermetic.Canonical.«iodata/1» (D k) t = .ok io ∧ IoOk io bs ∧ Enc t bs
+  ∃ io bs, Elixir.Tether.Canonical.«iodata/1» (D k) t = .ok io ∧ IoOk io bs ∧ Enc t bs
 
 theorem tagged_ok (tag : Nat) (ht : tag < 256) (b : ByteArray) (v : Valid b 0) (h : b.size < 2 ^ 32) :
-    ∃ io, Elixir.Hermetic.Canonical.«tagged/2» (.integer tag) (.bitstring b 0 v) = .ok io ∧
+    ∃ io, Elixir.Tether.Canonical.«tagged/2» (.integer tag) (.bitstring b 0 v) = .ok io ∧
       IoOk io (UInt8.ofNat tag :: be b.size 32 ++ b.data.toList) := by
   refine ⟨Term.list [.integer tag, .bitstring ⟨(be b.size 32).toArray⟩ 0 (valid_aligned _), .bitstring b 0 v], ?_, ?_⟩
-  · simp only [Elixir.Hermetic.Canonical.«tagged/2», Erlang.erlang.«byte_size/1», bind, Except.bind]
+  · simp only [Elixir.Tether.Canonical.«tagged/2», Erlang.erlang.«byte_size/1», bind, Except.bind]
     rw [size_ok _ h]
     rfl
   · refine ⟨?_, _, _, rfl⟩
@@ -385,7 +385,7 @@ theorem tagged_ok (tag : Nat) (ht : tag < 256) (b : ByteArray) (v : Valid b 0) (
 theorem out_atom (k : Nat) (s : String) (h : s.toUTF8.size < 2 ^ 32) : Out k (.atom s) := by
   obtain ⟨io, e, ok⟩ := tagged_ok 97 (by omega) s.toUTF8 (valid_aligned _) h
   refine ⟨io, _, ?_, ok, Enc.atom s h⟩
-  simpa [Elixir.Hermetic.Canonical.«iodata/1», Erlang.erlang.«atom_to_binary/1»,
+  simpa [Elixir.Tether.Canonical.«iodata/1», Erlang.erlang.«atom_to_binary/1»,
     Erlang.erlang.«atom_to_binary/2»] using e
 
 theorem out_integer (k : Nat) (i : Int) (h : (signedRadix 10 i).length < 2 ^ 32) : Out k (.integer i) := by
@@ -394,7 +394,7 @@ theorem out_integer (k : Nat) (i : Int) (h : (signedRadix 10 i).length < 2 ^ 32)
   obtain ⟨io, e, ok⟩ := tagged_ok 105 (by omega) ⟨(signedRadix 10 i).toArray⟩ (valid_aligned _) (by rw [hs]; exact h)
   rw [hs] at ok
   refine ⟨io, _, ?_, ?_, Enc.integer i h⟩
-  · simpa [Elixir.Hermetic.Canonical.«iodata/1», Erlang.erlang.«integer_to_binary/1»] using e
+  · simpa [Elixir.Tether.Canonical.«iodata/1», Erlang.erlang.«integer_to_binary/1»] using e
   · simpa using ok
 
 theorem float_seg (f : Term.FiniteFloat) :
@@ -405,7 +405,7 @@ theorem float_seg (f : Term.FiniteFloat) :
 theorem out_float (k : Nat) (f : Term.FiniteFloat) : Out k (.float f) := by
   refine ⟨Term.list [.integer 102, .bitstring ⟨(be (floatCode f) 64).toArray⟩ 0 (valid_aligned _)], _, ?_, ⟨?_, _, _, rfl⟩,
     Enc.float f⟩
-  · simp [Elixir.Hermetic.Canonical.«iodata/1», float_seg]
+  · simp [Elixir.Tether.Canonical.«iodata/1», float_seg]
   · show ioL (.cons (.integer ((102 : Nat) : Int)) (.cons (.bitstring _ 0 _) .nil)) = _
     rw [ioL_cons_int _ _ (by omega), ioL_cons _ _ (by simp)]
     simp
@@ -413,7 +413,7 @@ theorem out_float (k : Nat) (f : Term.FiniteFloat) : Out k (.float f) := by
 theorem out_binary (k : Nat) (b : ByteArray) (v : Valid b 0) (h : b.size < 2 ^ 32) : Out k (.bitstring b 0 v) := by
   obtain ⟨io, e, ok⟩ := tagged_ok 98 (by omega) b v h
   refine ⟨io, _, ?_, ok, Enc.binary b v h⟩
-  simpa [Elixir.Hermetic.Canonical.«iodata/1»] using e
+  simpa [Elixir.Tether.Canonical.«iodata/1»] using e
 
 
 theorem lists_map (k : Nat) (f : Term) (hf : Erlang.erlang.«is_function/2» f (.integer 1) = .ok (.atom "true"))
@@ -464,13 +464,13 @@ theorem collect : ∀ (L ys : List Term), ys.length = L.length → (∀ p ∈ L.
       · exact hq p hp
 
 theorem iodata_fun (k : Nat) (x : Term) :
-    Dispatcher.pure (D (k + 1)) (.function false "Elixir.Hermetic.Canonical" "iodata" 1 #[]) #[x] =
-      Elixir.Hermetic.Canonical.«iodata/1» (D k) x :=
-  Erlang.program.«Elixir.Hermetic.Canonical:iodata/1».pure k x
+    Dispatcher.pure (D (k + 1)) (.function false "Elixir.Tether.Canonical" "iodata" 1 #[]) #[x] =
+      Elixir.Tether.Canonical.«iodata/1» (D k) x :=
+  Erlang.program.«Elixir.Tether.Canonical:iodata/1».pure k x
 
 theorem out_list (k : Nat) (L : List Term) (hl : L.length < 2 ^ 32) (h : ∀ x ∈ L, Out k x) :
     Out (k + 1) (Term.list L) := by
-  obtain ⟨ys, e, yl, hq⟩ := enum_map_list (k + 1) (.function false "Elixir.Hermetic.Canonical" "iodata" 1 #[])
+  obtain ⟨ys, e, yl, hq⟩ := enum_map_list (k + 1) (.function false "Elixir.Tether.Canonical" "iodata" 1 #[])
     rfl EncOut L (fun x hx => by
       obtain ⟨io, bs, e, ok, enc⟩ := h x hx
       exact ⟨io, by rw [iodata_fun, e], bs, ok, enc⟩)
@@ -481,12 +481,12 @@ theorem out_list (k : Nat) (L : List Term) (hl : L.length < 2 ^ 32) (h : ∀ x �
     have sz := size_ok L.length hl
     cases L with
     | nil =>
-      simp [Elixir.Hermetic.Canonical.«iodata/1», Erlang.erlang.«length/1», e]
+      simp [Elixir.Tether.Canonical.«iodata/1», Erlang.erlang.«length/1», e]
       simp at sz
       simp [sz]
     | cons x xs =>
       have ln := Erlang.erlang.«length/1_list» (x :: xs)
-      simp [Elixir.Hermetic.Canonical.«iodata/1», ln, e]
+      simp [Elixir.Tether.Canonical.«iodata/1», ln, e]
       simp at sz
       simp [sz]
   · show ioL (.cons (.integer ((108 : Nat) : Int)) _) = _
@@ -495,7 +495,7 @@ theorem out_list (k : Nat) (L : List Term) (hl : L.length < 2 ^ 32) (h : ∀ x �
 
 theorem out_tuple (k : Nat) (xs : Array Term) (hl : xs.size < 2 ^ 32) (h : ∀ x ∈ xs.toList, Out k x) :
     Out (k + 1) (.tuple xs) := by
-  obtain ⟨ys, e, yl, hq⟩ := enum_map_list (k + 1) (.function false "Elixir.Hermetic.Canonical" "iodata" 1 #[])
+  obtain ⟨ys, e, yl, hq⟩ := enum_map_list (k + 1) (.function false "Elixir.Tether.Canonical" "iodata" 1 #[])
     rfl EncOut xs.toList (fun x hx => by
       obtain ⟨io, bs, e, ok, enc⟩ := h x hx
       exact ⟨io, by rw [iodata_fun, e], bs, ok, enc⟩)
@@ -503,7 +503,7 @@ theorem out_tuple (k : Nat) (xs : Array Term) (hl : xs.size < 2 ^ 32) (h : ∀ x
   refine ⟨.cons (.integer 116) (.cons (.bitstring ⟨(be xs.size 32).toArray⟩ 0 (valid_aligned _)) (Term.list ys)),
     _, ?_, ⟨?_, _, _, rfl⟩, Enc.tuple xs cs hl cl hc⟩
   · have sz := size_ok xs.size hl
-    simp [Elixir.Hermetic.Canonical.«iodata/1», Erlang.erlang.«tuple_size/1», Erlang.erlang.«tuple_to_list/1», sz, e]
+    simp [Elixir.Tether.Canonical.«iodata/1», Erlang.erlang.«tuple_size/1», Erlang.erlang.«tuple_to_list/1», sz, e]
   · show ioL (.cons (.integer ((116 : Nat) : Int)) _) = _
     rw [ioL_cons_int _ _ (by omega), ioL_cons _ _ (by simp), hio]
     simp
@@ -562,17 +562,17 @@ theorem fold_list (k : Nat) (fn : Term) (G : Term × Term → Term) :
 theorem map_step (k : Nat) (kk vv acc : Term) :
     Dispatcher.pure (D (k + 3)) (.function false "Elixir.Enum" "-map/2-anonymous-3-" 3
         #[.function false "Elixir.Enum" "-map/2-fun-0-" 2
-          #[.function false "Elixir.Hermetic.Canonical" "-iodata/1-fun-0-" 1 #[]]]) #[kk, vv, acc] =
-      (do let a ← Elixir.Hermetic.Canonical.«encode/1» (D k) kk
-          let b ← Elixir.Hermetic.Canonical.«iodata/1» (D k) vv
+          #[.function false "Elixir.Tether.Canonical" "-iodata/1-fun-0-" 1 #[]]]) #[kk, vv, acc] =
+      (do let a ← Elixir.Tether.Canonical.«encode/1» (D k) kk
+          let b ← Elixir.Tether.Canonical.«iodata/1» (D k) vv
           pure (.cons (.tuple #[a, b]) acc)) := by
   rw [Erlang.program.«Elixir.Enum:-map/2-anonymous-3-/3».pure]
   simp only [Elixir.Enum.«-map/2-anonymous-3-/4»]
   rw [Erlang.program.«Elixir.Enum:-map/2-fun-0-/2».pure]
   simp only [Elixir.Enum.«-map/2-fun-0-/3»]
-  rw [Erlang.program.«Elixir.Hermetic.Canonical:-iodata/1-fun-0-/1».pure]
-  simp only [Elixir.Hermetic.Canonical.«-iodata/1-fun-0-/1»]
-  cases Elixir.Hermetic.Canonical.«encode/1» (D k) kk <;> cases Elixir.Hermetic.Canonical.«iodata/1» (D k) vv <;> rfl
+  rw [Erlang.program.«Elixir.Tether.Canonical:-iodata/1-fun-0-/1».pure]
+  simp only [Elixir.Tether.Canonical.«-iodata/1-fun-0-/1»]
+  cases Elixir.Tether.Canonical.«encode/1» (D k) kk <;> cases Elixir.Tether.Canonical.«iodata/1» (D k) vv <;> rfl
 
 theorem andAlso_true {a b : Except Lynx.Exception Lynx.Term} {bb : Bool}
     (h : Lynx.Except.andAlso a b bb = .ok (.atom "true")) :
@@ -791,13 +791,13 @@ theorem lists_reverse (L : List Term) : Erlang.lists.«reverse/1» (Term.list L)
     rw [this]
     simp [Term.list]
 
-def encOf (k : Nat) (t : Term) : Term := match Elixir.Hermetic.Canonical.«encode/1» (D k) t with
+def encOf (k : Nat) (t : Term) : Term := match Elixir.Tether.Canonical.«encode/1» (D k) t with
   | .ok a => a
   | .error _ => .nil
-def ioOf (k : Nat) (t : Term) : Term := match Elixir.Hermetic.Canonical.«iodata/1» (D k) t with
+def ioOf (k : Nat) (t : Term) : Term := match Elixir.Tether.Canonical.«iodata/1» (D k) t with
   | .ok a => a
   | .error _ => .nil
-def bytesOf (k : Nat) (t : Term) : List UInt8 := match Elixir.Hermetic.Canonical.«iodata/1» (D k) t with
+def bytesOf (k : Nat) (t : Term) : List UInt8 := match Elixir.Tether.Canonical.«iodata/1» (D k) t with
   | .ok io => (ioL io).getD []
   | .error _ => []
 
@@ -809,15 +809,15 @@ theorem iolist_ok (io : Term) (bs : List UInt8) (h : ioL io = some bs) :
   simp only [Erlang.erlang.«iolist_to_binary/1», hB]
 
 theorem out_facts (k : Nat) (x : Term) (h : Out k x) :
-    Elixir.Hermetic.Canonical.«iodata/1» (D k) x = .ok (ioOf k x) ∧ IoOk (ioOf k x) (bytesOf k x) ∧
+    Elixir.Tether.Canonical.«iodata/1» (D k) x = .ok (ioOf k x) ∧ IoOk (ioOf k x) (bytesOf k x) ∧
       Enc x (bytesOf k x) ∧
-      Elixir.Hermetic.Canonical.«encode/1» (D k) x = .ok (.bitstring ⟨(bytesOf k x).toArray⟩ 0 (valid_aligned _)) ∧
+      Elixir.Tether.Canonical.«encode/1» (D k) x = .ok (.bitstring ⟨(bytesOf k x).toArray⟩ 0 (valid_aligned _)) ∧
       encOf k x = .bitstring ⟨(bytesOf k x).toArray⟩ 0 (valid_aligned _) := by
   obtain ⟨io, bs, e, ok, enc⟩ := h
   have hi : ioOf k x = io := by simp [ioOf, e]
   have hb : bytesOf k x = bs := by simp [bytesOf, e, ok.1]
-  have he : Elixir.Hermetic.Canonical.«encode/1» (D k) x = .ok (.bitstring ⟨bs.toArray⟩ 0 (valid_aligned _)) := by
-    simp only [Elixir.Hermetic.Canonical.«encode/1», e, bind, Except.bind]
+  have he : Elixir.Tether.Canonical.«encode/1» (D k) x = .ok (.bitstring ⟨bs.toArray⟩ 0 (valid_aligned _)) := by
+    simp only [Elixir.Tether.Canonical.«encode/1», e, bind, Except.bind]
     exact iolist_ok io bs ok.1
   rw [hi, hb]
   refine ⟨e, ok, enc, he, ?_⟩
@@ -838,7 +838,7 @@ theorem out_map (k : Nat) (es : List (Term × Term)) (hs : es.Pairwise KeyLt) (n
   let G : Term × Term → Term := fun p => .tuple #[encOf k p.1, ioOf k p.2]
   have hfold : Erlang.maps.«fold/3» (m := Except Exception) (D (k + 3)) (.function false "Elixir.Enum" "-map/2-anonymous-3-" 3
         #[.function false "Elixir.Enum" "-map/2-fun-0-" 2
-          #[.function false "Elixir.Hermetic.Canonical" "-iodata/1-fun-0-" 1 #[]]]) .nil (.map es) =
+          #[.function false "Elixir.Tether.Canonical" "-iodata/1-fun-0-" 1 #[]]]) .nil (.map es) =
       .ok (Term.list ((Term.mapEntries es).map G).reverse) := by
     have := fold_list (k + 3) _ G (Term.mapEntries es) [] (fun p hp acc => by
       have hp' := hE.mem_iff.mp hp
@@ -847,7 +847,7 @@ theorem out_map (k : Nat) (es : List (Term × Term)) (hs : es.Pairwise KeyLt) (n
       rw [map_step, ek, ev]
       simp [G, encOf, ek])
     simpa [Erlang.maps.«fold/3»] using this
-  have hmap := enum_map_map (k + 3) (.function false "Elixir.Hermetic.Canonical" "-iodata/1-fun-0-" 1 #[]) es ns
+  have hmap := enum_map_map (k + 3) (.function false "Elixir.Tether.Canonical" "-iodata/1-fun-0-" 1 #[]) es ns
   rw [hfold] at hmap
   simp only [bind, Except.bind, lists_reverse, List.reverse_reverse] at hmap
   obtain ⟨P, hP, hS⟩ := perm_map_inv G (Term.sort_perm ((Term.mapEntries es).map G)) _ rfl
@@ -861,11 +861,11 @@ theorem out_map (k : Nat) (es : List (Term × Term)) (hs : es.Pairwise KeyLt) (n
     | .tuple ⟨[a, b]⟩ => Term.list [a, b]
     | _ => .nil
   obtain ⟨ys, hys, yl, yq⟩ := enum_map_list (k + 3)
-    (.function false "Elixir.Hermetic.Canonical" "-iodata/1-fun-1-" 1 #[]) rfl (fun x y => y = H x)
+    (.function false "Elixir.Tether.Canonical" "-iodata/1-fun-1-" 1 #[]) rfl (fun x y => y = H x)
     (P.map G) (fun x hx => by
       obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hx
       refine ⟨H (G p), ?_, rfl⟩
-      rw [Erlang.program.«Elixir.Hermetic.Canonical:-iodata/1-fun-1-/1».pure]
+      rw [Erlang.program.«Elixir.Tether.Canonical:-iodata/1-fun-1-/1».pure]
       rfl)
   have hys' := zip_eq_map (h := H) _ ys yl yq
   rw [List.map_map] at hys'
@@ -874,7 +874,7 @@ theorem out_map (k : Nat) (es : List (Term × Term)) (hs : es.Pairwise KeyLt) (n
   refine ⟨.cons (.integer 109) (.cons (.bitstring ⟨(be es.length 32).toArray⟩ 0 (valid_aligned _))
     (Term.list (P.map (H ∘ G)))), _, ?_, ⟨?_, _, _, rfl⟩, Enc.map es P (P.map fun p => (bytesOf k p.1, bytesOf k p.2))
       hl (hP.trans hE) hs (by simp) ?_ ?_⟩
-  · simp [Elixir.Hermetic.Canonical.«iodata/1»]
+  · simp [Elixir.Tether.Canonical.«iodata/1»]
     have ms := map_size_eq es hs
     cases hlk : Term.mapLookup es (.atom "__struct__") with
     | none =>
@@ -1011,7 +1011,7 @@ theorem out_all : ∀ n (t room : Term), Term.nesting t < n → Term.Canonical t
 
 theorem encode_bin (t room : Term) (hc : Term.Canonical t) (hr : «encodable?/2» t room = .ok (.atom "true"))
     (k : Nat) (hk : 3 * Term.nesting t < k) :
-    ∃ bs, Elixir.Hermetic.Canonical.«encode/1» (D k) t = .ok (.bitstring ⟨bs.toArray⟩ 0 (valid_aligned _)) ∧
+    ∃ bs, Elixir.Tether.Canonical.«encode/1» (D k) t = .ok (.bitstring ⟨bs.toArray⟩ 0 (valid_aligned _)) ∧
       Enc t bs := by
   have o := out_all _ t room (Nat.lt_succ_self _) hc hr k hk
   obtain ⟨_, _, e, he, _⟩ := out_facts k t o
@@ -1055,4 +1055,4 @@ theorem t_encode_injective (a b room : Term) (ca : Term.Canonical a) (cb : Term.
     simp only [Term.equal_eq_decide, decide_eq_false_iff_not] at ne
     simp [Erlang.erlang.«/=/2», Lynx.Except.orElse, Term.equal_eq_decide, ne]
 
-end Elixir.Hermetic.CanonicalLawsTest
+end Elixir.Tether.CanonicalLawsTest

@@ -1,13 +1,13 @@
-defmodule Hermetic.ConformanceMutantsTest do
+defmodule Tether.ConformanceMutantsTest do
   @moduledoc """
   The replays in conformance_casts_test.exs, conformance_calls_test.exs
   and conformance_core_test.exs have teeth: each copy of the code with one deliberate mistake
-  (`Hermetic.Conformance.Mutants`) must disagree with the model somewhere.
+  (`Tether.Conformance.Mutants`) must disagree with the model somewhere.
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Conformance
-  alias Hermetic.Conformance.Mutants
+  alias Tether.Conformance
+  alias Tether.Conformance.Mutants
 
   for {mutant, replayer, prefix} <- [
         {Mutants.CastsDue, Conformance.Casts, "CastsTrace"},

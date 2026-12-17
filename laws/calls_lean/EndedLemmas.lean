@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.CallsLawsTest
+public import Elixir.Tether.CallsLawsTest
 public import Erlang.program
 public import MapLemmas
 public import CallsLemmas
@@ -14,7 +14,7 @@ map's pairs orders them by key, since the keys are distinct integers. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CallsLawsTest
+namespace Elixir.Tether.CallsLawsTest
 open Lynx Classical
 
 /-! ### `asked/4` -/
@@ -58,13 +58,13 @@ theorem t_asked_bounded (c ref who kept : Term) (cc : Term.Canonical c)
         .ok (.map (Term.mapPut (.atom "waiting") (.map ws2) (Term.mapPut (.atom "next") (.integer (n + 1)) es))) :=
       upd (v := .map ws) _ (by simp [lw])
     rw [hw2] at pf upd2 ct
-    simp [«asked_bounded:ensures/4», «asked_safe?/4», Elixir.Hermetic.Calls.«asked/4», Term.getMapKeys_map, ln,
+    simp [«asked_bounded:ensures/4», «asked_safe?/4», Elixir.Tether.Calls.«asked/4», Term.getMapKeys_map, ln,
       ll, lw, room, size_dist d, Erlang.erlang.«and/2», Erlang.maps.«put/3», pf, upd1, upd2, ct]
   · by_cases k : KEq ref (.integer n)
     · have := keq_int k
       subst this
       have room : ¬ (ws.length : Int) < l := fun r => go ⟨k, r⟩
-      simp [«asked_bounded:ensures/4», «asked_safe?/4», Elixir.Hermetic.Calls.«asked/4», Term.getMapKeys_map,
+      simp [«asked_bounded:ensures/4», «asked_safe?/4», Elixir.Tether.Calls.«asked/4», Term.getMapKeys_map,
         ln, ll, lw, room, size_dist d, Erlang.erlang.«and/2», Term.true, Term.false,
         Lynx.Exception.classTerm, Lynx.Exception.reason]
     · have ne : Erlang.erlang.«=:=/2» ref (.integer n) = .ok (.atom "false") := by
@@ -75,7 +75,7 @@ theorem t_asked_bounded (c ref who kept : Term) (cc : Term.Canonical c)
         by_cases r : (ws.length : Int) < l <;> simp [r, Term.true, Term.false]
       obtain ⟨b, hb, hb'⟩ := lt
       rcases hb' with rfl | rfl <;>
-        simp [«asked_bounded:ensures/4», «asked_safe?/4», Elixir.Hermetic.Calls.«asked/4», Term.getMapKeys_map,
+        simp [«asked_bounded:ensures/4», «asked_safe?/4», Elixir.Tether.Calls.«asked/4», Term.getMapKeys_map,
           ln, ll, lw, size_dist d, ne, hb, Erlang.erlang.«and/2», Lynx.Exception.classTerm,
           Lynx.Exception.reason]
 
@@ -90,7 +90,7 @@ def untup : Term → Term × Term
   | .tuple ⟨[a, b]⟩ => (a, b)
   | t => (t, t)
 
-def endF : Term := .function false "Elixir.Hermetic.Calls" "-ended/1-fun-0-" 2 #[]
+def endF : Term := .function false "Elixir.Tether.Calls" "-ended/1-fun-0-" 2 #[]
 
 theorem reduce_ended (k : Nat) (n : Int) : ∀ (Q : List (Term × Term)) (acc : List Term), (∀ e ∈ Q, Good n e) →
     Elixir.Enum.«-reduce/3-lists^foldl/2-/3» (D k) (Term.list (Q.map tup)) (Term.list acc) endF =
@@ -103,7 +103,7 @@ theorem reduce_ended (k : Nat) (n : Int) : ∀ (Q : List (Term × Term)) (acc : 
     rw [show Term.list ((((Term.integer key, Term.tuple #[w, kept]) :: Q).map tup)) =
       .cons (tup (Term.integer key, Term.tuple #[w, kept])) (Term.list (Q.map tup)) from rfl,
       Elixir.Enum.«-reduce/3-lists^foldl/2-/3»]
-    simp [tup, endF, Elixir.Hermetic.Calls.«-ended/1-fun-0-/2»]
+    simp [tup, endF, Elixir.Tether.Calls.«-ended/1-fun-0-/2»]
     simpa [Term.list, trip, endF] using ho
 
 theorem length_trip : ∀ (Q : List (Term × Term)),
@@ -199,10 +199,10 @@ theorem t_ended_all (c : Term) (cc : Term.Canonical c)
   have ao := asc_ok n Q (fun e m => (gQ e m).1) aQ
   have lq := length_trip Q
   simp only [Term.list, D, endF, List.append_nil] at ho
-  simp [Lynx.apply_eq, «ended_all:ensures/1», Elixir.Hermetic.Calls.«ended/1», Term.getMapKeys_map, lw,
+  simp [Lynx.apply_eq, «ended_all:ensures/1», Elixir.Tether.Calls.«ended/1», Term.getMapKeys_map, lw,
     to_list_map, Elixir.Enum.«sort/1», is_list_list, Erlang.lists.«sort/1», hS, Elixir.Enum.«reduce/3», ho,
     reverse1, upd _ lw, «ended_ok?/2», ct, ln, ln', lw', size_dist d, lq, pQ.length_eq, fo, ao, Term.true,
     size_dist (es := []) (by simp [Dist])]
   done
 
-end Elixir.Hermetic.CallsLawsTest
+end Elixir.Tether.CallsLawsTest

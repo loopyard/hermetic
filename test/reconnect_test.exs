@@ -1,4 +1,4 @@
-defmodule Hermetic.ReconnectTest do
+defmodule Tether.ReconnectTest do
   @moduledoc """
   A client whose connection ends dials again by itself, and its watchers
   hear it go and come back. It waits longer after each dial that fails or
@@ -8,9 +8,9 @@ defmodule Hermetic.ReconnectTest do
   """
   use ExUnit.Case, async: true
 
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Test.{ServerHandler, ClientHandler, Listening, Peers, Wire}
+  alias Tether.Test.{ServerHandler, ClientHandler, Listening, Peers, Wire}
 
   @tls Path.expand("support/tls", __DIR__)
   @secret "reconnect-secret-0123456789-abcdefghijklmnop"
@@ -36,8 +36,8 @@ defmodule Hermetic.ReconnectTest do
       )
 
     id = make_ref()
-    listener = start_supervised!({Hermetic.Listener, opts}, id: id)
-    {listener, Hermetic.address(listener), id}
+    listener = start_supervised!({Tether.Listener, opts}, id: id)
+    {listener, Tether.address(listener), id}
   end
 
   defp connect(port, opts) do
@@ -55,7 +55,7 @@ defmodule Hermetic.ReconnectTest do
         opts
       )
 
-    peer = start_supervised!({Hermetic.Peer, opts}, id: make_ref())
+    peer = start_supervised!({Tether.Peer, opts}, id: make_ref())
     assert eventually(fn -> up?(peer) end)
     peer
   end
@@ -85,16 +85,16 @@ defmodule Hermetic.ReconnectTest do
     test "a client reconnects by itself, and its watchers are told" do
       {_listener, port, id} = listen()
       peer = connect(port, [])
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, :up}, 1_000
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, :up}, 1_000
 
       stop_supervised!(id)
-      assert_receive {:hermetic, ^peer_ref, :down}, 1_000
-      assert {:error, :disconnected} = Hermetic.call(peer, {:grant, "a"})
+      assert_receive {:tether, ^peer_ref, :down}, 1_000
+      assert {:error, :disconnected} = Tether.call(peer, {:grant, "a"})
 
       listen(port: port)
-      assert_receive {:hermetic, ^peer_ref, :up}, 2_000
-      assert {:ok, {:granted, 1}} = Hermetic.call(peer, {:grant, "a"})
+      assert_receive {:tether, ^peer_ref, :up}, 2_000
+      assert {:ok, {:granted, 1}} = Tether.call(peer, {:grant, "a"})
     end
 
     # A server that finishes the handshake and closes at once, over and
@@ -120,7 +120,7 @@ defmodule Hermetic.ReconnectTest do
       spawn_link(fn -> slam(listen, test) end)
 
       {:ok, peer} =
-        Hermetic.connect(
+        Tether.connect(
           protocol: "demo",
           host: "localhost",
           port: port,
@@ -182,7 +182,7 @@ defmodule Hermetic.ReconnectTest do
         end)
 
       {:ok, c} =
-        Hermetic.Peer.start_link(
+        Tether.Peer.start_link(
           protocol: "demo",
           transport: :tcp,
           anyone: true,
@@ -233,7 +233,7 @@ defmodule Hermetic.ReconnectTest do
 
       listener =
         start_supervised!(
-          {Hermetic.Listener,
+          {Tether.Listener,
            [address: at, protocol: "demo", authenticate: fn h -> {:ok, h.id, %{}} end] ++
              Keyword.delete(memory, :hello) ++
              [heartbeat_ms: 100, dead_after_ms: 1_000]},
@@ -242,7 +242,7 @@ defmodule Hermetic.ReconnectTest do
 
       client = fn address, backoff ->
         {:ok, c} =
-          Hermetic.Peer.start_link(
+          Tether.Peer.start_link(
             [address: address, protocol: "demo", backoff_ms: backoff] ++
               memory ++ [heartbeat_ms: 100, dead_after_ms: 1_000]
           )
@@ -263,7 +263,7 @@ defmodule Hermetic.ReconnectTest do
       [{"c", s}] = Listening.peers(listener)
       started = System.monotonic_time(:millisecond)
       Process.exit(s, :kill)
-      assert eventually(fn -> match?([{"c", p}] when p != s, Hermetic.peers(listener)) end)
+      assert eventually(fn -> match?([{"c", p}] when p != s, Tether.peers(listener)) end)
       took = System.monotonic_time(:millisecond) - started
       assert took < 400, "back after #{took} ms with backoff {50, 5_000}"
     end

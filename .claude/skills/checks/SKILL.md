@@ -1,6 +1,6 @@
 ---
 name: checks
-description: Run Hermetic's checks (tests, laws, models, types, docs) and read their failures. Use before committing, when CI is red, or when a test fails only sometimes.
+description: Run Tether's checks (tests, laws, models, types, docs) and read their failures. Use before committing, when CI is red, or when a test fails only sometimes.
 ---
 
 # Running the checks
@@ -64,7 +64,7 @@ machine.
   shared options list in a test has to be split.
 - A helper that merges options must let the caller win:
   `opts ++ defaults`, not `defaults ++ opts`.
-- `Node.list()` must stay `[]` in every test. Hermetic never starts
+- `Node.list()` must stay `[]` in every test. Tether never starts
   distribution; `test/not_distribution_test.exs` holds it to that.
 - `test/support/wire.ex` speaks the wire by hand, for tests that play a
   hostile peer. When the wire changes, it changes too.

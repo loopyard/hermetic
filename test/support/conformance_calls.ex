@@ -1,7 +1,7 @@
-defmodule Hermetic.Conformance.Calls do
+defmodule Tether.Conformance.Calls do
   @moduledoc """
   Replays one trace of formal/tla/Peer.tla (through PeerTrace.tla)
-  through `Hermetic.Calls`, or a module with its functions: each asking
+  through `Tether.Calls`, or a module with its functions: each asking
   peer process's call table. Peer.tla touches `nextRef` and `pending`
   only through its Calls* operators, one per function here.
 
@@ -13,10 +13,10 @@ defmodule Hermetic.Conformance.Calls do
                                     who waits and what is kept)
 
   The rest of Peer.tla (connections, handlers, timers, callers) is
-  replayed through `Hermetic.Peer.Core` by `Hermetic.Conformance.Core`.
+  replayed through `Tether.Peer.Core` by `Tether.Conformance.Core`.
   """
 
-  import Hermetic.Conformance, only: [walk: 3, same: 4, at: 2]
+  import Tether.Conformance, only: [walk: 3, same: 4, at: 2]
 
   def replay(trace, constants, impl) do
     askers =

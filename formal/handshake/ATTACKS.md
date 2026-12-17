@@ -1,6 +1,6 @@
 # Attack traces, in plain words
 
-Full traces are in `out/<variant>-<lemma>.spthy` after `./run.sh`. Each attack names the test that plays it against the code. Tests in `test/handshake_model_test.exs` drive the real `Hermetic.Handshake.client/4` and `server/4`; the others go through real listeners and sockets.
+Full traces are in `out/<variant>-<lemma>.spthy` after `./run.sh`. Each attack names the test that plays it against the code. Tests in `test/handshake_model_test.exs` drive the real `Tether.Handshake.client/4` and `server/4`; the others go through real listeners and sockets.
 
 **tcp hello_secrecy, instance_secrecy (expected).** A client says hello. The real server welcomes it, and the client checks the MAC and sends its proof with `{hello, instance, window}`. Anyone on the path reads it, because plain TCP is clear text. Not defended over TCP, by design. Plain TCP is refused off loopback unless the network is said to encrypt (`round2_docs_test` "S5: a plain TCP listener can't be bound off loopback through socket:").
 
@@ -34,7 +34,7 @@ Full traces are in `out/<variant>-<lemma>.spthy` after `./run.sh`. Each attack n
 
 **tcp-check and tls-noverify-check server_auth_with_compromised_client (expected).** The check doesn't help against a holder of the secret, who writes any hello it likes, including one naming S1, under a valid MAC. Not defended (docs/security.md, "Tell clients apart").
 
-**tls-noverify intended_server.** The same thing over TLS, when the client's certificate check doesn't pin S1. Hermetic sets `server_name_indication` from the host but leaves `verify:` to the caller's ssl options (`name/2` in `Hermetic.Transport.TLS`), or the instances share one certificate. Same test as for tcp: the check is the same code over either link.
+**tls-noverify intended_server.** The same thing over TLS, when the client's certificate check doesn't pin S1. Tether sets `server_name_indication` from the host but leaves `verify:` to the caller's ssl options (`name/2` in `Tether.Transport.TLS`), or the instances share one certificate. Same test as for tcp: the check is the same code over either link.
 
 **tls-nobind relay_server_side, relay_client_side, app_data_origin (control).** With the binding taken out of T, the attacker relays between its TLS session with the client and its own session with the server, and both handshakes complete. This shows that the binding in T is what stops the relay over TLS. Test: `security_test` "over TLS, one in the middle can't use a handshake it relays".
 

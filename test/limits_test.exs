@@ -1,7 +1,7 @@
-defmodule Hermetic.LimitsTest.Gate do
+defmodule Tether.LimitsTest.Gate do
   @moduledoc false
   # Holds a call's or a cast's bytes until the test says :go.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:hold, _bytes}, peer), do: hold(peer)
@@ -18,10 +18,10 @@ defmodule Hermetic.LimitsTest.Gate do
   end
 end
 
-defmodule Hermetic.LimitsTest.Holder do
+defmodule Tether.LimitsTest.Holder do
   @moduledoc false
   # Holds a call's bytes for as long as it is asked to.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call({:hold, _bytes, ms}, _peer) do
@@ -31,20 +31,20 @@ defmodule Hermetic.LimitsTest.Holder do
   end
 end
 
-defmodule Hermetic.LimitsTest.Noter do
+defmodule Tether.LimitsTest.Noter do
   @moduledoc false
   # Tells the test how big a note it took.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:note, text}, peer) when is_binary(text),
     do: send(peer.assigns.test, {:noted, byte_size(text)})
 end
 
-defmodule Hermetic.LimitsTest.Sink do
+defmodule Tether.LimitsTest.Sink do
   @moduledoc false
   # Answers a ping, and takes any blob up to 2 MB.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:ping, _peer), do: :pong
@@ -54,11 +54,11 @@ defmodule Hermetic.LimitsTest.Sink do
     do: :ok
 end
 
-defmodule Hermetic.LimitsTest.FrameCap do
+defmodule Tether.LimitsTest.FrameCap do
   @moduledoc false
   # A client's handler that tells the test the size of each blob it
   # takes, and the telemetry handlers of the frame cap's tests.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:blob, data}, peer) when is_binary(data) and byte_size(data) <= 500_000,
@@ -69,7 +69,7 @@ defmodule Hermetic.LimitsTest.FrameCap do
   # application reacting to :up would.
   def on_up(_event, _measurements, %{role: :server, id: {:big_after_ready, _, size}}, _config) do
     me = self()
-    spawn(fn -> Hermetic.cast(me, {:blob, :binary.copy("x", size)}) end)
+    spawn(fn -> Tether.cast(me, {:blob, :binary.copy("x", size)}) end)
   end
 
   def on_up(_event, _measurements, _meta, _config), do: :ok
@@ -81,10 +81,10 @@ defmodule Hermetic.LimitsTest.FrameCap do
   def forward(_event, _measurements, _meta, _test), do: :ok
 end
 
-defmodule Hermetic.LimitsTest.SlowCasts do
+defmodule Tether.LimitsTest.SlowCasts do
   @moduledoc false
   # Tells the test it has a cast, then takes as long as the assigns say.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_call(:quick, _peer), do: :done
@@ -97,11 +97,11 @@ defmodule Hermetic.LimitsTest.SlowCasts do
   end
 end
 
-defmodule Hermetic.LimitsTest.Held do
+defmodule Tether.LimitsTest.Held do
   @moduledoc false
   # Tells the test it has a cast, then waits to be let go (`:go`); and a
   # reply of as many bytes as it is asked for.
-  @behaviour Hermetic.Handler
+  @behaviour Tether.Handler
 
   @impl true
   def handle_cast({:blob, data}, peer) when is_binary(data) do
@@ -119,7 +119,7 @@ defmodule Hermetic.LimitsTest.Held do
     do: :binary.copy("x", bytes)
 end
 
-defmodule Hermetic.LimitsTest do
+defmodule Tether.LimitsTest do
   @moduledoc """
   Everything that can grow has a named limit, and each is held: calls
   running and waiting, the bytes of calls running and of casts not yet
@@ -133,11 +133,11 @@ defmodule Hermetic.LimitsTest do
   use ExUnit.Case, async: true
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.LimitsTest.{FrameCap, Gate, Held, Holder, Noter, SlowCasts, Sink}
-  alias Hermetic.Test.{Greeter, Listening, Peers, ServerHandler, Wire}
-  alias Hermetic.Transport
+  alias Tether.LimitsTest.{FrameCap, Gate, Held, Holder, Noter, SlowCasts, Sink}
+  alias Tether.Test.{Greeter, Listening, Peers, ServerHandler, Wire}
+  alias Tether.Transport
 
   @moduletag :capture_log
 
@@ -150,15 +150,15 @@ defmodule Hermetic.LimitsTest do
     defaults = [transport: :tcp, anyone: true, port: 0]
 
     listener =
-      start_supervised!({Hermetic.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
+      start_supervised!({Tether.Listener, opts ++ defaults ++ @fast_listener}, id: make_ref())
 
-    {listener, Hermetic.address(listener)}
+    {listener, Tether.address(listener)}
   end
 
   # A client of `port`, started and not waited for; `opts` win.
   defp dial(port, opts) do
     defaults = [transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
-    start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast}, id: make_ref())
+    start_supervised!({Tether.Peer, opts ++ defaults ++ @fast}, id: make_ref())
   end
 
   # A client of `port`, up.
@@ -183,16 +183,16 @@ defmodule Hermetic.LimitsTest do
 
       peer = connect(port, protocol: "demo")
 
-      task = Task.async(fn -> Hermetic.call(peer, {:slow, 300}) end)
+      task = Task.async(fn -> Tether.call(peer, {:slow, 300}) end)
       assert_receive {:slow_started, 300}, 1_000
-      assert {:error, {:remote, :busy}} = Hermetic.call(peer, {:slow, 0})
+      assert {:error, {:remote, :busy}} = Tether.call(peer, {:slow, 0})
       assert {:ok, :done} = Task.await(task)
     end
 
     test "max_calls: 2 holds calls to two" do
       {_, port} = listen(protocol: "limits", handler: Sink, max_calls: 2)
       c = connect(port, protocol: "limits")
-      assert {:ok, :pong} = Hermetic.call(c, :ping)
+      assert {:ok, :pong} = Tether.call(c, :ping)
     end
 
     test "calls running hold no more than max_call_bytes: past it the caller is told the other side is busy" do
@@ -208,24 +208,24 @@ defmodule Hermetic.LimitsTest do
       client = connect(port, protocol: "limits", max_frame_bytes: 200_000)
 
       big = :binary.copy("x", 150_000)
-      slow = Task.async(fn -> Hermetic.call(client, {:hold, big, 500}) end)
+      slow = Task.async(fn -> Tether.call(client, {:hold, big, 500}) end)
       assert eventually(fn -> match?({:ok, %{running: 1}}, server_info(listener)) end)
 
       # A second as big would take what is running past 250,000 bytes.
-      assert Hermetic.call(client, {:hold, big, 0}) == {:error, {:remote, :busy}}
+      assert Tether.call(client, {:hold, big, 0}) == {:error, {:remote, :busy}}
       # A small one fits beside it.
-      assert Hermetic.call(client, {:hold, "small", 0}) == {:ok, :held}
+      assert Tether.call(client, {:hold, "small", 0}) == {:ok, :held}
 
       assert Task.await(slow) == {:ok, :held}
       assert {:ok, %{running: 0, running_bytes: 0}} = server_info(listener)
-      assert Hermetic.call(client, {:hold, big, 0}) == {:ok, :held}
+      assert Tether.call(client, {:hold, big, 0}) == {:ok, :held}
     end
 
     test "a max_call_bytes smaller than a frame is refused at start: such a call could never run" do
       assert_raise ArgumentError,
                    ~r/max_call_bytes: \(1000\) must be at least max_frame_bytes:/,
                    fn ->
-                     Hermetic.Listener.start_link(
+                     Tether.Listener.start_link(
                        protocol: "limits",
                        transport: :tcp,
                        anyone: true,
@@ -255,7 +255,7 @@ defmodule Hermetic.LimitsTest do
       do: connect(port, protocol: "budget", max_frame_bytes: 200_000, hello: %{id: id})
 
     defp held(listener) do
-      {:ok, %{held_bytes: held}} = Hermetic.listener_info(listener)
+      {:ok, %{held_bytes: held}} = Tether.listener_info(listener)
       held
     end
 
@@ -265,14 +265,14 @@ defmodule Hermetic.LimitsTest do
       b = budget_client(port, "b")
       big = :binary.copy("x", 150_000)
 
-      first = Task.async(fn -> Hermetic.call(a, {:hold, big}) end)
+      first = Task.async(fn -> Tether.call(a, {:hold, big}) end)
       assert_receive {:holding, holder}, 2_000
       assert held(listener) > 150_000
 
       # A second as big, on the other connection, would take the
       # listener past 250,000 bytes. A small one fits.
-      assert Hermetic.call(b, {:hold, big}) == {:error, {:remote, :busy}}
-      small = Task.async(fn -> Hermetic.call(b, {:hold, "small"}) end)
+      assert Tether.call(b, {:hold, big}) == {:error, {:remote, :busy}}
+      small = Task.async(fn -> Tether.call(b, {:hold, "small"}) end)
       assert_receive {:holding, small_holder}, 2_000
       send(small_holder, :go)
       assert Task.await(small) == {:ok, :held}
@@ -281,7 +281,7 @@ defmodule Hermetic.LimitsTest do
       assert Task.await(first) == {:ok, :held}
       assert eventually(fn -> held(listener) == 0 end)
 
-      second = Task.async(fn -> Hermetic.call(b, {:hold, big}) end)
+      second = Task.async(fn -> Tether.call(b, {:hold, big}) end)
       assert_receive {:holding, holder}, 2_000
       send(holder, :go)
       assert Task.await(second) == {:ok, :held}
@@ -299,21 +299,21 @@ defmodule Hermetic.LimitsTest do
 
       :telemetry.attach(
         handler,
-        [:hermetic, :connection, :down],
+        [:tether, :connection, :down],
         &__MODULE__.server_down/4,
         test
       )
 
       on_exit(fn -> :telemetry.detach(handler) end)
 
-      first = Task.async(fn -> Hermetic.call(a, {:hold, big}) end)
+      first = Task.async(fn -> Tether.call(a, {:hold, big}) end)
       assert_receive {:holding, holder}, 2_000
 
-      ref = Hermetic.watch(b)
-      assert_receive {:hermetic, ^ref, :up}, 2_000
-      assert :ok = Hermetic.cast(b, {:hold, big})
-      assert_receive {:hermetic, ^ref, {:unacknowledged, [{:hold, ^big}]}}, 5_000
-      assert_receive {:hermetic, ^ref, :down}, 2_000
+      ref = Tether.watch(b)
+      assert_receive {:tether, ^ref, :up}, 2_000
+      assert :ok = Tether.cast(b, {:hold, big})
+      assert_receive {:tether, ^ref, {:unacknowledged, [{:hold, ^big}]}}, 5_000
+      assert_receive {:tether, ^ref, :down}, 2_000
       assert_receive {:server_down, :overloaded}, 2_000
 
       # The other connection is untouched.
@@ -333,16 +333,16 @@ defmodule Hermetic.LimitsTest do
       a = budget_client(port, "a")
       big = :binary.copy("x", 150_000)
 
-      assert :ok = Hermetic.cast(a, {:hold, big})
+      assert :ok = Tether.cast(a, {:hold, big})
       assert_receive {:holding, holder}, 2_000
       assert held(listener) > 150_000
       send(holder, :go)
       assert eventually(fn -> held(listener) == 0 end)
 
-      Task.start(fn -> Hermetic.call(a, {:hold, big}) end)
+      Task.start(fn -> Tether.call(a, {:hold, big}) end)
       assert_receive {:holding, _holder}, 2_000
       assert held(listener) > 150_000
-      [{"a", server}] = Hermetic.peers(listener)
+      [{"a", server}] = Tether.peers(listener)
       Process.exit(server, :kill)
       assert eventually(fn -> held(listener) == 0 end)
     end
@@ -351,7 +351,7 @@ defmodule Hermetic.LimitsTest do
       assert_raise ArgumentError,
                    ~r/max_listener_bytes: \(1000\) must be at least max_frame_bytes:/,
                    fn ->
-                     Hermetic.Listener.start_link(
+                     Tether.Listener.start_link(
                        protocol: "limits",
                        transport: :tcp,
                        anyone: true,
@@ -363,8 +363,8 @@ defmodule Hermetic.LimitsTest do
   end
 
   defp server_info(listener) do
-    case Hermetic.peers(listener) do
-      [{_id, pid}] -> Hermetic.info(pid)
+    case Tether.peers(listener) do
+      [{_id, pid}] -> Tether.info(pid)
       _ -> nil
     end
   end
@@ -383,7 +383,7 @@ defmodule Hermetic.LimitsTest do
 
       # Hold the peer still so three calls are in its mailbox together.
       :sys.suspend(peer)
-      tasks = for _ <- 1..3, do: Task.async(fn -> Hermetic.call(peer, :me) end)
+      tasks = for _ <- 1..3, do: Task.async(fn -> Tether.call(peer, :me) end)
 
       # The three calls, whatever else (a heartbeat, a timer) is queued
       # with them.
@@ -415,7 +415,7 @@ defmodule Hermetic.LimitsTest do
 
       :telemetry.attach(
         ref,
-        [:hermetic, :connection, :down],
+        [:tether, :connection, :down],
         fn _, _, meta, pid ->
           # This test's connections only: others' can be ending too.
           if meta.name == "limits-casts", do: send(pid, {:down, meta.reason})
@@ -454,7 +454,7 @@ defmodule Hermetic.LimitsTest do
         for _ <- 1..3, do: assert_receive({:blob, _}, 1_000)
       end
 
-      assert {:ok, [{"w", _}]} = {:ok, Hermetic.peers(l)}
+      assert {:ok, [{"w", _}]} = {:ok, Tether.peers(l)}
       :gen_tcp.close(s)
     end
   end
@@ -490,21 +490,21 @@ defmodule Hermetic.LimitsTest do
 
       # The client reads more than the server: it is the server's limit
       # that its casts and calls keep to.
-      assert {:error, {:invalid, :too_big}} = Hermetic.cast(c, blob(8_000))
-      assert {:error, {:invalid, :too_big}} = Hermetic.call(c, {:slow, :binary.copy("x", 8_000)})
+      assert {:error, {:invalid, :too_big}} = Tether.cast(c, blob(8_000))
+      assert {:error, {:invalid, :too_big}} = Tether.call(c, {:slow, :binary.copy("x", 8_000)})
 
       # Nothing was sent, so nothing closed: the connection is the one it
       # was, and what fits goes.
-      assert :ok = Hermetic.cast(c, blob(1_000))
+      assert :ok = Tether.cast(c, blob(1_000))
       send(handling(), :go)
-      assert :ok = Hermetic.sync(c, 2_000)
-      assert {:ok, :done} = Hermetic.call(c, :quick)
-      assert {:ok, %{status: :up}} = Hermetic.info(c)
+      assert :ok = Tether.sync(c, 2_000)
+      assert {:ok, :done} = Tether.call(c, :quick)
+      assert {:ok, %{status: :up}} = Tether.info(c)
 
       # The other way, the server may send what the client reads.
       [{"c", peer}] = Listening.peers(l)
-      assert :ok = Hermetic.cast(peer, blob(8_000))
-      assert {:error, {:invalid, :too_big}} = Hermetic.cast(peer, blob(70_000))
+      assert :ok = Tether.cast(peer, blob(8_000))
+      assert {:error, {:invalid, :too_big}} = Tether.cast(peer, blob(70_000))
     end
 
     test "a reply bigger than its caller reads is :bad_reply to the caller, and the connection stays up" do
@@ -529,12 +529,12 @@ defmodule Hermetic.LimitsTest do
       # The server calls the client; the client's reply is fine for the
       # server. The client calls nothing big; the server's reply to it
       # would be 8,000 bytes, more than the client reads.
-      assert {:ok, reply} = Hermetic.call(peer, {:reply_of, 8_000})
+      assert {:ok, reply} = Tether.call(peer, {:reply_of, 8_000})
       assert byte_size(reply) == 8_000
-      assert {:error, :bad_reply} = Hermetic.call(c, {:reply_of, 8_000})
-      assert {:ok, reply} = Hermetic.call(c, {:reply_of, 1_000})
+      assert {:error, :bad_reply} = Tether.call(c, {:reply_of, 8_000})
+      assert {:ok, reply} = Tether.call(c, {:reply_of, 1_000})
       assert byte_size(reply) == 1_000
-      assert {:ok, %{status: :up}} = Hermetic.info(c)
+      assert {:ok, %{status: :up}} = Tether.info(c)
     end
   end
 
@@ -557,39 +557,37 @@ defmodule Hermetic.LimitsTest do
 
     test "a bigger max_frame alone starts, with a queue and a cast window of a frame" do
       opts = memory(max_frame_bytes: @big)
-      {:ok, listener} = Hermetic.listen([protocol: "limits"] ++ opts)
-      {:ok, peer} = Hermetic.connect([protocol: "limits"] ++ opts)
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, :up}, 5_000
+      {:ok, listener} = Tether.listen([protocol: "limits"] ++ opts)
+      {:ok, peer} = Tether.connect([protocol: "limits"] ++ opts)
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, :up}, 5_000
 
-      # The send queue's limit: Hermetic.info/1 says how much is queued,
+      # The send queue's limit: Tether.info/1 says how much is queued,
       # not how much may be.
       assert :sys.get_state(peer).core.limits.max_send_queue == @big
       assert up?(peer)
 
-      Hermetic.stop(peer)
-      Hermetic.stop(listener)
+      Tether.stop(peer)
+      Tether.stop(listener)
     end
 
     test "a cast bigger than the usual window goes, with max_frame alone" do
       opts = memory(max_frame_bytes: @big)
 
       {:ok, listener} =
-        Hermetic.listen(
-          [protocol: "limits", handler: Noter, authenticate: test_assigns()] ++ opts
-        )
+        Tether.listen([protocol: "limits", handler: Noter, authenticate: test_assigns()] ++ opts)
 
-      {:ok, peer} = Hermetic.connect([protocol: "limits", hello: %{id: "a"}] ++ opts)
-      peer_ref = Hermetic.watch(peer)
-      assert_receive {:hermetic, ^peer_ref, :up}, 5_000
+      {:ok, peer} = Tether.connect([protocol: "limits", hello: %{id: "a"}] ++ opts)
+      peer_ref = Tether.watch(peer)
+      assert_receive {:tether, ^peer_ref, :up}, 5_000
 
       # 20 MB: past the 16 MB a window is when nothing is said, under the frame.
       text = String.duplicate("x", 20 * 1_048_576)
-      assert :ok = Hermetic.cast(peer, {:note, text})
+      assert :ok = Tether.cast(peer, {:note, text})
       assert_receive {:noted, 20_971_520}, 30_000
 
-      Hermetic.stop(peer)
-      Hermetic.stop(listener)
+      Tether.stop(peer)
+      Tether.stop(listener)
     end
 
     test "a send queue said smaller than a frame is refused at start" do
@@ -598,7 +596,7 @@ defmodule Hermetic.LimitsTest do
 
       assert %ArgumentError{message: message} =
                assert_raise(ArgumentError, fn ->
-                 Hermetic.connect([protocol: "limits"] ++ opts)
+                 Tether.connect([protocol: "limits"] ++ opts)
                end)
 
       assert message =~ "max_send_queue"
@@ -610,7 +608,7 @@ defmodule Hermetic.LimitsTest do
       port = deaf_server()
       blob = blob(1_500_000)
 
-      frame = byte_size(Hermetic.Codec.frame({:cast, 1, blob}))
+      frame = byte_size(Tether.Codec.frame({:cast, 1, blob}))
 
       c =
         connect(port,
@@ -625,8 +623,8 @@ defmodule Hermetic.LimitsTest do
           dead_after_ms: 120_000
         )
 
-      ref = Hermetic.watch(c)
-      assert_receive {:hermetic, ^ref, :up}
+      ref = Tether.watch(c)
+      assert_receive {:tether, ^ref, :up}
       assert_receive {:deaf, _socket}, 2_000
 
       # The first frame goes out a slice at a time, each said written as
@@ -634,7 +632,7 @@ defmodule Hermetic.LimitsTest do
       # (the kernel's buffers on both ends) is the machine's to say, and
       # it takes it as it gets to it: the writer is held once it has got
       # some of the frame out, so what is counted stays put from here.
-      assert :ok = Hermetic.cast(c, blob)
+      assert :ok = Tether.cast(c, blob)
       # A peer's writer is its own process, which no public function
       # names: read from its state, to hold it still.
       writer = :sys.get_state(c).writer
@@ -642,7 +640,7 @@ defmodule Hermetic.LimitsTest do
       :erlang.suspend_process(writer)
       held = Peers.info(c).send_queue
       assert held > 0 and held < frame
-      results = for _ <- 1..7, do: Hermetic.cast(c, blob)
+      results = for _ <- 1..7, do: Tether.cast(c, blob)
 
       # Four more went to the writer (the rest of the first is still
       # held); the rest were told :busy, not queued.
@@ -651,8 +649,8 @@ defmodule Hermetic.LimitsTest do
       # A cast that fills what room is left goes too; then a call is
       # :busy as well.
       overhead = frame - 1_500_000
-      assert :ok = Hermetic.cast(c, blob(frame - held - overhead))
-      assert {:error, :busy} = Hermetic.call(c, :quick, 1_000)
+      assert :ok = Tether.cast(c, blob(frame - held - overhead))
+      assert {:error, :busy} = Tether.call(c, :quick, 1_000)
 
       # Still answering while its writer waits on the socket.
       {ms, info} = timed(fn -> Peers.info(c) end)
@@ -663,9 +661,9 @@ defmodule Hermetic.LimitsTest do
 
       # The writer can't finish within send_timeout: the connection ends,
       # and every cast taken is handed back, as when a peer wrote itself.
-      assert_receive {:hermetic, ^ref, {:unacknowledged, back}}, 5_000
+      assert_receive {:tether, ^ref, {:unacknowledged, back}}, 5_000
       assert length(back) == 6
-      assert_receive {:hermetic, ^ref, :down}, 1_000
+      assert_receive {:tether, ^ref, :down}, 1_000
     end
   end
 
@@ -800,7 +798,7 @@ defmodule Hermetic.LimitsTest do
         authenticate: fn hello -> {:ok, hello.id, %{test: test}} end
       ] ++ @fast_listener
 
-    start_supervised!({Hermetic.Listener, Keyword.merge(defaults, opts)}, id: make_ref())
+    start_supervised!({Tether.Listener, Keyword.merge(defaults, opts)}, id: make_ref())
   end
 
   defp frame_cap_dial(opts) do
@@ -813,7 +811,7 @@ defmodule Hermetic.LimitsTest do
         assigns: %{test: self()}
       ] ++ @fast
 
-    start_supervised!({Hermetic.Peer, Keyword.merge(defaults, opts)}, id: make_ref())
+    start_supervised!({Tether.Peer, Keyword.merge(defaults, opts)}, id: make_ref())
   end
 
   # `rounds` rounds of `n` clients dialing at once; each server peer
@@ -822,11 +820,11 @@ defmodule Hermetic.LimitsTest do
   defp big_after_ready(rounds, n, kind) do
     handler = {:big_after_ready, make_ref()}
 
-    :telemetry.attach(handler, [:hermetic, :connection, :up], &FrameCap.on_up/4, nil)
+    :telemetry.attach(handler, [:tether, :connection, :up], &FrameCap.on_up/4, nil)
 
     downs = {:big_after_ready_downs, make_ref()}
 
-    :telemetry.attach(downs, [:hermetic, :connection, :down], &FrameCap.forward/4, self())
+    :telemetry.attach(downs, [:tether, :connection, :down], &FrameCap.forward/4, self())
 
     on_exit(fn ->
       :telemetry.detach(handler)
@@ -859,7 +857,7 @@ defmodule Hermetic.LimitsTest do
         # Time for the word of a lost connection to come, if one was lost:
         # what this test proves doesn't happen.
         Process.sleep(100)
-        lost = count_messages({:telemetry, [:hermetic, :connection, :down], :client, :emsgsize})
+        lost = count_messages({:telemetry, [:tether, :connection, :down], :client, :emsgsize})
         for c <- clients, do: stop_supervised(find_child_id(c))
         stop_supervised(find_child_id(listener))
         flush_all()
@@ -913,14 +911,14 @@ defmodule Hermetic.LimitsTest do
       b = dial(port, protocol: "greeting", hello: %{id: "b"})
 
       assert eventually(fn ->
-               match?({:ok, %{turned_away: n}} when n >= 2, Hermetic.listener_info(listener))
+               match?({:ok, %{turned_away: n}} when n >= 2, Tether.listener_info(listener))
              end)
 
       refute up?(b)
-      assert {:ok, %{peers: 1, accepted: 1}} = Hermetic.listener_info(listener)
+      assert {:ok, %{peers: 1, accepted: 1}} = Tether.listener_info(listener)
 
       # One gone, the other comes in.
-      :ok = Hermetic.stop(a)
+      :ok = Tether.stop(a)
       assert eventually(fn -> up?(b) end)
     end
 
@@ -937,7 +935,7 @@ defmodule Hermetic.LimitsTest do
         end
 
       assert eventually(fn ->
-               match?({:ok, %{handshakes: 3}}, Hermetic.listener_info(listener))
+               match?({:ok, %{handshakes: 3}}, Tether.listener_info(listener))
              end)
 
       {client, _log} = with_log(fn -> dial(port, protocol: "demo") end)
@@ -962,8 +960,8 @@ defmodule Hermetic.LimitsTest do
                 [protocol: "limits", max_frame_bytes: 2_100_000, hibernate_after: 200] ++ slow
               )
 
-      for c <- clients, do: :ok = Hermetic.cast(c, {:blob, :crypto.strong_rand_bytes(1_500_000)})
-      for c <- clients, do: :ok = Hermetic.sync(c)
+      for c <- clients, do: :ok = Tether.cast(c, {:blob, :crypto.strong_rand_bytes(1_500_000)})
+      for c <- clients, do: :ok = Tether.sync(c)
 
       servers = server_peers(l)
       # A peer's inbox is its own process, which no public function names:
@@ -999,7 +997,7 @@ defmodule Hermetic.LimitsTest do
       idle = for _ <- 1..4, do: Wire.open(port)
 
       assert eventually(fn ->
-               match?({:ok, %{turned_away: 2}}, Hermetic.listener_info(l))
+               match?({:ok, %{turned_away: 2}}, Tether.listener_info(l))
              end)
 
       closed =
@@ -1012,7 +1010,7 @@ defmodule Hermetic.LimitsTest do
 
       started = System.monotonic_time(:millisecond)
       b = dial(port, protocol: "limits-casts", hello: %{id: "b"})
-      assert {:ok, :done} = Hermetic.call(a, :quick)
+      assert {:ok, :done} = Tether.call(a, :quick)
 
       assert eventually(fn -> up?(b) end, 3_000), "a real client was kept out"
       waited = System.monotonic_time(:millisecond) - started
@@ -1021,8 +1019,8 @@ defmodule Hermetic.LimitsTest do
       # The two that held slots were closed at the deadline.
       for s <- idle -- closed, do: assert({:error, :closed} = :gen_tcp.recv(s, 0, 1_000))
 
-      assert {:ok, :done} = Hermetic.call(a, :quick)
-      assert {:ok, :done} = Hermetic.call(b, :quick)
+      assert {:ok, :done} = Tether.call(a, :quick)
+      assert {:ok, :done} = Tether.call(b, :quick)
       for s <- idle, do: :gen_tcp.close(s)
     end
 
@@ -1056,7 +1054,7 @@ defmodule Hermetic.LimitsTest do
       assert eventually(fn -> not Process.alive?(fun) end, 2_000),
              "authenticate outlived the deadline"
 
-      assert eventually(fn -> Hermetic.peers(l) == [] and not up?(c) end, 2_000)
+      assert eventually(fn -> Tether.peers(l) == [] and not up?(c) end, 2_000)
     end
   end
 end

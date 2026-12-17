@@ -1,7 +1,7 @@
 module
 
 public import Lynx
-public import Elixir.Hermetic.CastsLawsTest
+public import Elixir.Tether.CastsLawsTest
 public import QueueLemmas
 
 /-! Lemmas for the laws in `casts_laws_test.exs`. `Recv es rc h t w b u q ns`
@@ -12,7 +12,7 @@ window `b` and `u` bytes held, whose queue `q` holds the sizes `ns`. -/
 
 set_option linter.unusedSimpArgs false
 
-namespace Elixir.Hermetic.CastsLawsTest
+namespace Elixir.Tether.CastsLawsTest
 open Lynx Classical
 
 def Recv (es : List (Term × Term)) (rc h t w b u : Int) (q : Term) (ns : List Int) : Prop :=
@@ -190,7 +190,7 @@ abbrev took (es : List (Term × Term)) (x : Term) (u z : Int) (q' : Term) : Term
 theorem arrived_eq {es : List (Term × Term)} {rc hd t w b u : Int} {q : Term} {ns : List Int}
     (R : Recv es rc hd t w b u q ns) (x : Term) (z : Int) (hz : 0 ≤ z) (q' : Term)
     (ei : Erlang.queue.«in/2» (.integer z) q = .ok q') :
-    Elixir.Hermetic.Casts.«arrived/3» (.map es) x (.integer z) =
+    Elixir.Tether.Casts.«arrived/3» (.map es) x (.integer z) =
       if x = .integer (rc + 1) then
         (if w ≤ rc - hd ∨ b < u + z then .ok (.tuple #[.atom "error", .atom "overloaded"])
          else .ok (.tuple #[.atom "ok", took es x u z q']))
@@ -205,7 +205,7 @@ theorem arrived_eq {es : List (Term × Term)} {rc hd t w b u : Int} {q : Term} {
       (.map (Term.mapPut (.atom "used") (.integer (u + z)) (Term.mapPut (.atom "received") x es))) =
       .ok (took es x u z q') :=
     upd (v := q) _ (by simp [lq])
-  simp [Elixir.Hermetic.Casts.«arrived/3», Term.getMapKeys_map, lr, lh, lw, lb, lu, lq, hz, ei, u1, u2,
+  simp [Elixir.Tether.Casts.«arrived/3», Term.getMapKeys_map, lr, lh, lw, lb, lu, lq, hz, ei, u1, u2,
     u3, nex_dec]
   by_cases e : x = .integer (rc + 1) <;> by_cases o1 : w ≤ rc - hd <;> by_cases o2 : b < u + z <;>
     simp [e, o1, o2, Term.true, Term.false]
@@ -242,7 +242,7 @@ theorem t_check_total (r x : Term)
     (requires : «check_total:requires/2» r x = .ok Term.true) :
     «check_total:ensures/2» r x = .ok Term.true := by
   obtain ⟨es, rc, hd, t, w, b, u, q, ns, rfl, hr, -⟩ := recv_shape r requires
-  simp [«check_total:ensures/2», Elixir.Hermetic.Casts.«check/2», Term.getMapKeys_map, hr, eqx_dec]
+  simp [«check_total:ensures/2», Elixir.Tether.Casts.«check/2», Term.getMapKeys_map, hr, eqx_dec]
   by_cases e : x = .integer rc <;> simp [e, «check_result?/1», Term.true, Term.false]
 
 theorem t_arrived_window (r size : Term)
@@ -308,7 +308,7 @@ theorem t_due_exact (r : Term)
     «due_exact:ensures/1» r = .ok Term.true := by
   obtain ⟨es, rc, hd, t, w, b, u, q, ns, rfl, hr, hh, ht, hw, -, -, -, -, -, -, -, h0, h1, h2, h3, -⟩ :=
     recv_shape r requires
-  simp [«due_exact:ensures/1», Elixir.Hermetic.Casts.«due/1», Term.getMapKeys_map, hr, hh, ht, hw,
+  simp [«due_exact:ensures/1», Elixir.Tether.Casts.«due/1», Term.getMapKeys_map, hr, hh, ht, hw,
     upd _ ht, «due_ok?/2», Erlang.erlang.«==/2»]
   rcases Decidable.em (hd = rc) with rfl | b
   · by_cases a : t < hd <;> simp [a, Term.true]
@@ -323,7 +323,7 @@ theorem t_due_caught_up (r : Term)
   obtain ⟨es, rc, hd, t, w, b, u, q, ns, rfl, hr, hh, ht, hw, -⟩ := recv_shape r hrq
   simp [Term.getMapKeys_map, hr, hh, ht, Erlang.erlang.«==/2»] at g g'
   subst g
-  simp [«due_caught_up:ensures/1», Elixir.Hermetic.Casts.«due/1», Term.getMapKeys_map, hr, hh, ht, hw,
+  simp [«due_caught_up:ensures/1», Elixir.Tether.Casts.«due/1», Term.getMapKeys_map, hr, hh, ht, hw,
     upd _ ht, «ack?/1», Erlang.erlang.«==/2», g']
 
 theorem t_handled_next (r : Term)
@@ -365,9 +365,9 @@ theorem t_handled_next (r : Term)
       .ok (.map (Term.mapPut (.atom "sizes") q' (Term.mapPut (.atom "used") (.integer (u - n))
         (Term.mapPut (.atom "handled") (.integer (hd + 1)) es)))) :=
     upd (v := q) _ (by simp [hsq])
-  simp [«handled_next:ensures/1», Elixir.Hermetic.Casts.«handled/2», «handled_ok?/2», Term.getMapKeys_map,
+  simp [«handled_next:ensures/1», Elixir.Tether.Casts.«handled/2», «handled_ok?/2», Term.getMapKeys_map,
     hr, hh, hu, hsq, peek_cons hq0, ed, u1, u2, u3, st, to_list_Q hq0, to_list_Q hq',
     Erlang.erlang.«==/2», Erlang.erlang.«hd/1», Erlang.erlang.«tl/1», show hd + 1 ≤ rc by omega,
     Term.true]
 
-end Elixir.Hermetic.CastsLawsTest
+end Elixir.Tether.CastsLawsTest

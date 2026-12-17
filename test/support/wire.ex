@@ -1,10 +1,10 @@
-defmodule Hermetic.Test.Wire do
+defmodule Tether.Test.Wire do
   @moduledoc """
-  Hermetic's handshake by hand, for tests that say what a real peer never
+  Tether's handshake by hand, for tests that say what a real peer never
   would. One copy, so a change to the handshake is a change here.
   """
 
-  @doc "A socket to `port`, framed as Hermetic frames it."
+  @doc "A socket to `port`, framed as Tether frames it."
   def open(port) do
     {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, packet: 4, active: false])
     s
@@ -49,9 +49,9 @@ defmodule Hermetic.Test.Wire do
 
   @doc """
   Sends `term` as a real peer frames it: a call's message, a reply and a
-  cast's message as bytes of their own (`Hermetic.Codec.frame/1`).
+  cast's message as bytes of their own (`Tether.Codec.frame/1`).
   """
-  def send_term(s, term), do: :gen_tcp.send(s, Hermetic.Codec.frame(term))
+  def send_term(s, term), do: :gen_tcp.send(s, Tether.Codec.frame(term))
 
   @doc """
   Sends `term` in parts, as a real peer sends a call, a cast or a reply

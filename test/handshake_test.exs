@@ -1,4 +1,4 @@
-defmodule Hermetic.HandshakeTest do
+defmodule Tether.HandshakeTest do
   @moduledoc """
   How two sides meet. The server proves the secret first, the client
   checks the server's hello before it sends its own, and the server takes
@@ -9,17 +9,17 @@ defmodule Hermetic.HandshakeTest do
   a reflected proof, a recorded one, a relayed welcome, an old handshake
   form, garbage in every encoding.
   """
-  # Traces every new process's calls to Hermetic.Codec.decode/1, counts
+  # Traces every new process's calls to Tether.Codec.decode/1, counts
   # the whole node's atoms, and attaches telemetry handlers that hear every
   # listener's refusals: nothing else may run alongside.
   use ExUnit.Case, async: false
   use ExUnitProperties
 
   import ExUnit.CaptureLog
-  import Hermetic.Test.Helpers
+  import Tether.Test.Helpers
 
-  alias Hermetic.Frame
-  alias Hermetic.Test.{Greeter, Listening, ServerHandler, Wire}
+  alias Tether.Frame
+  alias Tether.Test.{Greeter, Listening, ServerHandler, Wire}
 
   @moduletag :capture_log
 
@@ -56,16 +56,16 @@ defmodule Hermetic.HandshakeTest do
     defaults = [protocol: "demo", handler: ServerHandler, transport: :tcp, anyone: true, port: 0]
 
     listener =
-      start_supervised!({Hermetic.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
+      start_supervised!({Tether.Listener, Keyword.merge(defaults ++ @fast_listener, opts)},
         id: make_ref()
       )
 
-    {listener, Hermetic.address(listener)}
+    {listener, Tether.address(listener)}
   end
 
   defp dial(port, opts) do
     defaults = [protocol: "demo", transport: :tcp, anyone: true, host: "127.0.0.1", port: port]
-    start_supervised!({Hermetic.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
+    start_supervised!({Tether.Peer, Keyword.merge(defaults ++ @fast, opts)}, id: make_ref())
   end
 
   # A listener of the protocol "greeting", whose authenticate names the
@@ -115,7 +115,7 @@ defmodule Hermetic.HandshakeTest do
 
     {:ok, l} =
       start_supervised(
-        {Hermetic.Listener, Keyword.delete(opts, :slow) ++ defaults ++ @fast_listener},
+        {Tether.Listener, Keyword.delete(opts, :slow) ++ defaults ++ @fast_listener},
         id: make_ref()
       )
 
@@ -128,8 +128,8 @@ defmodule Hermetic.HandshakeTest do
   # A client of `arrivals/1`, watched by this test.
   defp arriving_dial(opts) do
     defaults = [protocol: "greeting", hello: %{id: "runner"}, backoff_ms: {20, 50}]
-    c = start_supervised!({Hermetic.Peer, opts ++ defaults ++ @fast_listener}, id: make_ref())
-    Hermetic.watch(c)
+    c = start_supervised!({Tether.Peer, opts ++ defaults ++ @fast_listener}, id: make_ref())
+    Tether.watch(c)
     c
   end
 
@@ -137,15 +137,15 @@ defmodule Hermetic.HandshakeTest do
   # :down it said before is not mistaken for one after.
   defp seen_up do
     receive do
-      {:hermetic, _, :up} -> :ok
-      {:hermetic, _, :down} -> seen_up()
+      {:tether, _, :up} -> :ok
+      {:tether, _, :down} -> seen_up()
     after
       5_000 -> flunk("never came up")
     end
   end
 
   defp handshakes(l) do
-    {:ok, %{handshakes: n}} = Hermetic.listener_info(l)
+    {:ok, %{handshakes: n}} = Tether.listener_info(l)
     n
   end
 
@@ -169,7 +169,7 @@ defmodule Hermetic.HandshakeTest do
     test = self()
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         protocol: "greeting",
         transport: :tcp,
         anyone: true,
@@ -206,7 +206,7 @@ defmodule Hermetic.HandshakeTest do
     )
   end
 
-  # Every `Hermetic.Codec.decode/1` that returns, in any process started
+  # Every `Tether.Codec.decode/1` that returns, in any process started
   # from here on (the listener's server peers, a client's connector), is
   # sent to this test as `{:decoded, pid, term}`.
   defp watch_decodes do
@@ -216,7 +216,7 @@ defmodule Hermetic.HandshakeTest do
       spawn(fn ->
         relay = fn relay ->
           receive do
-            {:trace, pid, :return_from, {Hermetic.Codec, :decode, 1}, {:ok, term}} ->
+            {:trace, pid, :return_from, {Tether.Codec, :decode, 1}, {:ok, term}} ->
               send(test, {:decoded, pid, term})
 
             _ ->
@@ -229,16 +229,16 @@ defmodule Hermetic.HandshakeTest do
         relay.(relay)
       end)
 
-    Code.ensure_loaded!(Hermetic.Codec)
+    Code.ensure_loaded!(Tether.Codec)
 
     1 =
-      :erlang.trace_pattern({Hermetic.Codec, :decode, 1}, [{:_, [], [{:return_trace}]}], [:local])
+      :erlang.trace_pattern({Tether.Codec, :decode, 1}, [{:_, [], [{:return_trace}]}], [:local])
 
     :erlang.trace(:new_processes, true, [:call, {:tracer, tracer}])
 
     on_exit(fn ->
       :erlang.trace(:new_processes, false, [:call])
-      :erlang.trace_pattern({Hermetic.Codec, :decode, 1}, false, [:local])
+      :erlang.trace_pattern({Tether.Codec, :decode, 1}, false, [:local])
       Process.exit(tracer, :kill)
     end)
   end
@@ -415,7 +415,7 @@ defmodule Hermetic.HandshakeTest do
         :ok = :gen_tcp.send(s, frame)
         # The client hangs up; it sends nothing of its own.
         assert {:error, :closed} = :gen_tcp.recv(s, 0, 2_000)
-        send(self(), {:status, Hermetic.Test.Peers.info(client).status, Process.alive?(client)})
+        send(self(), {:status, Tether.Test.Peers.info(client).status, Process.alive?(client)})
       end)
 
     :gen_tcp.close(fake)
@@ -438,18 +438,18 @@ defmodule Hermetic.HandshakeTest do
 
       # The client gives up on it, dials again, and that one comes up.
       seen_up()
-      assert eventually(fn -> match?([{"runner", _}], Hermetic.peers(l)) end)
-      [{"runner", live}] = Hermetic.peers(l)
+      assert eventually(fn -> match?([{"runner", _}], Tether.peers(l)) end)
+      [{"runner", live}] = Tether.peers(l)
       assert live != stale
 
       # The first handshake finishes: no one is on it, and it goes.
       gone(stale)
 
-      assert Hermetic.peers(l) == [{"runner", live}]
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(c, :me)
-      assert Hermetic.Test.Peers.info(c).status == :up
-      refute_received {:hermetic, _, :replaced}
-      refute_received {:hermetic, _, :down}
+      assert Tether.peers(l) == [{"runner", live}]
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(c, :me)
+      assert Tether.Test.Peers.info(c).status == :up
+      refute_received {:tether, _, :replaced}
+      refute_received {:tether, _, :down}
     end
 
     test "evicts no one when it was another run's: a client started after it stays up" do
@@ -460,32 +460,32 @@ defmodule Hermetic.HandshakeTest do
       assert_receive :slow_authenticate, 2_000
       [stale] = server_peers(l)
       # The old run ends with its handshake still in authenticate.
-      :ok = Hermetic.stop(old)
+      :ok = Tether.stop(old)
 
       new = arriving_dial(where)
       seen_up()
-      assert eventually(fn -> match?([{"runner", _}], Hermetic.peers(l)) end)
-      [{"runner", live}] = Hermetic.peers(l)
+      assert eventually(fn -> match?([{"runner", _}], Tether.peers(l)) end)
+      [{"runner", live}] = Tether.peers(l)
       assert live != stale
 
       gone(stale)
 
-      assert Hermetic.peers(l) == [{"runner", live}]
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(new, :me)
-      assert Hermetic.Test.Peers.info(new).status == :up
-      refute_received {:hermetic, ^new, :replaced}
+      assert Tether.peers(l) == [{"runner", live}]
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(new, :me)
+      assert Tether.Test.Peers.info(new).status == :up
+      refute_received {:tether, ^new, :replaced}
     end
   end
 
   describe "a connection that has its :ready and has not said :here" do
     test "evicts nothing, and is closed at handshake_timeout" do
       l = arrivals(tcp() ++ [handshake_timeout: 400])
-      port = Hermetic.address(l)
+      port = Tether.address(l)
 
       c = arriving_dial(transport: :tcp, anyone: true, host: "127.0.0.1", port: port)
       seen_up()
-      assert eventually(fn -> match?([{"runner", _}], Hermetic.peers(l)) end)
-      [{"runner", live}] = Hermetic.peers(l)
+      assert eventually(fn -> match?([{"runner", _}], Tether.peers(l)) end)
+      [{"runner", live}] = Tether.peers(l)
 
       {s, {:ready, 1}} =
         Wire.handshake(port, protocol: "greeting", hello: %{id: "runner"}, here: false)
@@ -493,17 +493,17 @@ defmodule Hermetic.HandshakeTest do
       # Closed by the listener, having said nothing more.
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 3_000)
 
-      assert Hermetic.peers(l) == [{"runner", live}]
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(c, :me)
-      refute_received {:hermetic, _, :replaced}
-      refute_received {:hermetic, _, :down}
+      assert Tether.peers(l) == [{"runner", live}]
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(c, :me)
+      refute_received {:tether, _, :replaced}
+      refute_received {:tether, _, :down}
       assert eventually(fn -> server_peers(l) == [live] end)
       assert handshakes(l) == 0
     end
 
     test "is held to max_handshakes until it says :here" do
       l = arrivals(tcp() ++ [max_handshakes: 1, handshake_timeout: 5_000])
-      port = Hermetic.address(l)
+      port = Tether.address(l)
 
       {s, {:ready, 1}} =
         Wire.handshake(port, protocol: "greeting", hello: %{id: "a"}, here: false)
@@ -516,17 +516,17 @@ defmodule Hermetic.HandshakeTest do
 
       :ok = Wire.send_term(s, Wire.here())
       assert eventually(fn -> handshakes(l) == 0 end)
-      assert [{"a", _}] = Hermetic.peers(l)
+      assert [{"a", _}] = Tether.peers(l)
     end
 
     test "that has said :here does not wait on a listener slow to answer, and a listener that answers late registers no one who has gone" do
       l = arrivals(tcp() ++ [handshake_timeout: 2_000])
-      port = Hermetic.address(l)
+      port = Tether.address(l)
 
       c = arriving_dial(transport: :tcp, anyone: true, host: "127.0.0.1", port: port)
       seen_up()
-      assert eventually(fn -> match?([{"runner", _}], Hermetic.peers(l)) end)
-      [{"runner", live}] = Hermetic.peers(l)
+      assert eventually(fn -> match?([{"runner", _}], Tether.peers(l)) end)
+      [{"runner", live}] = Tether.peers(l)
 
       {s, {:ready, 1}} =
         Wire.handshake(port, protocol: "greeting", hello: %{id: "runner"}, here: false)
@@ -544,23 +544,23 @@ defmodule Hermetic.HandshakeTest do
       # Reads the peer's request to its listener in flight: info/1 says
       # only that it is arriving, not whether it has asked yet.
       assert eventually(fn -> :sys.get_state(arriving).registering != nil end)
-      assert {:ok, %{status: :down}} = Hermetic.info(arriving)
+      assert {:ok, %{status: :down}} = Tether.info(arriving)
       gone(arriving)
       assert {:error, :closed} = :gen_tcp.recv(s, 0, 1_000)
 
       # The listener gets to the request once its peer has gone: no one
       # is registered by it, and no one replaced.
       :ok = :sys.resume(registrar)
-      assert Hermetic.peers(l) == [{"runner", live}]
-      assert {:ok, {:you, "runner", :paid}} = Hermetic.call(c, :me)
-      refute_received {:hermetic, _, :replaced}
-      refute_received {:hermetic, _, :down}
+      assert Tether.peers(l) == [{"runner", live}]
+      assert {:ok, {:you, "runner", :paid}} = Tether.call(c, :me)
+      refute_received {:tether, _, :replaced}
+      refute_received {:tether, _, :down}
       assert handshakes(l) == 0
     end
 
     test "is closed by any frame but :here, as not an envelope" do
       l = arrivals(tcp())
-      port = Hermetic.address(l)
+      port = Tether.address(l)
 
       for frame <- [{:call, 0, :me, nil}, {:ping, 0, 0}, {:cast, 1, {:shout, "hi"}}, {:here}, 7] do
         {s, {:ready, 1}} =
@@ -571,13 +571,13 @@ defmodule Hermetic.HandshakeTest do
       end
 
       refute_received {:shouted, _}
-      assert Hermetic.peers(l) == []
+      assert Tether.peers(l) == []
     end
 
     test "is not among the listener's peers, and has no watcher told :up, until it says :here" do
       :telemetry.attach(
         {__MODULE__, self()},
-        [:hermetic, :connection, :up],
+        [:tether, :connection, :up],
         fn _, _, meta, test -> send(test, {:connection_up, meta.role, meta.id}) end,
         self()
       )
@@ -585,29 +585,29 @@ defmodule Hermetic.HandshakeTest do
       on_exit(fn -> :telemetry.detach({__MODULE__, self()}) end)
 
       l = arrivals(tcp())
-      port = Hermetic.address(l)
+      port = Tether.address(l)
 
       {s, {:ready, 1}} =
         Wire.handshake(port, protocol: "greeting", hello: %{id: "seen"}, here: false)
 
       assert [arriving] = server_peers(l)
-      assert Hermetic.peers(l) == []
-      assert Hermetic.whereis(l, "seen") == nil
-      assert Hermetic.Test.Peers.info(arriving).status == :down
-      assert {:error, :disconnected} = Hermetic.call(arriving, :me)
+      assert Tether.peers(l) == []
+      assert Tether.whereis(l, "seen") == nil
+      assert Tether.Test.Peers.info(arriving).status == :down
+      assert {:error, :disconnected} = Tether.call(arriving, :me)
       # (The handler hears every test's connections: this one's id only.)
       refute_received {:connection_up, :server, "seen"}
 
       :ok = Wire.send_term(s, Wire.here())
       assert_receive {:connection_up, :server, "seen"}, 2_000
-      assert Hermetic.peers(l) == [{"seen", arriving}]
-      assert Hermetic.whereis(l, "seen") == arriving
-      assert Hermetic.Test.Peers.info(arriving).status == :up
+      assert Tether.peers(l) == [{"seen", arriving}]
+      assert Tether.whereis(l, "seen") == arriving
+      assert Tether.Test.Peers.info(arriving).status == :up
     end
 
     test "is closed, having evicted no one, when another connection under its id says :here first" do
       l = arrivals(tcp())
-      port = Hermetic.address(l)
+      port = Tether.address(l)
 
       {first, {:ready, 1}} =
         Wire.handshake(port, protocol: "greeting", hello: %{id: "w"}, here: false)
@@ -616,13 +616,13 @@ defmodule Hermetic.HandshakeTest do
         Wire.handshake(port, protocol: "greeting", hello: %{id: "w"}, here: false)
 
       :ok = Wire.send_term(second, Wire.here())
-      assert eventually(fn -> match?([{"w", _}], Hermetic.peers(l)) end)
-      [{"w", live}] = Hermetic.peers(l)
+      assert eventually(fn -> match?([{"w", _}], Tether.peers(l)) end)
+      [{"w", live}] = Tether.peers(l)
 
       # The first is overtaken: whatever it says now, it does not arrive.
       _ = Wire.send_term(first, Wire.here())
       assert {:error, :closed} = :gen_tcp.recv(first, 0, 2_000)
-      assert Hermetic.peers(l) == [{"w", live}]
+      assert Tether.peers(l) == [{"w", live}]
 
       # The one that arrived is still served.
       :ok = Wire.send_term(second, {:call, 0, :me, nil})
@@ -651,12 +651,12 @@ defmodule Hermetic.HandshakeTest do
     # it before sending its own.
     test "one that reaches another server never sends its hello, and keeps dialing" do
       listener = greeting_server("b")
-      {:ok, c} = Hermetic.connect(expecting("a", port: Hermetic.address(listener)))
+      {:ok, c} = Tether.connect(expecting("a", port: Tether.address(listener)))
 
       for _ <- 1..3, do: assert_receive({:checked, %{site: "b"}}, 2_000)
       refute_received {:server_authenticated, _}
-      assert Hermetic.Test.Peers.info(c).status == :down
-      assert Hermetic.peers(listener) == []
+      assert Tether.Test.Peers.info(c).status == :down
+      assert Tether.peers(listener) == []
 
       GenServer.stop(c)
       GenServer.stop(listener)
@@ -664,7 +664,7 @@ defmodule Hermetic.HandshakeTest do
 
     test "one that reaches the server it meant comes up" do
       listener = greeting_server("a")
-      {:ok, c} = Hermetic.connect(expecting("a", port: Hermetic.address(listener)))
+      {:ok, c} = Tether.connect(expecting("a", port: Tether.address(listener)))
 
       assert_receive {:checked, %{site: "a"}}, 2_000
       assert_receive {:server_authenticated, %{id: "c"}}, 2_000
@@ -676,12 +676,12 @@ defmodule Hermetic.HandshakeTest do
 
     test "the handshake says why, and closes before the client's proof" do
       listener = greeting_server("b")
-      opts = expecting("a", port: Hermetic.address(listener))
+      opts = expecting("a", port: Tether.address(listener))
       instance = :crypto.strong_rand_bytes(16)
 
       dial = fn opts ->
-        {:ok, t} = Hermetic.Transport.connect(:tcp, "127.0.0.1", opts[:port], opts, 1_000)
-        Hermetic.Handshake.client(t, opts, %{id: "c"}, instance)
+        {:ok, t} = Tether.Transport.connect(:tcp, "127.0.0.1", opts[:port], opts, 1_000)
+        Tether.Handshake.client(t, opts, %{id: "c"}, instance)
       end
 
       assert {:error, {:server_refused, :wrong_site}} = dial.(opts)
@@ -752,7 +752,7 @@ defmodule Hermetic.HandshakeTest do
       :ok = Wire.send_term(s, {:ready, :erlang.term_to_binary(nil), nil})
       # Coming up is what must not happen, so this waits the whole time.
       assert never(fn -> up?(c) end, 300)
-      assert Hermetic.Test.Peers.info(c).status == :down
+      assert Tether.Test.Peers.info(c).status == :down
     end
   end
 
@@ -761,7 +761,7 @@ defmodule Hermetic.HandshakeTest do
       {_listener, port} = listen_greeting(secret: @secret)
       peer = dial_greeting(port, secret: @secret)
       assert eventually(fn -> up?(peer) end, 2_000)
-      assert {:ok, {:you, "node-1", :paid}} = Hermetic.call(peer, :me)
+      assert {:ok, {:you, "node-1", :paid}} = Tether.call(peer, :me)
     end
 
     test "a client with the wrong secret, or none, is refused" do
@@ -769,7 +769,7 @@ defmodule Hermetic.HandshakeTest do
       wrong = dial_greeting(port, secret: :crypto.strong_rand_bytes(32))
       none = dial_greeting(port, [])
       assert never(fn -> up?(wrong) end, 300)
-      refute Hermetic.Test.Peers.info(none).status == :up
+      refute Tether.Test.Peers.info(none).status == :up
     end
 
     test "a client never talks to a server that cannot prove it" do
@@ -801,7 +801,7 @@ defmodule Hermetic.HandshakeTest do
          server_mac} = :erlang.binary_to_term(frame)
 
         transcript =
-          Hermetic.Canonical.encode(
+          Tether.Canonical.encode(
             {5, [5], [5], "greeting", [1], [1], 1, 1_048_576, 1_048_576, nonce, server_nonce,
              <<>>}
           )
@@ -826,12 +826,12 @@ defmodule Hermetic.HandshakeTest do
   describe "the canonical encoding proofs hash" do
     test "is fixed bytes, so two OTP releases always agree" do
       # Written out by hand: if this changes, every proof changes.
-      assert Hermetic.Canonical.encode({:a, 1, "x", [], %{b: 2.0}}) ==
+      assert Tether.Canonical.encode({:a, 1, "x", [], %{b: 2.0}}) ==
                <<?t, 5::32, ?a, 1::32, "a", ?i, 1::32, "1", ?b, 1::32, "x", ?l, 0::32, ?m, 1::32,
                  ?a, 1::32, "b", ?f, 2.0::float-64>>
 
-      assert Hermetic.Canonical.encode(%{b: 1, a: 2}) == Hermetic.Canonical.encode(%{a: 2, b: 1})
-      assert_raise ArgumentError, fn -> Hermetic.Canonical.encode(self()) end
+      assert Tether.Canonical.encode(%{b: 1, a: 2}) == Tether.Canonical.encode(%{a: 2, b: 1})
+      assert_raise ArgumentError, fn -> Tether.Canonical.encode(self()) end
     end
   end
 
@@ -861,7 +861,7 @@ defmodule Hermetic.HandshakeTest do
     # A frame of max_hello bytes that is 65,400 `[]` would be ~1 MB on the
     # server peer's heap once decoded, from someone who proved nothing.
     # Handshake frames have fixed shapes, so they are matched as bytes
-    # (Hermetic.Frame) and anything else is refused unread.
+    # (Tether.Frame) and anything else is refused unread.
     test "a server decodes a stranger's first frame, whole, before anything is proven" do
       {_listener, port} = listen(secret: @secret)
       watch_decodes()
@@ -1043,7 +1043,7 @@ defmodule Hermetic.HandshakeTest do
 
       :ok = :gen_tcp.send(c, welcome)
       assert {:error, :closed} = :gen_tcp.recv(c, 0, 1_000)
-      refute Hermetic.Test.Peers.info(client).status == :up
+      refute Tether.Test.Peers.info(client).status == :up
     end
 
     test "that relays to the real server can't change the pick, or the server's list" do
@@ -1068,7 +1068,7 @@ defmodule Hermetic.HandshakeTest do
         )
 
       assert {:error, :closed} = :gen_tcp.recv(c, 0, 1_000)
-      refute Hermetic.Test.Peers.info(client).status == :up
+      refute Tether.Test.Peers.info(client).status == :up
     end
   end
 
@@ -1287,7 +1287,7 @@ defmodule Hermetic.HandshakeTest do
 
     # A stranger sends a good hello, gets a welcome, then a second frame
     # that isn't {:proof, mac, bytes}. It is refused as a wrong proof is,
-    # telling the stranger nothing new, and counted in [:hermetic,
+    # telling the stranger nothing new, and counted in [:tether,
     # :refused], so an operator watching for probing sees it.
     test "a malformed proof is counted in telemetry like any refused hello", %{port: port} do
       test = self()
@@ -1295,7 +1295,7 @@ defmodule Hermetic.HandshakeTest do
 
       :telemetry.attach(
         id,
-        [:hermetic, :refused],
+        [:tether, :refused],
         fn _, _, meta, _ -> send(test, {:refused, meta.what, meta.reason}) end,
         nil
       )

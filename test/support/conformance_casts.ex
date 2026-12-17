@@ -1,7 +1,7 @@
-defmodule Hermetic.Conformance.Casts do
+defmodule Tether.Conformance.Casts do
   @moduledoc """
   Replays one trace of formal/tla/Casts.tla (through CastsTrace.tla)
-  through `Hermetic.Casts`, or a module with its functions.
+  through `Tether.Casts`, or a module with its functions.
 
   The sender is the model's S on its current connection; there is one
   receiver for each connection whose R is up. Each action of the model
@@ -19,7 +19,7 @@ defmodule Hermetic.Conformance.Casts do
       receiver[e].used     = Bytes(inbox[e])
   """
 
-  import Hermetic.Conformance, only: [walk: 3, same: 4, at: 2]
+  import Tether.Conformance, only: [walk: 3, same: 4, at: 2]
 
   def replay(trace, constants, impl) do
     # The window as each side holds it: the receiver its own, the sender
@@ -50,7 +50,7 @@ defmodule Hermetic.Conformance.Casts do
     {:ok, %{acc | s: impl.sender(w.sw, w.sb), r: Map.put(acc.r, e, impl.receiver(w.w, w.wb))}}
   end
 
-  # The peer answers :disconnected before Hermetic.Casts is asked.
+  # The peer answers :disconnected before Tether.Casts is asked.
   defp act(_, _, _, %{"a" => "CastDown"}, before, _now, acc),
     do: same("cast while down", "down", before["sSt"], acc)
 

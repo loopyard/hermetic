@@ -1,7 +1,7 @@
-defmodule Hermetic.HandshakeModelTest.Spec do
+defmodule Tether.HandshakeModelTest.Spec do
   @moduledoc false
   # The handshake's proofs as docs/spec.md and the moduledoc of
-  # Hermetic.Handshake write them, computed here without the code:
+  # Tether.Handshake write them, computed here without the code:
   #
   #   T     = canonical({revision, crevisions, srevisions, name, cversions, sversions, version,
   #                      cframe, sframe, cnonce, snonce, binding})
@@ -76,13 +76,13 @@ defmodule Hermetic.HandshakeModelTest.Spec do
     do: String.to_integer(digits)
 end
 
-defmodule Hermetic.HandshakeModelTest.Link do
+defmodule Tether.HandshakeModelTest.Link do
   @moduledoc false
-  # A link with no socket under it, for driving Hermetic.Handshake's own
+  # A link with no socket under it, for driving Tether.Handshake's own
   # client/4 and server/4 at each other (or at a side written by hand)
   # inside one test, with a binding the test chooses. Every frame either
   # side sends is copied to the test process, so it sees the wire.
-  @behaviour Hermetic.Transport
+  @behaviour Tether.Transport
 
   @impl true
   def connect(_host, _port, _opts, _timeout), do: {:error, :scripted}
@@ -128,13 +128,13 @@ defmodule Hermetic.HandshakeModelTest.Link do
   def private!(_where, _opts, _role), do: :ok
 end
 
-defmodule Hermetic.HandshakeModelTest do
+defmodule Tether.HandshakeModelTest do
   @moduledoc """
   What ties formal/handshake (Tamarin) to the code.
 
   1. Golden vectors (formal/handshake/vectors.json): fixed inputs and the
      exact bytes of T and of every proof, by the formula the spec writes.
-  2. The real `Hermetic.Handshake.client/4` and `server/4`, driven at each
+  2. The real `Tether.Handshake.client/4` and `server/4`, driven at each
      other over a link with no socket: every proof they put on the wire,
      and the T they end with, must be what that formula gives for the
      nonces they chose. (The nonces are random inside the code, so the
@@ -155,13 +155,13 @@ defmodule Hermetic.HandshakeModelTest do
   # TLS says why it refused a certificate, at :notice, every time.
   @moduletag :capture_log
 
-  alias Hermetic.{Canonical, Codec, Handshake, Transport}
-  alias Hermetic.HandshakeModelTest.{Link, Spec}
+  alias Tether.{Canonical, Codec, Handshake, Transport}
+  alias Tether.HandshakeModelTest.{Link, Spec}
 
   @root Path.expand("..", __DIR__)
   @model Path.join(@root, "formal/handshake/handshake.spthy")
   @vectors Path.join(@root, "formal/handshake/vectors.json")
-  @code Path.join(@root, "lib/hermetic/handshake.ex")
+  @code Path.join(@root, "lib/tether/handshake.ex")
 
   @secret String.duplicate("k", 32)
   @old String.duplicate("o", 32)
@@ -278,6 +278,8 @@ defmodule Hermetic.HandshakeModelTest do
         }
       end
 
+    # The about line keeps the old name so a rewrite leaves vectors.json
+    # byte for byte as it is (test/wire_name_test.exs pins it).
     %{
       "about" =>
         "Hermetic handshake golden vectors. T = canonical({revision, crevisions, srevisions, " <>
@@ -982,15 +984,15 @@ defmodule Hermetic.HandshakeModelTest do
       # frame, and that a server registers on reading it and no sooner, is
       # test/peer_core_test.exs "arriving" on the
       # core and test/handshake_test.exs against real listeners.
-      assert Hermetic.Test.Wire.here() == :here
+      assert Tether.Test.Wire.here() == :here
     end
 
     test "the model's revision is the code's, and the hand-written peer's" do
       model = model_facts([])
       code = code_facts()
       assert model.welcome_revisions == [["'#{code.revision}'", "rs"]], @update
-      assert Hermetic.Test.Wire.revision() == code.revision, @update
-      assert Hermetic.Test.Wire.revisions() == Spec.pack(code.revisions), @update
+      assert Tether.Test.Wire.revision() == code.revision, @update
+      assert Tether.Test.Wire.revisions() == Spec.pack(code.revisions), @update
 
       assert File.read!(@vectors) |> JSON.decode!() |> Map.fetch!("revision") == code.revision,
              @update
@@ -1703,21 +1705,21 @@ defmodule Hermetic.HandshakeModelTest do
 
   describe "tls-identity: what mutual TLS gives with no secret" do
     setup do
-      authority = Hermetic.Authority.new("model")
+      authority = Tether.Authority.new("model")
 
       %{
         authority: authority,
-        hq: Hermetic.Authority.issue(authority, "hq", :server),
-        shop: Hermetic.Authority.issue(authority, "shop")
+        hq: Tether.Authority.issue(authority, "hq", :server),
+        shop: Tether.Authority.issue(authority, "shop")
       }
     end
 
     defp identity_listen(opts) do
-      Hermetic.listen(
+      Tether.listen(
         opts ++
           [
             protocol: "greeting",
-            handler: Hermetic.Test.Greeter,
+            handler: Tether.Test.Greeter,
             transport: :tls,
             ip: "127.0.0.1",
             port: 0,
@@ -1729,21 +1731,21 @@ defmodule Hermetic.HandshakeModelTest do
 
     defp identity_up?(listener, opts) do
       {:ok, peer} =
-        Hermetic.connect(
+        Tether.connect(
           [
             protocol: "greeting",
             transport: :tls,
             host: "127.0.0.1",
-            port: Hermetic.address(listener),
+            port: Tether.address(listener),
             hello: %{id: "c"}
           ] ++ opts ++ if(Keyword.has_key?(opts, :identity), do: [server: "hq"], else: [])
         )
 
-      peer_ref = Hermetic.watch(peer)
+      peer_ref = Tether.watch(peer)
 
       up =
         receive do
-          {:hermetic, ^peer_ref, :up} -> true
+          {:tether, ^peer_ref, :up} -> true
         after
           1_500 -> false
         end
@@ -1779,7 +1781,7 @@ defmodule Hermetic.HandshakeModelTest do
         )
       end
 
-      {:ok, impostor} = as_server.(Hermetic.Authority.issue(context.authority, "hq", :client))
+      {:ok, impostor} = as_server.(Tether.Authority.issue(context.authority, "hq", :client))
       refute identity_up?(impostor, identity: context.shop)
       GenServer.stop(impostor)
 
@@ -1793,7 +1795,7 @@ defmodule Hermetic.HandshakeModelTest do
       # Another server under the same root, with a server certificate of
       # its own: a client that means "hq" refuses it, and only one that
       # takes any name (server: :any, the control) is served by it.
-      other = Hermetic.Authority.issue(context.authority, "branch", :server)
+      other = Tether.Authority.issue(context.authority, "branch", :server)
       {:ok, listener} = identity_listen(identity: other)
       refute identity_up?(listener, identity: context.shop, server: "hq")
       assert identity_up?(listener, identity: context.shop, server: :any)

@@ -1,4 +1,4 @@
-defmodule Hermetic.Conformance do
+defmodule Tether.Conformance do
   @moduledoc """
   Replays traces of the TLA+ models (formal/tla/traces/, written by
   formal/tla/traces.sh) through the pure modules they describe, step by

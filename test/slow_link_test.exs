@@ -1,4 +1,4 @@
-defmodule Hermetic.SlowLinkTest do
+defmodule Tether.SlowLinkTest do
   @moduledoc """
   A healthy link that is slow (issue #42): a frame that takes several
   times `dead_after_ms:`, or `send_timeout:`, to cross is still a
@@ -11,7 +11,7 @@ defmodule Hermetic.SlowLinkTest do
   """
   use ExUnit.Case, async: true
 
-  alias Hermetic.Test.{ServerHandler, SlowLink, Wire}
+  alias Tether.Test.{ServerHandler, SlowLink, Wire}
 
   test "reading a big frame over a slow link that is moving is hearing: the connection stays up" do
     test = self()
@@ -21,7 +21,7 @@ defmodule Hermetic.SlowLinkTest do
     writes = [send_timeout: 60_000]
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         [
           protocol: "demo",
           handler: ServerHandler,
@@ -32,10 +32,10 @@ defmodule Hermetic.SlowLinkTest do
         ] ++ timing ++ writes
       )
 
-    link = start_supervised!({SlowLink, to: Hermetic.address(listener), rate: 500_000})
+    link = start_supervised!({SlowLink, to: Tether.address(listener), rate: 500_000})
 
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         [
           protocol: "demo",
           transport: :tcp,
@@ -48,15 +48,15 @@ defmodule Hermetic.SlowLinkTest do
 
     # Watched once up, so the first thing heard is :up.
     up(client)
-    ref = Hermetic.watch(client)
-    assert_receive {:hermetic, ^ref, :up}
+    ref = Tether.watch(client)
+    assert_receive {:tether, ^ref, :up}
     server = server(listener, "slow")
-    server_ref = Hermetic.watch(server)
-    assert_receive {:hermetic, ^server_ref, :up}
+    server_ref = Tether.watch(server)
+    assert_receive {:tether, ^server_ref, :up}
 
     note = :binary.copy("x", 3_000_000)
     started = System.monotonic_time(:millisecond)
-    assert :ok = Hermetic.cast(client, {:note, note})
+    assert :ok = Tether.cast(client, {:note, note})
     assert_receive {:note, arrived}, 45_000
     took = System.monotonic_time(:millisecond) - started
     assert arrived == note
@@ -64,9 +64,9 @@ defmodule Hermetic.SlowLinkTest do
     # Long enough that a reader hearing only whole frames would have
     # taken it for silence, more than once over.
     assert took > 2 * timing[:dead_after_ms], "it crossed in #{took} ms: the link was not slow"
-    refute_received {:hermetic, ^server_ref, _}
-    refute_received {:hermetic, ^ref, _}
-    assert :ok = Hermetic.sync(client)
+    refute_received {:tether, ^server_ref, _}
+    refute_received {:tether, ^ref, _}
+    assert :ok = Tether.sync(client)
 
     GenServer.stop(client)
     GenServer.stop(listener)
@@ -82,7 +82,7 @@ defmodule Hermetic.SlowLinkTest do
     timing = [max_frame_bytes: 8_000_000, send_timeout: 60_000]
 
     {:ok, listener} =
-      Hermetic.listen(
+      Tether.listen(
         [
           protocol: "demo",
           handler: ServerHandler,
@@ -93,10 +93,10 @@ defmodule Hermetic.SlowLinkTest do
         ] ++ timing
       )
 
-    link = start_supervised!({SlowLink, to: Hermetic.address(listener), rate: 500_000})
+    link = start_supervised!({SlowLink, to: Tether.address(listener), rate: 500_000})
 
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         [
           protocol: "demo",
           transport: :tcp,
@@ -112,10 +112,10 @@ defmodule Hermetic.SlowLinkTest do
 
     up(client)
     note = :binary.copy("x", 6_000_000)
-    assert :ok = Hermetic.cast(client, {:note, note})
+    assert :ok = Tether.cast(client, {:note, note})
 
     # Twelve seconds of cast ahead of it, and four for the call.
-    assert {:ok, {:granted, 9}} = Hermetic.call(client, {:grant, "a.example"}, 4_000)
+    assert {:ok, {:granted, 9}} = Tether.call(client, {:grant, "a.example"}, 4_000)
 
     # The cast was still on its way: the call went past it.
     refute_received {:note, _}
@@ -150,7 +150,7 @@ defmodule Hermetic.SlowLinkTest do
       end)
 
     {:ok, client} =
-      Hermetic.connect(
+      Tether.connect(
         protocol: "demo",
         transport: :tcp,
         anyone: true,
@@ -171,14 +171,14 @@ defmodule Hermetic.SlowLinkTest do
 
     assert_receive :handshaken, 5_000
     up(client)
-    ref = Hermetic.watch(client)
-    assert_receive {:hermetic, ^ref, :up}
+    ref = Tether.watch(client)
+    assert_receive {:tether, ^ref, :up}
 
     # 8 MB: six seconds or more to read at that pace, twice send_timeout;
     # each 64 KB slice of it, a read or two.
     note = :binary.copy("x", 8_000_000)
     started = System.monotonic_time(:millisecond)
-    assert :ok = Hermetic.cast(client, {:note, note})
+    assert :ok = Tether.cast(client, {:note, note})
     assert_receive {:read, bytes}, 45_000
     took = System.monotonic_time(:millisecond) - started
 
@@ -192,8 +192,8 @@ defmodule Hermetic.SlowLinkTest do
     assert {:note, arrived} = :erlang.binary_to_term(message)
     assert arrived == note
     assert took > 3_000, "it was read in #{took} ms: the reader was not slow"
-    refute_received {:hermetic, ^ref, _}
-    assert Hermetic.Test.Peers.info(client).status == :up
+    refute_received {:tether, ^ref, _}
+    assert Tether.Test.Peers.info(client).status == :up
 
     GenServer.stop(client)
     send(reader, :close)
@@ -217,7 +217,7 @@ defmodule Hermetic.SlowLinkTest do
   defp whole?(<<>>, left), do: left == 0
 
   defp whole?(<<n::32, frame::binary-size(n), rest::binary>>, left) do
-    case Hermetic.Test.Wire.term(frame) do
+    case Tether.Test.Wire.term(frame) do
       {:cast, _seq, size} when is_integer(size) -> whole?(rest, size)
       {:part, part} -> whole?(rest, left - byte_size(part))
       _ -> whole?(rest, left)
@@ -229,15 +229,15 @@ defmodule Hermetic.SlowLinkTest do
   defp frames(<<>>), do: []
 
   defp frames(<<n::32, frame::binary-size(n), rest::binary>>),
-    do: [Hermetic.Test.Wire.term(frame) | frames(rest)]
+    do: [Tether.Test.Wire.term(frame) | frames(rest)]
 
   # Asked until it says so, each time a round trip to it.
   defp up(peer) do
-    if Hermetic.Test.Peers.info(peer).status != :up, do: up(peer)
+    if Tether.Test.Peers.info(peer).status != :up, do: up(peer)
   end
 
   defp server(listener, id) do
-    case Hermetic.whereis(listener, id) do
+    case Tether.whereis(listener, id) do
       nil -> server(listener, id)
       pid -> pid
     end
