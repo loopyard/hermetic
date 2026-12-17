@@ -6,7 +6,7 @@ Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned
 
 ### Renamed from Hermetic to Tether (no wire change)
 
-The library was called Hermetic until its first Hex release, and is now Tether: the Hex package and OTP application `:tether`, every module `Tether.*`, the messages a watcher gets `{:tether, ref, event}`, telemetry events `[:tether, ...]`, its registered names (`Tether.Supervisor`, `Tether.Listening`, `Tether.Listeners`, `Tether.Watchers`, `Tether.Memory`, `Tether.Local`) and log lines starting `tether: `. The repository moves to `loopyard/tether`; issue links below still name `loopyard/hermetic`, which GitHub sends on.
+The library was called Hermetic until its first Hex release, and is now Tether: the Hex package and OTP application `:tether`, every module `Tether.*`, the messages a watcher gets `{:tether, ref, event}`, telemetry events `[:tether, ...]`, its registered names (`Tether.Supervisor`, `Tether.Listening`, `Tether.Listeners`, `Tether.Watchers`, `Tether.Memory`, `Tether.Local`) and log lines starting `tether: `. The repository moves to `loopyard/tether`.
 
 The wire keeps the old name, so a Tether build and a Hermetic build of the same revision talk to each other and either side can be deployed first. Three constants stay as they were: the prefix `"hermetic "` of every proof's label, the TLS exporter label `EXPERIMENTAL-hermetic`, and the name `hermetic` in the certificate a listener with no identity makes for itself. `test/wire_name_test.exs` pins them; changing one would be a wire change. The handshake's golden vectors (`formal/handshake/vectors.json`) are unchanged.
 
