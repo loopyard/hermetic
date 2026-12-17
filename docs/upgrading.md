@@ -21,7 +21,7 @@ What still says `hermetic` is on the wire, and is not for an application to chan
 
 ## Big messages go in parts (a wire change, still revision 5)
 
-One big frame used to hold up everything behind it on its connection ([#47](https://github.com/loopyard/hermetic/issues/47)). Loopyard sends frames of up to 96 MB, and on a link of a few Mbit/s a call of a kilobyte behind one waited minutes and timed out, though it had never left; heartbeats, acknowledgements and cancels waited too. Now a call's message, a cast's message or a reply of more than 64 KB goes in parts of 64 KB, after a frame that says how long it is, and the frames made after it go between the parts. A small call behind a 6 MB cast on a 500 KB/s link is answered in a fraction of a second, where it used to time out after twelve.
+One big frame used to hold up everything behind it on its connection ([#47](https://github.com/loopyard/tether/issues/47)). Loopyard sends frames of up to 96 MB, and on a link of a few Mbit/s a call of a kilobyte behind one waited minutes and timed out, though it had never left; heartbeats, acknowledgements and cancels waited too. Now a call's message, a cast's message or a reply of more than 64 KB goes in parts of 64 KB, after a frame that says how long it is, and the frames made after it go between the parts. A small call behind a 6 MB cast on a 500 KB/s link is answered in a fraction of a second, where it used to time out after twelve.
 
 This changes what is on the wire, and the revision stays 5: no revision 5 build is deployed yet. Both ends move together. A build from before this change that is sent a message in parts closes the connection as `:not_an_envelope`; a build with it takes whole messages of any size from one without it. Deploy the server and its clients from the same Tether.
 
@@ -40,7 +40,7 @@ A receiver holds at most one message in parts at a time as it comes in, and the 
 
 ## A listener's budget (no wire change)
 
-The wire is unchanged: upgrade either end first ([#48](https://github.com/loopyard/hermetic/issues/48)). Nothing to change in your code unless your listener holds more than a gigabyte of its clients' calls and casts at once.
+The wire is unchanged: upgrade either end first ([#48](https://github.com/loopyard/tether/issues/48)). Nothing to change in your code unless your listener holds more than a gigabyte of its clients' calls and casts at once.
 
 | Before | Now |
 |---|---|
@@ -54,7 +54,7 @@ Loopyard's server, with 96 MB frames and 1,000 peers, gets 1 GB: ten 96 MB calls
 
 ## Big messages cost their own process (no wire change)
 
-The wire is unchanged: upgrade either end first ([#68](https://github.com/loopyard/hermetic/issues/68), [#69](https://github.com/loopyard/hermetic/issues/69), [#74](https://github.com/loopyard/hermetic/issues/74)). Nothing to change in your code. What moved: a message is checked and encoded in the process that calls `Tether.call/3` or `cast/3`, a call's message is decoded in its handler's process and its reply encoded there, a cast is decoded in the inbox, and a reply in its caller. The connection's process only frames bytes and keeps its limits, so one big message no longer holds up every other call on the connection, nor its heartbeats.
+The wire is unchanged: upgrade either end first ([#68](https://github.com/loopyard/tether/issues/68), [#69](https://github.com/loopyard/tether/issues/69), [#74](https://github.com/loopyard/tether/issues/74)). Nothing to change in your code. What moved: a message is checked and encoded in the process that calls `Tether.call/3` or `cast/3`, a call's message is decoded in its handler's process and its reply encoded there, a cast is decoded in the inbox, and a reply in its caller. The connection's process only frames bytes and keeps its limits, so one big message no longer holds up every other call on the connection, nor its heartbeats.
 
 | Before | Now |
 |---|---|
@@ -68,7 +68,7 @@ If you call the connection's process with `GenServer.call/3` yourself rather tha
 
 ## Identity: clients name their server, server certificates last 30 days (no wire change)
 
-Only for applications that give `identity:` ([#50](https://github.com/loopyard/hermetic/issues/50)). The wire is unchanged: upgrade either end first.
+Only for applications that give `identity:` ([#50](https://github.com/loopyard/tether/issues/50)). The wire is unchanged: upgrade either end first.
 
 | Before | Now |
 |---|---|
@@ -89,7 +89,7 @@ Nothing here changes the wire. A peer with these changes talks to one without th
 
 ### A big frame on a slow link is no longer a dead connection
 
-Loopyard's runners send frames of up to 96 MB, some over slow uplinks. Before, both ends gave up on such a frame while its bytes were still arriving ([#42](https://github.com/loopyard/hermetic/issues/42)):
+Loopyard's runners send frames of up to 96 MB, some over slow uplinks. Before, both ends gave up on such a frame while its bytes were still arriving ([#42](https://github.com/loopyard/tether/issues/42)):
 
 | Side | Before | Now |
 |---|---|---|
@@ -104,7 +104,7 @@ A transport of your own (`transport: SomeModule`) can do the same by implementin
 
 ### A replaced client stands by instead of stopping
 
-A client told `:replaced` used to stop dialing and stay alive, down, until something restarted it ([#44](https://github.com/loopyard/hermetic/issues/44)). Now it waits, as after any drop, and dials again as the same run. The listener turns it away while the newer connection holds the id (and for `dead_after_ms` plus `heartbeat_ms` after that one goes), so it never takes the id back; once the id is free, it comes up by itself.
+A client told `:replaced` used to stop dialing and stay alive, down, until something restarted it ([#44](https://github.com/loopyard/tether/issues/44)). Now it waits, as after any drop, and dials again as the same run. The listener turns it away while the newer connection holds the id (and for `dead_after_ms` plus `heartbeat_ms` after that one goes), so it never takes the id back; once the id is free, it comes up by itself.
 
 | Case | Before | Now |
 |---|---|---|
@@ -116,11 +116,11 @@ A client told `:replaced` used to stop dialing and stay alive, down, until somet
 
 ### `max_calls` is per connection
 
-`max_calls:` bounds the handlers of one connection ([#66](https://github.com/loopyard/hermetic/issues/66)). When a connection of an id ends and the next comes up, the old one's handlers are stopped, but a server peer killed outright has them killed just after it, by its own supervisor, so for that moment both connections' handlers can run. Nothing to change; don't read `max_calls` as a bound per client across reconnects.
+`max_calls:` bounds the handlers of one connection ([#66](https://github.com/loopyard/tether/issues/66)). When a connection of an id ends and the next comes up, the old one's handlers are stopped, but a server peer killed outright has them killed just after it, by its own supervisor, so for that moment both connections' handlers can run. Nothing to change; don't read `max_calls` as a bound per client across reconnects.
 
 ### A peer's processes are a supervision tree
 
-A peer used to spawn its helpers by hand and keep them in check with a "reaper" process of its own ([#35](https://github.com/loopyard/hermetic/issues/35)). Now:
+A peer used to spawn its helpers by hand and keep them in check with a "reaper" process of its own ([#35](https://github.com/loopyard/tether/issues/35)). Now:
 
 ```
 Tether.Peer                 the process you call
@@ -425,7 +425,7 @@ These change what an application writes, not what goes on the wire: a peer with 
 | `Tether.listen/1` | `{Tether.Listener, opts}` as a child (`Tether.Listener.start_link/1`, `child_spec/1`) | As above. `Tether.listen/1` stays, a thin alias of `Tether.Listener.start_link/1` |
 | The types `Tether.peer()` and `Tether.listener()` were `pid()` | `GenServer.server()` | A child is reached by its `name:` (an atom or `{:via, _, _}`), which `call/3`, `cast/2`, `broadcast/2` and `monitor/1` already took |
 | A listener's registrar, peer supervisor and acceptor were fixed children | Added as it starts, the registrar `restart: :temporary, significant: true`; the listener ends when it does | So no supervisor keeps the options a literal secret was given in. Nothing an application calls changed |
-| A listener whose listening socket closed stopped as `{:shutdown, {:not_accepting, reason}}` | It stops as `:shutdown`, and logs a warning with the reason | The listener is an ordinary supervisor ([#36](https://github.com/loopyard/hermetic/issues/36)): its acceptor is `significant`, and a supervisor that shuts itself down says `:shutdown`. A `:permanent` child, the default, is still started again |
+| A listener whose listening socket closed stopped as `{:shutdown, {:not_accepting, reason}}` | It stops as `:shutdown`, and logs a warning with the reason | The listener is an ordinary supervisor ([#36](https://github.com/loopyard/tether/issues/36)): its acceptor is `significant`, and a supervisor that shuts itself down says `:shutdown`. A `:permanent` child, the default, is still started again |
 | A listener's acceptor or peers' supervisor crashing stopped the listener | Each is started again by the listener, as any child is | As above. Only the registrar, which holds the listening socket, ends the listener |
 | `Tether.peers/1`, `whereis/2`, `port/1` asked the listener's registrar | They read the `Tether.Listeners` registry: they answer while the listener is busy, and `port/1` answers until its registrar has stopped | As above. A peer can be named `{:via, Tether.Listener, {listener, id}}` |
 | `:ok = Tether.monitor(peer)`, then `{:tether, pid_or_name, event}` | `ref = Tether.watch(peer)`, then `{:tether, ref, event}`; match on `ref` | The old message carried the name for a peer that wasn't running and the pid for one that was, so matching on either worked only sometimes. A reference, as `Process.monitor/1` gives |

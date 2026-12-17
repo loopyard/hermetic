@@ -33,7 +33,7 @@ end
 MyApp.Files.receive(host, port, token, "/tmp/report.pdf")
 ```
 
-Streaming the data of an IO through Tether itself (never the handle, only its bytes, in bounded parts) is issue [#84](https://github.com/loopyard/hermetic/issues/84). Until it exists, and probably after, a socket of its own is the better tool for files.
+Streaming the data of an IO through Tether itself (never the handle, only its bytes, in bounded parts) is issue [#84](https://github.com/loopyard/tether/issues/84). Until it exists, and probably after, a socket of its own is the better tool for files.
 
 ## Practical sizes
 
