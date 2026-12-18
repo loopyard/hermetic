@@ -16,7 +16,7 @@ defmodule Coffee.GiftCards do
     do: Agent.start_link(fn -> %{"6012 0000 0000 0042" => 2_000} end, name: __MODULE__)
 
   def charge(card, cents, peer) do
-    IO.puts("  headquarters: #{peer.id} charges #{money(cents)} to #{card}")
+    IO.puts("  headquarters: #{peer.id} requests a charge of #{money(cents)}")
 
     Agent.get_and_update(__MODULE__, fn cards ->
       case cards[card] do
@@ -104,7 +104,17 @@ System.put_env("COFFEE_SECRET", Base.encode64(:crypto.strong_rand_bytes(32)))
 # Watched by name: told when it is up or down, and still told if the
 # shop's supervisor ever starts the client again.
 hq = Tether.watch(Coffee.HQ)
-receive do: ({:tether, ^hq, :up} -> IO.puts("shop: connected to headquarters"))
+# Consume the initial state too, so a startup :down cannot be mistaken
+# for the disconnect during the restart below.
+receive do
+  {:tether, ^hq, :down} ->
+    receive do: ({:tether, ^hq, :up} -> :ok)
+
+  {:tether, ^hq, :up} ->
+    :ok
+end
+
+IO.puts("shop: connected to headquarters")
 
 card = "6012 0000 0000 0042"
 IO.puts("shop: a latte, $4.50: #{inspect(Tether.call(Coffee.HQ, {:charge, card, 450}))}")
@@ -123,7 +133,13 @@ end
 IO.puts("headquarters: restarting")
 :ok = Supervisor.terminate_child(headquarters, Tether.Listener)
 receive do: ({:tether, ^hq, :down} -> IO.puts("shop: headquarters is gone"))
-IO.puts("shop: a charge meanwhile: #{inspect(Tether.call(Coffee.HQ, {:charge, card, 525}))} (take cash)")
+case Tether.call(Coffee.HQ, {:charge, card, 525}) do
+  {:error, reason} when reason in [:disconnected, :busy] ->
+    IO.puts("shop: charge never sent (#{reason}), take cash")
+
+  other ->
+    IO.puts("shop: check the charge before taking another payment (#{inspect(other)})")
+end
 
 {:ok, _} = Supervisor.restart_child(headquarters, Tether.Listener)
 receive do: ({:tether, ^hq, :up} -> IO.puts("shop: headquarters is back, by itself"))

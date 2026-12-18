@@ -321,8 +321,9 @@ defmodule Tether do
   must see the casts before it. What tells you the cast was handled is
   what follows:
 
-    * The other side acknowledges each cast once its handler has run.
-      `sync/2` waits for that.
+    * The receiver acknowledges casts in order, including casts it
+      refused or whose handler raised. `sync/2` waits for these
+      acknowledgements. Use `call/3` for an application reply.
     * If the connection ends first, every cast sent on it and not
       acknowledged is given back, oldest first, to whoever watches the
       peer (`watch/1`): `{:tether, ref, {:unacknowledged, casts}}`,
@@ -355,14 +356,15 @@ defmodule Tether do
     do: safely(fn -> GenServer.call(peer, {:cast, bytes, by}, wait) end)
 
   @doc """
-  Wait until the other side has handled every cast this peer has sent so
-  far: `:ok`. If the connection ends first, `{:error, :interrupted}`
+  Wait for acknowledgement of earlier casts on this connection.
+  `:ok` includes casts the receiver dropped or whose handler raised.
+  If the connection ends first, `{:error, :interrupted}`
   (and those casts are given back, see `cast/3`); if the peer is down,
   `{:error, :disconnected}`; past `timeout`, `{:error, :timeout}`; with
   `max_waiting:` callers waiting already, `{:error, :busy}`.
 
       :ok = Tether.cast(hq, {:sale, till, cents})
-      :ok = Tether.sync(hq)     # headquarters has it
+      :ok = Tether.sync(hq)     # the receiver has advanced past this cast
 
   As with `call/3`, the peer forgets a caller whose time is up, and a bad
   `timeout` raises `ArgumentError`.
@@ -375,11 +377,12 @@ defmodule Tether do
   end
 
   @doc """
-  Cast `message` to every peer connected to `listener`. Gives how many it
-  went to. Peers are told side by side, so one too busy to take it (see
-  `cast/3`) holds up no other. Two broadcasts from one process reach each
-  peer in the order they were made. A listener that is not running (or
-  is stopping) answers `{:error, :disconnected}`, as a peer does.
+  Cast `message` to every peer connected to `listener`. Returns
+  `{:ok, count}` where `count` is the number of local peers that queued
+  the cast. A count of zero can also mean the message was invalid.
+  Up to 64 peers queue the cast concurrently. Two broadcasts from one
+  process reach each peer in the order they were made. A listener that
+  is down or stopping returns `{:error, :disconnected}`.
   """
   @spec broadcast(listener(), message()) :: {:ok, non_neg_integer()} | {:error, :disconnected}
   def broadcast(listener, message) do

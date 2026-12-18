@@ -67,9 +67,9 @@ defmodule Tether.Handler do
   Casts wait their turn; calls don't. A call starts as soon as it
   arrives, so it can run before a cast that the same process sent just
   before it has been handled, unlike two messages to one `GenServer`.
-  A caller that needs the call to see those casts calls
-  `Tether.sync/2` first: it returns once every cast sent so far has
-  been handled.
+  To order a call after earlier casts on the same connection, wait
+  for `Tether.sync/2` first. The receiver also acknowledges casts it
+  refused or whose handler raised.
 
   ## The peer
 

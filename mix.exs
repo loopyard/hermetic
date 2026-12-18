@@ -13,8 +13,8 @@ defmodule Tether.MixProject do
       # first that runs on OTP 27. CI runs only Elixir 1.20 on OTP 29.
       elixir: "~> 1.17",
       description:
-        "Two Elixir applications that don't trust each other call, cast and " <>
-          "watch the connection over a bad network, and a caller is told whether its call left.",
+        "Bidirectional calls and casts between Elixir applications over a supervised " <>
+          "connection, with backpressure and automatic reconnects.",
       package: package(),
       source_url: @source_url,
       homepage_url: @source_url,

@@ -1,22 +1,22 @@
 # Tether
 
-**Call and cast between two Elixir applications that don't trust each other.**
+Tether lets two Elixir applications call and cast in either direction over one connection. A shop behind a firewall can dial headquarters, then headquarters can push price changes back over the same socket. Neither BEAM joins the other's cluster.
 
-Two Elixir applications need to talk, and one of them runs somewhere you don't control: a customer's machine, an edge box, a partner's server. Distributed Erlang is out, because a connected node can run any code on the other. What's left is usually HTTP and JSON, with the retries, heartbeats and validation written by hand.
+Each application supervises its end of the connection and implements a `Tether.Handler`. The caller sends a term such as `{:charge, card, 450}`. The receiver chooses which function runs by matching on that term.
 
-Tether is a library for that. The two sides share one socket and the name of a protocol. Each side answers only the messages it has a function clause for, and only plain data crosses. On your side it feels like OTP: a supervised process you `call` and `cast` by name, and `watch` for ups and downs. When the network fails, every call tells you what it knows: it never left, it may have run, or it was answered.
+**Calls run concurrently.** Each call gets its own process. Casts run one at a time per connection, in order. Keep shared state in a process or database you own. The [coffee shop example](https://github.com/loopyard/tether/blob/main/examples/coffee.exs) uses an Agent to update balances atomically.
 
 ## Install
 
-Not on Hex yet. Take it from GitHub in both applications, at the same commit:
+With Elixir 1.17+ and OTP 27+, add Tether to both applications. CI tests Elixir 1.20 on OTP 29. Until the first Hex release, pin the same commit on both sides.
 
 ```elixir
-def deps do
-  [{:tether, github: "loopyard/tether", ref: "<commit>"}]
+defp deps do
+  [{:tether, github: "loopyard/tether", ref: "48aba10b4e201ca857b901e6f73396bcf7a8aa46"}]
 end
 ```
 
-It needs OTP 27 or later.
+To try both ends locally, run `elixir examples/coffee.exs` from the Tether checkout.
 
 ## An example: coffee shops and headquarters
 
@@ -60,7 +60,7 @@ The secret is read when the listener starts, so it never sits in the child spec.
 
 ### Each shop dials in, under its supervisor
 
-The shop has a handler too, for the one message headquarters sends it. The client is a child that dials, stays connected, reconnects with backoff, and is called by name.
+The shop has a handler too, for the one message headquarters sends it. `Tether.Client.start_link/1` returns before the connection is up. The client dials in the background and reconnects with backoff. Here `till` is the local process that receives price changes.
 
 ```elixir
 defmodule Coffee.Shop do
@@ -91,61 +91,49 @@ children = [
 ```elixir
 # In the shop
 case Tether.call(Coffee.HQ, {:charge, card, 450}) do
-  {:ok, {:approved, balance}} -> receipt(balance)
-  {:ok, {:declined, reason}} -> decline(reason)
-  {:error, _} -> take_cash()
+  {:ok, {:approved, balance}} when is_integer(balance) and balance >= 0 -> receipt(balance)
+  {:ok, {:declined, reason}} when reason in [:not_enough, :no_such_card] -> decline(reason)
+  {:ok, _} -> check_charge(card, :unexpected_reply)
+  {:error, reason} when reason in [:disconnected, :busy] -> take_cash()
+  {:error, reason} -> check_charge(card, reason)
 end
 
-# In headquarters: every connected shop gets it
-Tether.broadcast(Coffee.Shops, {:price, "latte", 525})
+# At headquarters, count how many local writers accepted the update.
+{:ok, queued} = Tether.broadcast(Coffee.Shops, {:price, "latte", 525})
 ```
 
 ### The Wi-Fi drops
 
-The call returns an error and the shop takes cash. The client reconnects by itself, and a watch says when:
+If the client was already offline, the charge never left the shop. If the connection dropped while the shop waited for a reply, headquarters may already have debited the card. Check the transaction before taking another payment. In a real till, include a unique sale ID and record it alongside the debit so you can look it up after a disconnect.
+
+A watch reports the current state immediately and then each change. Register it once in the process that needs the updates.
 
 ```elixir
 ref = Tether.watch(Coffee.HQ)
 
 receive do
-  {:tether, ^ref, :up} -> IO.puts("headquarters is back")
+  {:tether, ^ref, :up} -> IO.puts("headquarters is online")
+  {:tether, ^ref, :down} -> IO.puts("headquarters is offline")
+  {:tether, ^ref, :replaced} -> IO.puts("another client claimed this shop ID")
 end
 ```
 
 If the client process crashes, the shop's supervisor restarts it like any other child, and a watch made by name carries on with the new one.
 
-`elixir examples/coffee.exs` runs both sides in one script. What the shop and headquarters print, without the log lines:
+## When is it safe to retry a call?
 
-```
-shop: connected to headquarters
-shop: a latte, $4.50: {:ok, {:approved, 1550}}
-shop: a bag of beans, $18: {:ok, {:declined, :not_enough}}
-shop: a card nobody issued: {:ok, {:declined, :no_such_card}}
-shop: a refund, which nobody wrote: {:error, :not_understood}
-headquarters: lattes are $5.25 from now on
-shop: told latte is now $5.25, at once
-headquarters: restarting
-shop: headquarters is gone
-shop: a charge meanwhile: {:error, :disconnected} (take cash)
-shop: headquarters is back, by itself
-shop: a latte, $5.25: {:ok, {:approved, 1025}}
-```
+`Tether.call/3` waits five seconds by default and never retries. For a charge, the important distinction is whether the receiver could have changed the balance.
 
-## A call tells you whether it ran
+| Result | What the shop knows |
+|---|---|
+| `{:ok, reply}` | Headquarters replied. Check the reply for approval or decline. |
+| `{:error, :disconnected}` or `{:error, :busy}` | The client never sent the charge. It is safe to retry. |
+| `{:error, {:invalid, reason}}` | Local validation failed. Fix the message before retrying. |
+| `{:error, :timeout}` or `{:error, :interrupted}` | The outcome is unknown. A timeout can happen before sending or after the debit. |
+| `{:error, {:remote, :busy}}`, `{:error, :not_understood}` or `{:error, :refused}` | The receiver reports it declined to run the request. |
+| `{:error, :raised}`, `{:error, :failed}`, `{:error, :bad_reply}` or `{:error, :reply_not_understood}` | Processing or decoding the reply failed. The debit may have happened. |
 
-| What happened | `Tether.call/3` returns | Safe to try again? |
-|---|---|---|
-| Answered | `{:ok, reply}` | |
-| Never sent | `{:error, :disconnected}` or `{:error, :busy}` | Yes |
-| Sent, then the connection dropped | `{:error, :interrupted}` | It may have run |
-| Sent, no answer in time | `{:error, :timeout}` | It may have run |
-| No clause matched on the other side | `{:error, :not_understood}` | No: it didn't run |
-| Not plain data, refused there | `{:error, :refused}` | No |
-| The other side was at its limit | `{:error, {:remote, :busy}}` | Yes, if you take its word |
-
-Tether never retries a call for you. Whether running twice is safe is something only your code knows.
-
-## A cast is acknowledged, or handed back
+## What a cast acknowledgement means
 
 ```
  sender                     receiver
@@ -158,13 +146,15 @@ Tether never retries a call for you. Whether running twice is safe is something 
    └─ handed back: [cast 3]
 ```
 
-Casts are handled in order, and acknowledged once the handler has run. The receiver sets how many may be outstanding; past that, `cast/3` returns `{:error, :busy}` rather than queueing without limit. If the connection drops, every watcher gets `{:tether, ref, {:unacknowledged, casts}}` with the casts that weren't acknowledged. Sending them again is your call, because the acknowledgement may be what got lost.
+`Tether.cast/3` returns `:ok` when the local writer accepts the message. If the window of outstanding casts is full, it returns `{:error, :busy}`.
+
+`Tether.sync/2` waits for the receiver to acknowledge all earlier casts on the connection. **An acknowledgement tells you how far the receiver got.** It also acknowledges a cast it dropped because no clause matched or whose handler raised. Use a call when you need to know whether a price change succeeded.
+
+If the link drops, watchers get `{:tether, ref, {:unacknowledged, casts}}` before `:down` when casts are outstanding. A lost acknowledgement can put a price change in that list even if the shop applied it.
 
 ## This is not distributed Erlang
 
-There is no such thing as an untrusted node. Once two nodes connect, each can `:erpc.call/4` any function on the other, spawn there, and load code. No setting takes that away.
-
-Tether doesn't connect nodes. There's no cookie, no EPMD and no distribution port, and `Node.list/0` stays `[]` on both sides ([a test](test/not_distribution_test.exs) holds it to that). The link is an ordinary socket with its own framing and handshake, closer to a Phoenix Channel than to the distribution protocol.
+Distributed Erlang gives connected nodes the power to run code on one another. Tether exposes only the messages your handlers accept. It uses an ordinary socket and leaves [the node list](https://github.com/loopyard/tether/blob/main/test/not_distribution_test.exs) alone.
 
 | | Distributed Erlang | Tether |
 |---|---|---|
@@ -172,7 +162,7 @@ Tether doesn't connect nodes. There's no cookie, no EPMD and no distribution por
 | What crosses | Any term: pids, references, funs | Plain data: binaries, numbers, existing atoms, lists, tuples and maps |
 | Who picks the code that runs | The caller, by module and function | You: one handler module per side |
 | Trust | One cookie, total | A shared secret or a certificate, then only your clauses |
-| When the link drops | `:nodedown`; what was in flight is gone | Each call says whether it ran; unacknowledged casts are handed back |
+| When the link drops | `:nodedown`; what was in flight is gone | In-flight calls can have unknown outcomes. Watchers get unacknowledged casts. |
 
 You give up what makes a cluster a cluster: remote pids, process groups, a global registry. Those are exactly the powers an untrusted peer must not have. Use distribution inside a cluster you own, and Tether at its edge.
 
@@ -191,7 +181,7 @@ Plain TCP off loopback is refused unless you say the network encrypts, so nobody
 
 ### A shared secret, or a certificate per machine
 
-With a secret, TLS needs no certificates. The listener makes its own at start, and each end proves it holds the secret with a proof tied to that one TLS session, so nobody in the middle can relay it. The secret itself is never sent.
+With a secret, the listener generates its own TLS certificate at startup, and each end proves it holds the secret with a proof tied to that one TLS session, so nobody in the middle can relay it. The secret itself is never sent.
 
 A secret can't tell machines apart, since they all hold the same one. When that matters, `Tether.Authority` issues each machine its own certificate from a root you keep, and `authenticate:` gets the name in it. Clients pin the server's name, and server certificates last 30 days. [docs/operations.md](docs/operations.md) covers issuing, renewing and revoking them, and rotating a secret without downtime.
 
@@ -219,7 +209,7 @@ Cast while the connection is down and you get `{:error, :disconnected}`. Nothing
 
 ### A call can overtake a cast sent before it
 
-Casts are handled one at a time, in order. Calls each run as soon as they arrive. So a call right after a cast can see the state from before the cast. When that matters, `Tether.sync/2` waits until every cast sent so far has been handled.
+Casts are handled one at a time, in order. Calls each run as soon as they arrive. So a call right after a cast can see the state from before the cast. To order them on one connection, wait for `Tether.sync/2` before calling.
 
 ### A shared secret is one shared identity
 
