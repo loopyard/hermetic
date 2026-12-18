@@ -28,7 +28,7 @@ Each side supervises its end of the connection. The two applications can run in 
 
 ## Install
 
-Tether requires Elixir 1.17+ and OTP 27+. CI runs Elixir 1.20 on OTP 29. Until the first Hex release, add the Git dependency to both applications and commit the same revision in both lockfiles.
+Tether requires Elixir 1.17+ and OTP 27+. CI checks the package on Elixir 1.17 with OTP 27 and Elixir 1.20 with OTP 29. Until the first Hex release, add the Git dependency to both applications and commit the same revision in both lockfiles.
 
 ```elixir
 defp deps do
