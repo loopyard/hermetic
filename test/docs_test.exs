@@ -9,6 +9,33 @@ defmodule Tether.DocsTest do
 
   @secret :crypto.strong_rand_bytes(32)
 
+  test "Erlang callers get ordinary error tuples when a client is down" do
+    for result <- [
+          :tether.call(:missing_client, :ping),
+          :tether.cast(:missing_client, :ping),
+          :tether.cast(:missing_client, :ping, 100),
+          :tether.sync(:missing_client),
+          :tether.sync(:missing_client, 100)
+        ] do
+      assert result == {:error, :disconnected}
+    end
+  end
+
+  @tag :capture_log
+  test "an Erlang supervisor starts both endpoints and calls an Erlang handler" do
+    file = ~c"examples/tether_ping.erl"
+    assert {:ok, mod, bin} = :compile.file(file, [:binary, :report, :warnings_as_errors])
+    assert {:module, ^mod} = :code.load_binary(mod, file, bin)
+
+    try do
+      assert {:ok, {:pong, 42}} = mod.run()
+      refute Process.whereis(:ping_client)
+    after
+      :code.delete(mod)
+      :code.purge(mod)
+    end
+  end
+
   defmodule Coffee.Shop do
     @moduledoc false
     # The README's shop: headquarters tells it prices.

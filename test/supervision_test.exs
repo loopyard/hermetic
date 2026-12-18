@@ -136,6 +136,33 @@ defmodule Tether.SupervisionTest do
       assert eventually(fn -> match?([{"shop", _}], Tether.peers(:supervision_hq)) end, 3_000)
     end
 
+    test "a watch survives the gap while the application's Registry restarts" do
+      registry = __MODULE__.Names
+      shop = {:via, Registry, {registry, :shop, :metadata}}
+      hq = {:via, Registry, {registry, :hq}}
+      ref = Tether.watch({:via, Registry, {registry, :shop}})
+      on_exit(fn -> Tether.unwatch(ref) end)
+      assert_receive {:tether, ^ref, :down}
+
+      for _ <- 1..2 do
+        assert {:error, :disconnected} = Tether.call(shop, :me)
+        assert {:error, :disconnected} = Tether.cast(shop, :note)
+        assert {:error, :disconnected} = Tether.sync(shop)
+        assert {:error, :disconnected} = Tether.info(shop)
+        assert {:error, :disconnected} = Tether.broadcast(hq, :note)
+        assert Tether.address(hq) == nil
+        assert :ok = Tether.stop(shop)
+
+        start_supervised!({Registry, keys: :unique, name: registry})
+        tree(hq, shop)
+        assert_receive {:tether, ^ref, :up}, 3_000
+        assert {:ok, {:you, "shop", :paid}} = Tether.call(shop, :me)
+        stop_supervised!(:tree)
+        assert_receive {:tether, ^ref, :down}, 3_000
+        stop_supervised!(registry)
+      end
+    end
+
     test "and by {:via, Registry, ...}" do
       registry = :"supervision_registry_#{System.unique_integer([:positive])}"
       start_supervised!({Registry, keys: :unique, name: registry})

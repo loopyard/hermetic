@@ -4,6 +4,12 @@
 
 Everything since commit `07da4c6`, the handshake revision 2 that Loopyard pinned. Moving an application across it is in [upgrading](https://github.com/loopyard/tether/blob/main/docs/upgrading.md).
 
+### Erlang API and Registry restarts
+
+- Erlang clients can use `tether:call/3`, `tether:cast/3`, `tether:sync/2`, `tether:watch/1` and `tether:unwatch/1`. Handlers use `-behaviour(tether).`. [Example supervisor](https://github.com/loopyard/tether/blob/main/examples/tether_ping.erl).
+- Calls to a client named through a stopped Elixir Registry return `{:error, :disconnected}`. A watch follows the client when the Registry and client restart.
+- These changes leave the wire protocol unchanged.
+
 ### Renamed from Hermetic to Tether (no wire change)
 
 The library was called Hermetic until its first Hex release, and is now Tether: the Hex package and OTP application `:tether`, every module `Tether.*`, the messages a watcher gets `{:tether, ref, event}`, telemetry events `[:tether, ...]`, its registered names (`Tether.Supervisor`, `Tether.Listening`, `Tether.Listeners`, `Tether.Watchers`, `Tether.Memory`, `Tether.Local`) and log lines starting `tether: `. The repository moves to `loopyard/tether`.

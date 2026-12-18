@@ -1,44 +1,37 @@
 defmodule Tether do
   @moduledoc """
-  Call, cast and watch between Elixir applications that do not trust
-  each other.
+  Connect two Elixir or Erlang applications over a single socket.
 
-  This is not distributed Erlang, and does not use it: the two are never
-  connected as nodes (no cookie, no EPMD, `Node.list/0` stays empty), so
-  neither can call, spawn or see anything on the other. They share one
-  TCP or TLS socket that carries only plain data.
+  Either end can call, cast or watch the connection. Each end controls
+  which messages it accepts through a `Tether.Handler`. A call runs in
+  its own process. Casts run in order, one at a time per connection.
 
-  Two Elixir applications agree on a protocol: a name, the versions of
-  it each speaks, and the messages that mean something in each. One
-  listens, the other dials. After that it feels like Erlang: `call/3`
-  with a timeout, `cast/3`, `watch/1`, and on the other side a module
-  with `handle_call/2` and `handle_cast/2` (`Tether.Handler`). Only
-  plain data crosses, a message no clause matches is refused, and neither
-  side can make the other do anything it has no clause for.
-
-  The README's coffee shops, in short. Headquarters answers what a shop
-  asks:
+  A shop asks headquarters to debit a gift card. Headquarters can send
+  price changes back over the same connection. Here is the charge handler.
 
       defmodule Coffee.Headquarters do
         @behaviour Tether.Handler
 
         @impl true
         def handle_call({:charge, card, cents}, peer)
-            when is_binary(card) and cents in 1..50_000,
+            when is_binary(card) and byte_size(card) <= 19 and cents in 1..50_000,
             do: Coffee.Cards.charge(card, cents, peer.id)
       end
 
-  and listens, in its supervision tree:
+  Headquarters starts a listener under its supervisor.
 
       children = [
         {Tether.Listener,
          name: Coffee.Shops, protocol: "coffee", versions: [1, 2],
          handler: Coffee.Headquarters,
          port: 4100, secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
-         authenticate: fn hello -> {:ok, hello.shop} end}
+         authenticate: fn
+           %{shop: shop} when is_binary(shop) and byte_size(shop) <= 32 -> {:ok, shop}
+           _ -> {:error, :unauthorized}
+         end}
       ]
 
-  Each shop dials, in its own:
+  Each shop supervises a client.
 
       children = [
         {Tether.Client,
@@ -87,10 +80,10 @@ defmodule Tether do
   ## A name with no process
 
   A peer given by a name that no process has answers as a peer that is
-  down: `{:error, :disconnected}`. Tether can't tell a misspelt name from
-  a client its supervisor is restarting, and a call must never exit the
-  caller during a restart. So a typo in a name is a call that always
-  answers `:disconnected`:
+  down: `{:error, :disconnected}`. This includes the interval while a
+  `{:via, Registry, ...}` name's Registry is restarting. A watch by name
+  resumes when the supervised client registers again. A typo in a name
+  also gives `:disconnected` on every call.
 
       iex> Tether.call(Coffee.HQQ, {:charge, "6012 0000 0000 0042", 450})
       {:error, :disconnected}
@@ -275,7 +268,7 @@ defmodule Tether do
     # here: the connection's process only frames bytes, so one big
     # message holds up no other caller of it.
     with {:ok, bytes} <- said(message) do
-      case safely(fn -> GenServer.call(peer, {:call, bytes, by}, wait) end) do
+      case request(peer, {:call, bytes, by}, wait) do
         {:reply, reply, pid} -> reply(reply, pid)
         answer -> answer
       end
@@ -321,8 +314,9 @@ defmodule Tether do
   must see the casts before it. What tells you the cast was handled is
   what follows:
 
-    * The other side acknowledges each cast once its handler has run.
-      `sync/2` waits for that.
+    * The receiver acknowledges casts in order, including casts it
+      refused or whose handler raised. `sync/2` waits for these
+      acknowledgements. Use `call/3` for an application reply.
     * If the connection ends first, every cast sent on it and not
       acknowledged is given back, oldest first, to whoever watches the
       peer (`watch/1`): `{:tether, ref, {:unacknowledged, casts}}`,
@@ -352,17 +346,18 @@ defmodule Tether do
   end
 
   defp cast_bytes(peer, bytes, by, wait),
-    do: safely(fn -> GenServer.call(peer, {:cast, bytes, by}, wait) end)
+    do: request(peer, {:cast, bytes, by}, wait)
 
   @doc """
-  Wait until the other side has handled every cast this peer has sent so
-  far: `:ok`. If the connection ends first, `{:error, :interrupted}`
+  Wait for acknowledgement of earlier casts on this connection.
+  `:ok` includes casts the receiver dropped or whose handler raised.
+  If the connection ends first, `{:error, :interrupted}`
   (and those casts are given back, see `cast/3`); if the peer is down,
   `{:error, :disconnected}`; past `timeout`, `{:error, :timeout}`; with
   `max_waiting:` callers waiting already, `{:error, :busy}`.
 
       :ok = Tether.cast(hq, {:sale, till, cents})
-      :ok = Tether.sync(hq)     # headquarters has it
+      :ok = Tether.sync(hq)     # the receiver has advanced past this cast
 
   As with `call/3`, the peer forgets a caller whose time is up, and a bad
   `timeout` raises `ArgumentError`.
@@ -371,15 +366,16 @@ defmodule Tether do
           :ok | {:error, :interrupted | :disconnected | :timeout | :busy}
   def sync(peer, timeout \\ 5_000) do
     {by, wait} = deadline(timeout)
-    safely(fn -> GenServer.call(peer, {:sync, by}, wait) end)
+    request(peer, {:sync, by}, wait)
   end
 
   @doc """
-  Cast `message` to every peer connected to `listener`. Gives how many it
-  went to. Peers are told side by side, so one too busy to take it (see
-  `cast/3`) holds up no other. Two broadcasts from one process reach each
-  peer in the order they were made. A listener that is not running (or
-  is stopping) answers `{:error, :disconnected}`, as a peer does.
+  Cast `message` to every peer connected to `listener`. Returns
+  `{:ok, count}` where `count` is the number of local peers that queued
+  the cast. A count of zero can also mean the message was invalid.
+  Up to 64 peers queue the cast concurrently. Two broadcasts from one
+  process reach each peer in the order they were made. A listener that
+  is down or stopping returns `{:error, :disconnected}`.
   """
   @spec broadcast(listener(), message()) :: {:ok, non_neg_integer()} | {:error, :disconnected}
   def broadcast(listener, message) do
@@ -427,7 +423,10 @@ defmodule Tether do
   """
   @spec stop(peer() | listener()) :: :ok
   def stop(peer_or_listener) do
-    GenServer.stop(peer_or_listener, :normal, :infinity)
+    case resolve_registry(peer_or_listener) do
+      nil -> :ok
+      server -> GenServer.stop(server, :normal, :infinity)
+    end
   catch
     :exit, {reason, {GenServer, :stop, _}} = why ->
       if stopped?(reason), do: :ok, else: exit(why)
@@ -502,7 +501,7 @@ defmodule Tether do
   """
   @spec info(peer()) :: {:ok, info()} | {:error, :disconnected | :timeout}
   def info(peer) do
-    case safely(fn -> GenServer.call(peer, :info) end) do
+    case request(peer, :info) do
       {:error, :interrupted} -> {:error, :disconnected}
       {:error, reason} -> {:error, reason}
       info -> {:ok, info}
@@ -584,7 +583,7 @@ defmodule Tether do
   """
   @spec kick(peer()) :: :ok | {:error, :disconnected}
   def kick(peer) do
-    case safely(fn -> GenServer.call(peer, :kick) end) do
+    case request(peer, :kick) do
       :ok -> :ok
       {:error, _} -> {:error, :disconnected}
     end
@@ -635,10 +634,30 @@ defmodule Tether do
             inspect(timeout)
   end
 
+  # A Registry lookup raises while the application's Registry is down.
+  # Resolve once, before sending anything. Never turn an error after a
+  # send into :disconnected, since callers may retry on that result.
+  @doc false
+  @spec resolve_registry(GenServer.server()) :: GenServer.server() | nil
+  def resolve_registry({:via, Registry, {registry, key, _value}}),
+    do: resolve_registry({:via, Registry, {registry, key}})
+
+  def resolve_registry({:via, Registry, {registry, _}} = name) when is_atom(registry) do
+    GenServer.whereis(name)
+  rescue
+    error in ArgumentError ->
+      if Process.whereis(registry), do: reraise(error, __STACKTRACE__), else: nil
+  end
+
+  def resolve_registry(server), do: server
+
   # A peer that isn't there was never asked. One that ended while this
   # waited may have sent it first.
-  defp safely(fun) do
-    fun.()
+  defp request(peer, message, timeout \\ 5_000) do
+    case resolve_registry(peer) do
+      nil -> {:error, :disconnected}
+      server -> GenServer.call(server, message, timeout)
+    end
   catch
     :exit, {:timeout, {GenServer, :call, _}} -> {:error, :timeout}
     :exit, {:noproc, {GenServer, :call, _}} -> {:error, :disconnected}
