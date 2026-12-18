@@ -62,6 +62,7 @@ defmodule Tether.LayersTest do
   ]
 
   @connection [
+    :tether,
     Tether,
     Tether.Application,
     Tether.Callback,

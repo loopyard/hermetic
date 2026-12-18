@@ -1,44 +1,37 @@
 defmodule Tether do
   @moduledoc """
-  Call, cast and watch between Elixir applications that do not trust
-  each other.
+  Connect two Elixir or Erlang applications over a single socket.
 
-  This is not distributed Erlang, and does not use it: the two are never
-  connected as nodes (no cookie, no EPMD, `Node.list/0` stays empty), so
-  neither can call, spawn or see anything on the other. They share one
-  TCP or TLS socket that carries only plain data.
+  Either end can call, cast or watch the connection. Each end controls
+  which messages it accepts through a `Tether.Handler`. A call runs in
+  its own process. Casts run in order, one at a time per connection.
 
-  Two Elixir applications agree on a protocol: a name, the versions of
-  it each speaks, and the messages that mean something in each. One
-  listens, the other dials. After that it feels like Erlang: `call/3`
-  with a timeout, `cast/3`, `watch/1`, and on the other side a module
-  with `handle_call/2` and `handle_cast/2` (`Tether.Handler`). Only
-  plain data crosses, a message no clause matches is refused, and neither
-  side can make the other do anything it has no clause for.
-
-  The README's coffee shops, in short. Headquarters answers what a shop
-  asks:
+  A shop asks headquarters to debit a gift card. Headquarters can send
+  price changes back over the same connection. Here is the charge handler.
 
       defmodule Coffee.Headquarters do
         @behaviour Tether.Handler
 
         @impl true
         def handle_call({:charge, card, cents}, peer)
-            when is_binary(card) and cents in 1..50_000,
+            when is_binary(card) and byte_size(card) <= 19 and cents in 1..50_000,
             do: Coffee.Cards.charge(card, cents, peer.id)
       end
 
-  and listens, in its supervision tree:
+  Headquarters starts a listener under its supervisor.
 
       children = [
         {Tether.Listener,
          name: Coffee.Shops, protocol: "coffee", versions: [1, 2],
          handler: Coffee.Headquarters,
          port: 4100, secret: {System, :fetch_env!, ["COFFEE_SECRET"]},
-         authenticate: fn hello -> {:ok, hello.shop} end}
+         authenticate: fn
+           %{shop: shop} when is_binary(shop) and byte_size(shop) <= 32 -> {:ok, shop}
+           _ -> {:error, :unauthorized}
+         end}
       ]
 
-  Each shop dials, in its own:
+  Each shop supervises a client.
 
       children = [
         {Tether.Client,

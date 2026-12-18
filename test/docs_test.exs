@@ -9,6 +9,18 @@ defmodule Tether.DocsTest do
 
   @secret :crypto.strong_rand_bytes(32)
 
+  test "Erlang callers get ordinary error tuples when a client is down" do
+    for result <- [
+          :tether.call(:missing_client, :ping),
+          :tether.cast(:missing_client, :ping),
+          :tether.cast(:missing_client, :ping, 100),
+          :tether.sync(:missing_client),
+          :tether.sync(:missing_client, 100)
+        ] do
+      assert result == {:error, :disconnected}
+    end
+  end
+
   @tag :capture_log
   test "an Erlang supervisor starts both endpoints and calls an Erlang handler" do
     file = ~c"examples/tether_ping.erl"
