@@ -10,7 +10,7 @@ defmodule Tether.MixProject do
       version: @version,
       # What the code needs: OTP 27 (`:ssl.export_key_materials/4`, which
       # binds the handshake to its TLS session), and so Elixir 1.17, the
-      # first that runs on OTP 27. CI runs only Elixir 1.20 on OTP 29.
+      # first that runs on OTP 27. CI runs the packaged examples on both runtimes.
       elixir: "~> 1.17",
       description:
         "Bidirectional calls and casts between Elixir and Erlang applications over a supervised " <>

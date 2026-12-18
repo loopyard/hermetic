@@ -1,5 +1,11 @@
 # Testing Tether, layer by layer
 
+Run `scripts/check_package.sh` to try the package as a user would. It
+unpacks a fresh Hex archive, installs it with `Mix.install/1`, and runs
+both examples. The coffee shop must reconnect over TLS and report the
+right balance. The Erlang supervisor must get `{ok, {pong, 42}}`.
+CI repeats this check on Elixir 1.17 / OTP 27 and Elixir 1.20 / OTP 29.
+
 Each layer is tested on its own, fast, before the layer above relies on
 it. When something fails higher up, the fix comes with a test at the
 lowest layer that can show it: a race found by an integration test that

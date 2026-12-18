@@ -103,14 +103,19 @@ jobs:
         run: mix hex.audit
       - name: The docs build, with no broken reference
         run: mix docs --warnings-as-errors
-      # The script prints rather than asserts, so check its last line too:
-      # headquarters restarted and the shop's next charge was approved.
-      - name: The coffee example runs
-        run: |
-          set -o pipefail
-          elixir examples/coffee.exs | tee "$RUNNER_TEMP/coffee.log"
-          # shellcheck disable=SC2016
-          grep -qF 'a latte, $5.25: {:ok, {:approved, ' "$RUNNER_TEMP/coffee.log"
+      - run: scripts/check_package.sh
+
+  # Exercise the oldest supported runtime without our development dependencies.
+  package-minimum:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          otp-version: "27.3.4"
+          elixir-version: "1.17.3"
+      - run: scripts/check_package.sh
 
   # Layer 1: types. Elixir's own checker runs with the compile above;
   # this is Dialyzer over every spec.
