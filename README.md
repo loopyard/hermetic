@@ -152,6 +152,19 @@ If the client process crashes, the shop's supervisor restarts it like any other 
 
 If the link drops, watchers get `{:tether, ref, {:unacknowledged, casts}}` before `:down` when casts are outstanding. A lost acknowledgement can put a price change in that list even if the shop applied it.
 
+## Calling from Erlang
+
+An Erlang supervisor can use the child specs from `'Elixir.Tether.Listener'` and `'Elixir.Tether.Client'` directly. The [Erlang example](https://github.com/loopyard/tether/blob/main/examples/tether_ping.erl) implements `-behaviour('Elixir.Tether.Handler').` and calls `'Elixir.Tether':call(ping_client, {ping, 42}, 1000)`. The application still needs the Elixir runtime.
+
+Try it in `iex -S mix` from this checkout. Both endpoints run in memory.
+
+```iex
+iex> c("examples/tether_ping.erl")
+[:tether_ping]
+iex> :tether_ping.run()
+{:ok, {:pong, 42}}
+```
+
 ## This is not distributed Erlang
 
 Distributed Erlang gives connected nodes the power to run code on one another. Tether exposes only the messages your handlers accept. It uses an ordinary socket and leaves [the node list](https://github.com/loopyard/tether/blob/main/test/not_distribution_test.exs) alone.
