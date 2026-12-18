@@ -87,10 +87,10 @@ defmodule Tether do
   ## A name with no process
 
   A peer given by a name that no process has answers as a peer that is
-  down: `{:error, :disconnected}`. Tether can't tell a misspelt name from
-  a client its supervisor is restarting, and a call must never exit the
-  caller during a restart. So a typo in a name is a call that always
-  answers `:disconnected`:
+  down: `{:error, :disconnected}`. This includes the interval while a
+  `{:via, Registry, ...}` name's Registry is restarting. A watch by name
+  resumes when the supervised client registers again. A typo in a name
+  also gives `:disconnected` on every call.
 
       iex> Tether.call(Coffee.HQQ, {:charge, "6012 0000 0000 0042", 450})
       {:error, :disconnected}
@@ -275,7 +275,7 @@ defmodule Tether do
     # here: the connection's process only frames bytes, so one big
     # message holds up no other caller of it.
     with {:ok, bytes} <- said(message) do
-      case safely(fn -> GenServer.call(peer, {:call, bytes, by}, wait) end) do
+      case request(peer, {:call, bytes, by}, wait) do
         {:reply, reply, pid} -> reply(reply, pid)
         answer -> answer
       end
@@ -353,7 +353,7 @@ defmodule Tether do
   end
 
   defp cast_bytes(peer, bytes, by, wait),
-    do: safely(fn -> GenServer.call(peer, {:cast, bytes, by}, wait) end)
+    do: request(peer, {:cast, bytes, by}, wait)
 
   @doc """
   Wait for acknowledgement of earlier casts on this connection.
@@ -373,7 +373,7 @@ defmodule Tether do
           :ok | {:error, :interrupted | :disconnected | :timeout | :busy}
   def sync(peer, timeout \\ 5_000) do
     {by, wait} = deadline(timeout)
-    safely(fn -> GenServer.call(peer, {:sync, by}, wait) end)
+    request(peer, {:sync, by}, wait)
   end
 
   @doc """
@@ -430,7 +430,10 @@ defmodule Tether do
   """
   @spec stop(peer() | listener()) :: :ok
   def stop(peer_or_listener) do
-    GenServer.stop(peer_or_listener, :normal, :infinity)
+    case resolve_registry(peer_or_listener) do
+      nil -> :ok
+      server -> GenServer.stop(server, :normal, :infinity)
+    end
   catch
     :exit, {reason, {GenServer, :stop, _}} = why ->
       if stopped?(reason), do: :ok, else: exit(why)
@@ -505,7 +508,7 @@ defmodule Tether do
   """
   @spec info(peer()) :: {:ok, info()} | {:error, :disconnected | :timeout}
   def info(peer) do
-    case safely(fn -> GenServer.call(peer, :info) end) do
+    case request(peer, :info) do
       {:error, :interrupted} -> {:error, :disconnected}
       {:error, reason} -> {:error, reason}
       info -> {:ok, info}
@@ -587,7 +590,7 @@ defmodule Tether do
   """
   @spec kick(peer()) :: :ok | {:error, :disconnected}
   def kick(peer) do
-    case safely(fn -> GenServer.call(peer, :kick) end) do
+    case request(peer, :kick) do
       :ok -> :ok
       {:error, _} -> {:error, :disconnected}
     end
@@ -638,10 +641,30 @@ defmodule Tether do
             inspect(timeout)
   end
 
+  # A Registry lookup raises while the application's Registry is down.
+  # Resolve once, before sending anything. Never turn an error after a
+  # send into :disconnected, since callers may retry on that result.
+  @doc false
+  @spec resolve_registry(GenServer.server()) :: GenServer.server() | nil
+  def resolve_registry({:via, Registry, {registry, key, _value}}),
+    do: resolve_registry({:via, Registry, {registry, key}})
+
+  def resolve_registry({:via, Registry, {registry, _}} = name) when is_atom(registry) do
+    GenServer.whereis(name)
+  rescue
+    error in ArgumentError ->
+      if Process.whereis(registry), do: reraise(error, __STACKTRACE__), else: nil
+  end
+
+  def resolve_registry(server), do: server
+
   # A peer that isn't there was never asked. One that ended while this
   # waited may have sent it first.
-  defp safely(fun) do
-    fun.()
+  defp request(peer, message, timeout \\ 5_000) do
+    case resolve_registry(peer) do
+      nil -> {:error, :disconnected}
+      server -> GenServer.call(server, message, timeout)
+    end
   catch
     :exit, {:timeout, {GenServer, :call, _}} -> {:error, :timeout}
     :exit, {:noproc, {GenServer, :call, _}} -> {:error, :disconnected}

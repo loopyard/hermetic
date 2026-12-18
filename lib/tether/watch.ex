@@ -68,7 +68,7 @@ defmodule Tether.Watch do
   def arrived(nil), do: :ok
 
   def arrived(name) do
-    for {pid, _ref} <- Registry.lookup(@registry, name),
+    for {pid, _ref} <- Registry.lookup(@registry, watch_key(name)),
         do: send(pid, {:tether_arrived, self()})
 
     :ok
@@ -82,11 +82,11 @@ defmodule Tether.Watch do
     # Under its name first, then looked for: a peer that takes the name
     # in between finds this, so it is never missed.
     named? = named?(peer)
-    if named?, do: {:ok, _} = Registry.register(@registry, peer, ref)
+    if named?, do: {:ok, _} = Registry.register(@registry, watch_key(peer), ref)
 
     state = %{watcher: watcher, ref: ref, named?: named?, pid: nil, mref: nil, last: nil}
 
-    case GenServer.whereis(peer) do
+    case GenServer.whereis(Tether.resolve_registry(peer)) do
       pid when is_pid(pid) ->
         {:ok, attach(state, pid)}
 
@@ -155,6 +155,10 @@ defmodule Tether.Watch do
     send(state.watcher, {:tether, state.ref, status})
     %{state | last: status}
   end
+
+  # Registry metadata belongs to the registration, not the lookup key.
+  defp watch_key({:via, Registry, {registry, key, _value}}), do: {:via, Registry, {registry, key}}
+  defp watch_key(name), do: name
 
   defp named?(peer), do: is_atom(peer) or match?({:via, _, _}, peer) or match?({:global, _}, peer)
 end

@@ -373,7 +373,7 @@ defmodule Tether.Listener do
   # The registrar's entries go a moment after it does, so it is asked
   # whether it is alive.
   defp listening(listener) do
-    with sup when is_pid(sup) <- GenServer.whereis(listener),
+    with sup when is_pid(sup) <- GenServer.whereis(Tether.resolve_registry(listener)),
          [{registrar, where}] when where != nil <- Registry.lookup(@names, {:registrar, sup}),
          true <- Process.alive?(registrar) do
       {sup, where}
